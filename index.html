@@ -493,12 +493,12 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
 }
 .risu-topbar {
   position: sticky; top: 0; z-index: 30;
-  height: calc(44px + var(--safe-top)); padding: var(--safe-top) 8px 0 8px;
-  background: rgba(24, 25, 30, 0.88); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  height: calc(46px + var(--safe-top)); padding: calc(var(--safe-top) + 3px) 8px 0 8px;
+  background: rgba(24, 25, 30, 0.95);
   border-bottom: 1px solid rgba(255,255,255,0.06);
   display: flex; align-items: center; justify-content: space-between; gap: 6px;
 }
-[data-theme="light"] .risu-topbar { background: rgba(255,255,255,0.92); border-bottom-color: var(--card-border); }
+[data-theme="light"] .risu-topbar { background: rgba(255,255,255,0.96); border-bottom-color: var(--card-border); }
 .risu-top-left { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; }
 .risu-icon-sq {
   width: 34px; height: 34px; border-radius: 10px; border: 1px solid var(--card-border);
@@ -599,15 +599,15 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
 .risu-inline-editor { display: flex; flex-direction: column; gap: 8px; }
 .risu-inline-editor textarea { min-height: 120px; font-size: 14px; line-height: 1.6; }
 
-/* Right-Edge Floating Quick Scroll Capsule (Exact RisuAI Mobile Look!) */
+/* Right-Edge Floating Quick Scroll Capsule (Exact RisuAI Mobile Look — zero GPU blur stutter!) */
 .risu-scroll-rail {
   position: fixed; right: 6px; bottom: calc(84px + var(--safe-bottom)); z-index: 32;
   display: flex; flex-direction: column; gap: 2px; padding: 4px 3px;
-  background: rgba(28, 30, 39, 0.82); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  background: rgba(28, 30, 39, 0.9);
   border: 1px solid rgba(255,255,255,0.1); border-radius: 12px;
-  box-shadow: 0 4px 18px rgba(0,0,0,0.45);
+  box-shadow: 0 4px 14px rgba(0,0,0,0.4);
 }
-[data-theme="light"] .risu-scroll-rail { background: rgba(255,255,255,0.88); border-color: var(--card-border); }
+[data-theme="light"] .risu-scroll-rail { background: rgba(255,255,255,0.94); border-color: var(--card-border); }
 .risu-scroll-rail button {
   width: 28px; height: 28px; border: none; border-radius: 8px;
   background: transparent; color: var(--text2); font-size: 12px; font-weight: 800;
@@ -624,11 +624,11 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
 }
 [data-theme="light"] .risu-bottom-dock { background: linear-gradient(to top, var(--bg) 72%, rgba(245,246,250,0)); }
 .risu-dock-inner { max-width: 780px; margin: 0 auto; pointer-events: auto; position: relative; }
-.risu-live-strip {
-  display: flex; align-items: center; gap: 5px; overflow-x: auto; padding: 0 4px 5px 4px;
-  scrollbar-width: none; font-size: 11px;
+.risu-qm-status-row {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  margin-bottom: 8px; padding: 6px 8px; border-radius: 10px;
+  background: var(--bg3); border: 1px solid var(--card-border); font-size: 11.5px;
 }
-.risu-live-strip::-webkit-scrollbar { display: none; }
 .risu-input-pill {
   display: flex; align-items: flex-end; gap: 6px;
   background: #20222b; border: 1px solid #35384a; border-radius: 26px;
@@ -837,17 +837,15 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
         </div>
       </div>
 
-      <!-- Subtle Active Lore/Hypa/Sync Pills (Only shown when active!) -->
-      <div class="risu-live-strip" id="chatInjectPills">
-        <span class="sync-pill" id="firstMesSyncBadge">📎 1턴 첫대화 자동전달</span>
-        <span id="chatLiveHits" style="display:inline-flex;gap:4px;"></span>
-      </div>
-
-      <!-- RisuAI Quick Action Popup Menu -->
+      <!-- RisuAI Quick Action Popup Menu (Zero Clutter Above Input Bar!) -->
       <div class="risu-quick-menu" id="risuQuickMenu">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;padding:0 2px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;padding:0 2px;">
           <strong style="font-size:12.5px;color:var(--text);" id="qmBridgeSummary">🔴 AIS 대기중</strong>
           <button class="chip" style="padding:2px 8px;font-size:11px;" onclick="closeQuickMenu()">✕</button>
+        </div>
+        <div class="risu-qm-status-row">
+          <span class="sync-pill" id="firstMesSyncBadge">📎 1턴 첫대화 자동전달</span>
+          <button type="button" class="chip" id="qmLoreStatusBtn" style="padding:2px 8px;font-size:11px;white-space:nowrap;" onclick="closeQuickMenu(); openLoreInspectorModal()">📚 키워드로어 확인</button>
         </div>
         <div class="risu-qm-grid">
           <button class="risu-qm-btn" onclick="closeQuickMenu(); pullLatestFromAIS()"><span>📥</span><span>AIS 최신 답변 가져오기</span></button>
@@ -855,14 +853,15 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
           <button class="risu-qm-btn" onclick="closeQuickMenu(); continueLastResponse()"><span>⏩</span><span>이어쓰기 (Continue)</span></button>
           <button class="risu-qm-btn" onclick="closeQuickMenu(); rerollLastMessage()"><span>🔄</span><span>응답 재생성 (Reroll)</span></button>
           <button class="risu-qm-btn" onclick="closeQuickMenu(); impersonateUserTurn()"><span>🎭</span><span>유저 대사 대필</span></button>
+          <button class="risu-qm-btn" onclick="closeQuickMenu(); openLoreInspectorModal()"><span>📚</span><span>활성 로어북 점검</span></button>
           <button class="risu-qm-btn" onclick="closeQuickMenu(); openVarInspector()"><span>🔧</span><span>채팅 변수(chatVars)</span></button>
           <button class="risu-qm-btn" onclick="closeQuickMenu(); openDisplaySettingsModal()"><span>🎨</span><span>화면 · 수신방식 · 테마</span></button>
-          <button class="risu-qm-btn" onclick="closeQuickMenu(); createNewChatSession()"><span>✨</span><span>새 채팅 시작</span></button>
+          <button class="risu-qm-btn" onclick="closeQuickMenu(); createNewChatSession()" style="grid-column:1/-1;justify-content:center;"><span>✨</span><span>새 채팅 시작</span></button>
         </div>
         <div class="risu-qm-toggles">
           <label><input type="checkbox" id="cCompleteOnly" checked onchange="onDeliveryModeToggle()"> 📦 완성 후 한 번에 받기</label>
           <label><input type="checkbox" id="cAutoFirstMes" checked onchange="onAutoFirstMesToggle()"> 📎 첫대화 1턴 자동전달</label>
-          <label><input type="checkbox" id="cAutoLore" checked onchange="updateChatComposerPills()"> 📚 키워드로어</label>
+          <label><input type="checkbox" id="cAutoLore" checked onchange="updateChatComposerPills()"> 📚 키워드로어(중복방지)</label>
           <label><input type="checkbox" id="cAutoHypa" checked onchange="updateChatComposerPills()"> 🧠 하이파기억</label>
           <label><input type="checkbox" id="cAutoPhi" checked onchange="updateChatComposerPills()"> 📌 D0리마인더</label>
         </div>
@@ -1323,26 +1322,28 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       </div>
     </div>
 
-    <div class="card">
-      <div class="card-title">
-        <span>✨ 수동 리스풍 응답 뷰어 &amp; 세탁기</span>
-        <span class="badge badge-wash">정규식 + 에셋 렌더링</span>
+    <details class="card" style="padding:12px 14px;">
+      <summary style="cursor:pointer; font-weight:800; font-size:13.5px; color:var(--text2); display:flex; align-items:center; justify-content:space-between;">
+        <span>✨ 수동 응답 붙여넣기 뷰어 (오프라인 백업용)</span>
+        <span class="badge badge-wash">접힘</span>
+      </summary>
+      <div style="margin-top:10px;">
+        <p class="card-desc">브릿지 없이 AIS 답변을 수동 복사·붙여넣기 할 때만 사용하세요.</p>
+        <textarea class="ctrl" id="washInput" placeholder="AIS 응답을 여기에 붙여넣으세요..." oninput="runWasher()"></textarea>
+        <div style="display:flex; gap:10px; flex-wrap:wrap; margin:8px 0; font-size:12.5px;">
+          <label><input type="checkbox" id="wStripThoughts" checked onchange="runWasher()"> &lt;Thoughts&gt; 접기</label>
+          <label><input type="checkbox" id="wFixCliche" checked onchange="runWasher()"> 클리셰 세탁</label>
+          <label><input type="checkbox" id="wRenderAssets" checked onchange="runWasher()"> 에셋 이미지 표시</label>
+          <label><input type="checkbox" id="wWebNovel" onchange="runWasher()"> 웹소식 개행</label>
+        </div>
+        <div class="btn-row">
+          <button class="btn btn-secondary" onclick="pasteToWasher()">📥 클립보드 붙여넣기</button>
+          <button class="btn btn-primary" onclick="copyWashed()">📋 세탁본 복사</button>
+        </div>
+        <div id="washStats" style="font-size:11.5px; color:var(--green); margin-top:6px;"></div>
+        <div class="reader-box" id="washOutput" style="display:none;"></div>
       </div>
-      <p class="card-desc">AIS 답변을 붙여넣으면 <strong>소악마 모듈 정규식 + 불러온 캐릭터 카드의 <code>customScripts</code> + 실제 <code>.charx</code> 이미지 에셋</strong>까지 리스AI 화면처럼 렌더링합니다!</p>
-      <textarea class="ctrl" id="washInput" placeholder="AIS 응답을 여기에 붙여넣으세요..." oninput="runWasher()"></textarea>
-      <div style="display:flex; gap:10px; flex-wrap:wrap; margin:8px 0; font-size:12.5px;">
-        <label><input type="checkbox" id="wStripThoughts" checked onchange="runWasher()"> &lt;Thoughts&gt; 접기</label>
-        <label><input type="checkbox" id="wFixCliche" checked onchange="runWasher()"> 클리셰 세탁</label>
-        <label><input type="checkbox" id="wRenderAssets" checked onchange="runWasher()"> 에셋 이미지 표시</label>
-        <label><input type="checkbox" id="wWebNovel" onchange="runWasher()"> 웹소식 개행</label>
-      </div>
-      <div class="btn-row">
-        <button class="btn btn-secondary" onclick="pasteToWasher()">📥 클립보드 붙여넣기</button>
-        <button class="btn btn-primary" onclick="copyWashed()">📋 세탁본 복사</button>
-      </div>
-      <div id="washStats" style="font-size:11.5px; color:var(--green); margin-top:6px;"></div>
-      <div class="reader-box" id="washOutput" style="display:none;"></div>
-    </div>
+    </details>
 
     <div class="card">
       <div class="card-title"><span>📦 프리셋 / 모듈 업데이트 (`.risup` · `.risum`)</span></div>
@@ -1472,7 +1473,8 @@ let STATE = {
     autoFirstMes: true,
     syncedFirstMes: false,
     lastPushedSysHash: "",
-    lastPushedLoreSnap: {}
+    lastPushedLoreSnap: {},
+    injectedLoreLog: {} // loreKey -> { turn, hash } for AIS stateful cooldown dedup!
   },
   hypa: {
     recentK: 2,
@@ -2662,6 +2664,7 @@ function applyLoadedCharacterCard(rawCard, zipFiles, pngPortraitBlob = null, png
   STATE.aisSync.syncedFirstMes = false;
   STATE.aisSync.lastPushedSysHash = "";
   STATE.aisSync.lastPushedLoreSnap = {};
+  STATE.aisSync.injectedLoreLog = {};
   resetLuaEngines();
   ensureInitialChatMessage();
 
@@ -2714,6 +2717,7 @@ function clearLoadedCard() {
   STATE.localLore = [];
   STATE.chatMessages = [];
   STATE.aisSync.syncedFirstMes = false;
+  STATE.aisSync.injectedLoreLog = {};
   resetLuaEngines();
   STATE.scenario.greetings = [""];
   STATE.scenario.selectedGreeting = 0;
@@ -3119,9 +3123,19 @@ function onHypaConfigChange() {
 }
 
 // ============================================================
-// 3. KEYWORD LOREBOOK SCANNER (Per-Turn RisuAI Simulation!)
+// 3. SMART AIS KEYWORD LOREBOOK ENGINE (Clean Scan + Dedup + 1-Hop Recursive + AIS Cooldown!)
 // ============================================================
-function scanTriggeredLorebooks(scanText) {
+function stripHtmlForLoreScan(raw) {
+  return String(raw || "")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
+    .replace(/<button\b[^>]*>[\s\S]*?<\/button>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function scanTriggeredLorebooks(scanText, opts = {}) {
   const cardList = (STATE.charCard.lorebook || []).filter(lb => lb.enabled && !lb.constant);
   const modList = [];
   for (const mod of (STATE.extraModules || [])) {
@@ -3131,30 +3145,97 @@ function scanTriggeredLorebooks(scanText) {
     }
   }
   const localList = (STATE.localLore || []).filter(lb => lb.enabled !== false && !lb.constant);
-  const list = [...localList, ...cardList, ...modList];
-  if (!list.length || !scanText || !scanText.trim()) return [];
-  const lower = scanText.toLowerCase();
+  const allCandidates = [...localList, ...cardList, ...modList].filter(lb => {
+    if (STATE.aisOpts.cleanTextMode && STATE.aisOpts.muteUiLoreInCleanMode && isPureUiAssetLore(lb)) return false;
+    return true;
+  });
+  if (!allCandidates.length || !scanText || !scanText.trim()) return [];
 
-  const matchKey = (k, useRegex) => {
-    if (!k) return false;
-    if (useRegex) {
-      try { return new RegExp(k, "i").test(scanText); } catch { return lower.includes(k.toLowerCase()); }
+  const matchIn = (haystack, hayLower, lb) => {
+    if (!lb.keys || !lb.keys.length) return false;
+    const testKey = (k) => {
+      if (!k) return false;
+      if (lb.use_regex) {
+        try { return new RegExp(k, "i").test(haystack); } catch { return hayLower.includes(k.toLowerCase()); }
+      }
+      return hayLower.includes(k.toLowerCase());
+    };
+    if (!lb.keys.some(testKey)) return false;
+    if (lb.selective && lb.secondary_keys && lb.secondary_keys.length) {
+      if (!lb.secondary_keys.some(testKey)) return false;
     }
-    return lower.includes(k.toLowerCase());
+    return true;
   };
 
+  // Deduplicate by content hash so identical NPC lorebooks never trigger twice!
+  const seenKeys = new Set();
   const hits = [];
-  for (const lb of list) {
-    if (!lb.keys || !lb.keys.length) continue;
-    const primaryHit = lb.keys.some(k => matchKey(k, lb.use_regex));
-    if (!primaryHit) continue;
-    if (lb.selective && lb.secondary_keys && lb.secondary_keys.length) {
-      const secHit = lb.secondary_keys.some(k => matchKey(k, lb.use_regex));
-      if (!secHit) continue;
-    }
+  const addHit = (lb) => {
+    const sig = (lb.name || "") + "::" + quickHashStr(lb.content || "");
+    if (seenKeys.has(sig)) return false;
+    seenKeys.add(sig);
     hits.push(lb);
+    return true;
+  };
+
+  // Pass 1: Direct match against cleaned scanText
+  const lower1 = scanText.toLowerCase();
+  for (const lb of allCandidates) {
+    if (matchIn(scanText, lower1, lb)) addHit(lb);
   }
+
+  // Pass 2: 1-hop Recursive scan (if matched lorebook mentions another lorebook's keyword!)
+  if (hits.length > 0 && opts.recursive !== false) {
+    const recText = hits.map(h => h.content || "").join("\n").slice(0, 6000);
+    const recLower = recText.toLowerCase();
+    for (const lb of allCandidates) {
+      if (matchIn(recText, recLower, lb)) addHit(lb);
+    }
+  }
+
+  hits.sort((a, b) => (b.order || 100) - (a.order || 100));
   return hits;
+}
+
+// Filters keyword lorebooks using AIS Stateful Cooldown (6 turns) + Token Cap (~4,500 tok/turn)
+function selectKeywordLoreForAIS(scanText, ctx, commit = false) {
+  const rawHits = scanTriggeredLorebooks(scanText);
+  if (!rawHits.length) return { fresh: [], cached: [], totalTokens: 0 };
+  if (!STATE.aisSync.injectedLoreLog || typeof STATE.aisSync.injectedLoreLog !== "object") {
+    STATE.aisSync.injectedLoreLog = {};
+  }
+  const log = STATE.aisSync.injectedLoreLog;
+  const curTurn = (STATE.chatMessages || []).filter(m => m.role === "user").length;
+  const COOLDOWN_TURNS = 6;
+  const MAX_TOKENS = 4500;
+
+  const fresh = [];
+  const cached = [];
+  let totalTokens = 0;
+
+  for (const lb of rawHits) {
+    const text = evalCBS(lb.content || "", ctx).trim();
+    if (!text) continue;
+    const key = lb.id || lb.name || quickHashStr(text);
+    const hash = quickHashStr(text);
+    const prev = log[key];
+    const inCooldown = prev && prev.hash === hash && (curTurn - (prev.turn || 0)) < COOLDOWN_TURNS;
+    if (inCooldown) {
+      cached.push({ lb, text, turnsAgo: curTurn - (prev.turn || 0) });
+      continue;
+    }
+    const tok = estimateTokens(text);
+    if (fresh.length > 0 && totalTokens + tok > MAX_TOKENS) continue;
+    fresh.push({ lb, key, hash, text, tok });
+    totalTokens += tok;
+  }
+
+  if (commit && fresh.length > 0) {
+    for (const item of fresh) {
+      log[item.key] = { turn: curTurn, hash: item.hash };
+    }
+  }
+  return { fresh, cached, totalTokens };
 }
 
 // ============================================================
@@ -5046,6 +5127,7 @@ function bindShadowInteractions(shadowRoot, msgIdx) {
 // ============================================================
 // 7. RISU-STYLE VIEWER / RESPONSE WASHER (CBS + editoutput + editdisplay + Lua editDisplay + Shadow DOM!)
 // ============================================================
+const RISU_REGEX_CACHE = new Map();
 function compileRisuRegex(pattern, rawFlag, ableFlag, ctx) {
   let pat = String(pattern || "");
   if (ctx && pat.includes("{{")) pat = evalCBS(pat, ctx);
@@ -5058,7 +5140,13 @@ function compileRisuRegex(pattern, rawFlag, ableFlag, ctx) {
   for (const ch of (flags + "g")) {
     if ("gimsu".includes(ch) && !cleanFlags.includes(ch)) cleanFlags += ch;
   }
-  return new RegExp(pat, cleanFlags);
+  const cacheKey = pat + "\u0000" + cleanFlags;
+  const cached = RISU_REGEX_CACHE.get(cacheKey);
+  if (cached) { cached.lastIndex = 0; return cached; }
+  const re = new RegExp(pat, cleanFlags);
+  if (RISU_REGEX_CACHE.size > 400) RISU_REGEX_CACHE.clear();
+  RISU_REGEX_CACHE.set(cacheKey, re);
+  return re;
 }
 
 function applyRisuRegex(text, rx, ctx) {
@@ -6395,6 +6483,7 @@ function createNewChatSession(title = "") {
   STATE.chatVars = { ...(STATE.charCard.defaultVariables || {}) };
   STATE.localLore = [];
   STATE.aisSync.syncedFirstMes = false;
+  STATE.aisSync.injectedLoreLog = {};
   resetLuaEngines();
   ensureInitialChatMessage();
 
@@ -6506,6 +6595,7 @@ function branchChatAt(msgIdx) {
   STATE.chatVars = clonedVars;
   STATE.localLore = clonedLore;
   STATE.aisSync.syncedFirstMes = false;
+  STATE.aisSync.injectedLoreLog = {};
   resetLuaEngines();
   saveState();
   compileForAIS();
@@ -6743,7 +6833,10 @@ function risuScrollNav(dir) {
 // --- Quick Menu, Expanded Composer, ChatVars Inspector & Display Settings ---
 function toggleQuickMenu() {
   const m = document.getElementById("risuQuickMenu");
-  if (m) m.classList.toggle("open");
+  if (!m) return;
+  const willOpen = !m.classList.contains("open");
+  m.classList.toggle("open");
+  if (willOpen) updateChatComposerPills();
 }
 function closeQuickMenu() {
   const m = document.getElementById("risuQuickMenu");
@@ -6755,7 +6848,7 @@ function onChatInputResize() {
     inp.style.height = "auto";
     inp.style.height = Math.min(126, Math.max(38, inp.scrollHeight)) + "px";
   }
-  updateChatComposerPills();
+  // Zero-lag typing: never scan lorebooks or BM25 on every keystroke!
   updateComposerButtonMode();
 }
 function onChatInputKeydown(ev) {
@@ -7012,6 +7105,7 @@ function resetChatSession() {
   STATE.chatVars = { ...(STATE.charCard.defaultVariables || {}) };
   STATE.localLore = [];
   STATE.aisSync.syncedFirstMes = false;
+  STATE.aisSync.injectedLoreLog = {};
   resetLuaEngines();
   ensureInitialChatMessage();
   saveState();
@@ -7267,26 +7361,79 @@ async function deleteChatMessage(idx) {
 }
 
 function getChatContextScanText(curInput) {
-  const lastAi = [...(STATE.chatMessages || [])].reverse().find(m => m.role === "model");
-  const prevSnippet = lastAi ? (lastAi.raw || "").slice(-400) : "";
-  return (curInput + " " + prevSnippet).trim();
+  const msgs = STATE.chatMessages || [];
+  // Scan last 4 messages (skip interactive HTML first_mes when it's a menu, use clean prose!) + current user input
+  const recent = msgs.slice(-4).map(m => {
+    const raw = m.raw || "";
+    return m.isFirstMes ? stripHtmlForLoreScan(raw).slice(-600) : stripHtmlForLoreScan(raw).slice(-500);
+  });
+  return [curInput || "", ...recent].filter(Boolean).join("\n").trim();
 }
 
 function updateChatComposerPills() {
+  const btn = document.getElementById("qmLoreStatusBtn");
+  if (!btn) return;
+  if (STATE.aisOpts.includeAllLore) {
+    btn.textContent = "📚 전체로어 System 포함됨";
+    return;
+  }
+  if (!document.getElementById("cAutoLore")?.checked) {
+    btn.textContent = "📚 키워드로어 꺼짐";
+    return;
+  }
   const inp = (document.getElementById("chatInput")?.value || "").trim();
   const scanStr = getChatContextScanText(inp);
-  const hitsWrap = document.getElementById("chatLiveHits");
-  if (!hitsWrap) return;
+  const { fresh, cached } = selectKeywordLoreForAIS(scanStr, buildContext(123), false);
+  btn.textContent = fresh.length
+    ? `📚 로어 대기 ${fresh.length}개${cached.length ? ` (캐시 ${cached.length})` : ""}`
+    : (cached.length ? `📚 AIS기억중 ${cached.length}개` : "📚 키워드로어 대기 0");
+}
 
-  const loreHits = (document.getElementById("cAutoLore")?.checked && !STATE.aisOpts.includeAllLore)
-    ? scanTriggeredLorebooks(scanStr) : [];
-  const memHits = (document.getElementById("cAutoHypa")?.checked && scanStr)
-    ? scoreMemoriesBM25(scanStr, STATE.hypa.memories || []).slice(0, Number(STATE.hypa.simK || 3)) : [];
+function openLoreInspectorModal() {
+  const root = document.getElementById("risuModalRoot");
+  if (!root) return;
+  const inp = (document.getElementById("chatInput")?.value || "").trim();
+  const scanStr = getChatContextScanText(inp);
+  const { fresh, cached, totalTokens } = selectKeywordLoreForAIS(scanStr, buildContext(123), false);
+  const allKwCnt = (STATE.charCard.lorebook || []).filter(l => l.enabled && !l.constant).length;
+  const bd = document.createElement("div");
+  bd.className = "risu-modal-backdrop";
+  const renderList = (arr, badgeCls, badgeFn) => arr.length
+    ? arr.map(x => `<div style="padding:7px 9px;border-radius:9px;background:var(--bg3);border:1px solid var(--card-border);margin-bottom:6px;font-size:12px;">
+        <div style="display:flex;justify-content:space-between;gap:6px;align-items:center;">
+          <strong>${escHtml(x.lb.name || "로어북")}</strong>
+          <span class="badge ${badgeCls}">${badgeFn(x)}</span>
+        </div>
+        <div style="font-size:11px;color:var(--text2);margin-top:3px;">🔑 ${escHtml((x.lb.keys || []).slice(0, 5).join(", "))}</div>
+      </div>`).join("")
+    : `<div style="font-size:12px;color:var(--text3);padding:4px 2px;">없음</div>`;
 
-  const pills = [];
-  loreHits.forEach(l => pills.push(`<span class="pill">📚${escHtml(l.name)}</span>`));
-  memHits.forEach(s => pills.push(`<span class="pill mem">🧠#${s.mem.index}</span>`));
-  hitsWrap.innerHTML = pills.join("");
+  bd.innerHTML = `<div class="risu-modal" style="max-width:460px;">
+    <div class="risu-modal-title">📚 스마트 키워드 로어북 (총 ${allKwCnt}개 등록)</div>
+    <div style="font-size:12px;color:var(--text2);line-height:1.55;margin-bottom:10px;">
+      대화 최근 4턴 + 입력에서 키워드가 감지되면 전송 시 자동 첨부됩니다.<br>
+      <strong>AIS 중복 방지(6턴 쿨다운)</strong>로 이미 전달된 로어북은 불필요하게 재전송하지 않아 토큰과 응답 속도를 아낍니다.
+    </div>
+    <div style="font-size:12px;font-weight:800;margin:8px 0 5px 0;color:var(--accent);">⚡ 다음 전송 시 자동 주입 예정 (${fresh.length}개 · ~${totalTokens}t)</div>
+    ${renderList(fresh, "badge-ais", x => `~${x.tok}t`)}
+    <div style="font-size:12px;font-weight:800;margin:10px 0 5px 0;color:var(--green);">✅ AIS 대화창에 이미 전달됨 (${cached.length}개 · 6턴 중복방지)</div>
+    ${renderList(cached, "badge-wash", x => `${x.turnsAgo}턴 전 전달`)}
+    <div class="risu-modal-actions">
+      <button type="button" class="chip" id="liResetCache">🔄 쿨다운 초기화</button>
+      <button type="button" class="chip accent" id="liClose">닫기</button>
+    </div>
+  </div>`;
+  const close = () => { try { root.removeChild(bd); } catch {} };
+  bd.querySelector("#liClose").onclick = close;
+  bd.querySelector("#liResetCache").onclick = () => {
+    STATE.aisSync.injectedLoreLog = {};
+    saveState();
+    updateChatComposerPills();
+    close();
+    showToast("🔄 로어북 쿨다운 초기화됨 — 다음 턴에 다시 주입됩니다.");
+  };
+  bd.onclick = ev => { if (ev.target === bd) close(); };
+  root.appendChild(bd);
 }
 
 function extractCleanFirstMesForAIS() {
@@ -7378,9 +7525,9 @@ ${cleanFm}
   }
 
   if (document.getElementById("cAutoLore")?.checked && !STATE.aisOpts.includeAllLore) {
-    const hits = scanTriggeredLorebooks(scanStr);
-    if (hits.length) {
-      const body = hits.map(h => `[${h.name}]\n${evalCBS(h.content, ctx).trim()}`).join("\n\n");
+    const { fresh } = selectKeywordLoreForAIS(scanStr, ctx, true);
+    if (fresh.length) {
+      const body = fresh.map(h => `[${h.lb.name}]\n${h.text}`).join("\n\n");
       postBlocks.push(`<!-- [Triggered Lorebook Context]\n${body}\n-->`);
     }
   }
