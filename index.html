@@ -4,19 +4,21 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#0f1018">
-<title>😈 소악마 Risu→AIS 브릿지 v2</title>
+<title>😈 RisuAI × AIS Studio (소악마 v5)</title>
 <style>
 :root {
-  --bg: #0d0e14;
-  --bg2: #151722;
-  --bg3: #1d2030;
-  --card: #171926;
-  --card-border: #2a2e45;
-  --text: #eef0f8;
-  --text2: #9aa0b8;
-  --text3: #6c738d;
+  --bg: #18191e;
+  --bg2: #1f2028;
+  --bg3: #272935;
+  --card: #1e2028;
+  --card-border: #2f3244;
+  --text: #eceef4;
+  --text2: #9ba1b4;
+  --text3: #6e748a;
   --accent: #a855f7;
   --accent2: #ec4899;
+  --risu-blue: #2563eb;
+  --risu-blue-hover: #3b82f6;
   --accent-soft: rgba(168, 85, 247, 0.16);
   --green: #22c55e;
   --green-soft: rgba(34, 197, 94, 0.16);
@@ -28,20 +30,22 @@
   --blue-soft: rgba(59, 130, 246, 0.16);
   --radius: 14px;
   --radius-sm: 10px;
-  --shadow: 0 4px 20px rgba(0,0,0,0.35);
+  --shadow: 0 4px 20px rgba(0,0,0,0.4);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-top: env(safe-area-inset-top, 0px);
 }
 [data-theme="light"] {
-  --bg: #f4f5fa;
+  --bg: #f5f6fa;
   --bg2: #ffffff;
-  --bg3: #eaedf6;
+  --bg3: #eceef6;
   --card: #ffffff;
-  --card-border: #dde1ef;
+  --card-border: #dce0ee;
   --text: #161824;
   --text2: #525870;
   --text3: #838aa6;
   --accent: #7c3aed;
   --accent2: #db2777;
+  --risu-blue: #2563eb;
   --accent-soft: rgba(124, 58, 237, 0.11);
   --shadow: 0 4px 16px rgba(20,24,45,0.08);
 }
@@ -478,80 +482,424 @@ textarea.ctrl.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas,
 }
 .risu-modal-opt:hover, .risu-modal-opt:active { background: var(--accent-soft); border-color: var(--accent); }
 .risu-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+
+/* ============================================================
+   v5 NATIVE RISUAI MOBILE SHELL & FULL-SCREEN CHAT UI
+   ============================================================ */
+body.risu-shell-body { overflow-x: hidden; background: var(--bg); }
+.risu-shell {
+  max-width: 820px; margin: 0 auto; min-height: 100dvh;
+  display: flex; flex-direction: column; position: relative;
+}
+.risu-topbar {
+  position: sticky; top: 0; z-index: 48;
+  height: calc(46px + var(--safe-top)); padding: var(--safe-top) 8px 0 8px;
+  background: rgba(24, 25, 30, 0.88); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  border-bottom: 1px solid rgba(255,255,255,0.06);
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+}
+[data-theme="light"] .risu-topbar { background: rgba(255,255,255,0.92); border-bottom-color: var(--card-border); }
+.risu-top-left { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; }
+.risu-icon-sq {
+  width: 34px; height: 34px; border-radius: 10px; border: 1px solid var(--card-border);
+  background: rgba(39, 41, 53, 0.72); color: var(--text);
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 16px; cursor: pointer; flex-shrink: 0; transition: background 0.15s;
+}
+[data-theme="light"] .risu-icon-sq { background: var(--bg3); }
+.risu-icon-sq:active { transform: scale(0.94); }
+.risu-icon-sq.dirty { border-color: var(--amber); background: rgba(245,158,11,0.2); color: #fcd34d; animation: pulseDot 1.8s infinite; }
+.risu-top-char { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; cursor: pointer; }
+.risu-top-ava {
+  width: 30px; height: 30px; border-radius: 9px; object-fit: cover; flex-shrink: 0;
+  background: var(--bg3); border: 1px solid var(--card-border);
+  display: flex; align-items: center; justify-content: center; font-size: 15px; overflow: hidden;
+}
+.risu-top-meta { min-width: 0; }
+.risu-top-name { font-size: 13.5px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.2; }
+.risu-top-sub { font-size: 10.5px; color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.risu-top-right { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+.risu-ais-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 30px; padding: 0 9px; border-radius: 999px;
+  background: var(--bg3); border: 1px solid var(--card-border);
+  font-size: 11px; font-weight: 800; color: var(--text); cursor: pointer; white-space: nowrap;
+}
+.risu-ais-chip .bridge-dot { width: 8px; height: 8px; }
+
+/* Full-Screen RisuAI Chat Stream */
+.risu-chat-main {
+  flex: 1; padding: 6px 0 calc(92px + var(--safe-bottom)) 0;
+  position: relative;
+}
+.risu-chat-stream { display: flex; flex-direction: column; gap: 0; }
+.risu-chat-stream.bubble-mode { padding: 8px 10px; gap: 10px; }
+
+/* Classic RisuAI Message Row (Edge-to-Edge like Real RisuAI!) */
+.risu-msg {
+  padding: 13px 12px 15px 12px;
+  border-bottom: 1px solid rgba(255,255,255,0.055);
+  transition: background 0.15s;
+}
+[data-theme="light"] .risu-msg { border-bottom-color: var(--card-border); }
+.risu-msg.user { background: rgba(255,255,255,0.024); }
+[data-theme="light"] .risu-msg.user { background: rgba(124,58,237,0.045); }
+.risu-msg.bookmarked { border-left: 3px solid var(--amber); padding-left: 9px; }
+
+.risu-chat-stream.bubble-mode .risu-msg {
+  border-radius: var(--radius); border: 1px solid var(--card-border);
+  background: var(--card); box-shadow: var(--shadow); padding: 12px;
+}
+.risu-chat-stream.bubble-mode .risu-msg.user {
+  background: var(--accent-soft); border-color: rgba(168,85,247,0.4); margin-left: 16px;
+}
+
+.risu-msg-top {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-bottom: 8px;
+}
+.risu-msg-author { display: flex; align-items: center; gap: 9px; min-width: 0; flex: 1; }
+.risu-avatar {
+  width: 36px; height: 36px; border-radius: 10px; flex-shrink: 0;
+  background: var(--bg3); border: 1px solid var(--card-border);
+  display: flex; align-items: center; justify-content: center; font-size: 18px; overflow: hidden;
+}
+.risu-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.risu-author-info { min-width: 0; }
+.risu-author-name {
+  font-size: 14px; font-weight: 800; color: var(--text);
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+}
+.risu-model-tag {
+  font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px;
+  background: rgba(59,130,246,0.16); color: #93c5fd; border: 1px solid rgba(59,130,246,0.3);
+}
+[data-theme="light"] .risu-model-tag { color: #1d4ed8; }
+.risu-msg-tools {
+  display: flex; align-items: center; gap: 3px; flex-shrink: 0; flex-wrap: wrap; justify-content: flex-end;
+}
+.risu-tool-btn {
+  width: 28px; height: 28px; border-radius: 7px; border: 1px solid transparent;
+  background: transparent; color: var(--text2); font-size: 13px; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center; padding: 0;
+}
+.risu-tool-btn:hover, .risu-tool-btn:active { background: var(--bg3); color: var(--text); border-color: var(--card-border); }
+.risu-tool-btn.active { color: var(--amber); background: var(--amber-soft); border-color: rgba(245,158,11,0.4); }
+.risu-msg-body { padding-left: 0; min-width: 0; }
+.risu-user-text {
+  white-space: pre-wrap; word-break: keep-all; line-height: 1.72; color: var(--text);
+  font-size: var(--risu-font-size, 15px);
+}
+.risu-raw-pre {
+  background: #101118; color: #cbd5e1; border: 1px solid var(--card-border); border-radius: 10px;
+  padding: 10px 12px; font-size: 12px; font-family: ui-monospace, monospace;
+  white-space: pre-wrap; word-break: break-word; overflow-x: auto; line-height: 1.55;
+}
+[data-theme="light"] .risu-raw-pre { background: #f1f5f9; color: #1e293b; }
+.risu-inline-editor { display: flex; flex-direction: column; gap: 8px; }
+.risu-inline-editor textarea { min-height: 120px; font-size: 14px; line-height: 1.6; }
+
+/* Right-Edge Floating Quick Scroll Capsule (Exact RisuAI Mobile Look!) */
+.risu-scroll-rail {
+  position: fixed; right: 6px; bottom: calc(84px + var(--safe-bottom)); z-index: 46;
+  display: flex; flex-direction: column; gap: 2px; padding: 4px 3px;
+  background: rgba(28, 30, 39, 0.82); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(255,255,255,0.1); border-radius: 12px;
+  box-shadow: 0 4px 18px rgba(0,0,0,0.45);
+}
+[data-theme="light"] .risu-scroll-rail { background: rgba(255,255,255,0.88); border-color: var(--card-border); }
+.risu-scroll-rail button {
+  width: 28px; height: 28px; border: none; border-radius: 8px;
+  background: transparent; color: var(--text2); font-size: 12px; font-weight: 800;
+  cursor: pointer; display: flex; align-items: center; justify-content: center;
+}
+.risu-scroll-rail button:active { background: var(--accent-soft); color: var(--accent); }
+
+/* Bottom Floating RisuAI Rounded Pill Input Bar (Exact Screenshot #1-3!) */
+.risu-bottom-dock {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 55;
+  padding: 6px 10px calc(8px + var(--safe-bottom)) 10px;
+  background: linear-gradient(to top, var(--bg) 72%, rgba(24,25,30,0));
+  pointer-events: none;
+}
+[data-theme="light"] .risu-bottom-dock { background: linear-gradient(to top, var(--bg) 72%, rgba(245,246,250,0)); }
+.risu-dock-inner { max-width: 780px; margin: 0 auto; pointer-events: auto; position: relative; }
+.risu-live-strip {
+  display: flex; align-items: center; gap: 5px; overflow-x: auto; padding: 0 4px 5px 4px;
+  scrollbar-width: none; font-size: 11px;
+}
+.risu-live-strip::-webkit-scrollbar { display: none; }
+.risu-input-pill {
+  display: flex; align-items: flex-end; gap: 6px;
+  background: #20222b; border: 1px solid #35384a; border-radius: 26px;
+  padding: 5px 6px 5px 8px;
+  box-shadow: 0 6px 24px rgba(0,0,0,0.45);
+}
+[data-theme="light"] .risu-input-pill { background: #ffffff; border-color: #cbd5e1; box-shadow: 0 4px 18px rgba(15,23,42,0.12); }
+.risu-pill-icon {
+  width: 38px; height: 38px; border-radius: 50%; border: none;
+  background: transparent; color: var(--text2); font-size: 18px;
+  cursor: pointer; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
+}
+.risu-pill-icon:active { background: var(--bg3); color: var(--text); }
+.risu-pill-textarea {
+  flex: 1; min-width: 0; border: none; outline: none; background: transparent;
+  color: var(--text); font-family: inherit; font-size: 15px; line-height: 1.45;
+  min-height: 38px; max-height: 126px; padding: 8px 4px; resize: none;
+}
+.risu-pill-textarea::placeholder { color: var(--text2); }
+.risu-send-circle {
+  width: 40px; height: 40px; border-radius: 50%; border: none; flex-shrink: 0;
+  background: var(--risu-blue); color: #fff; font-size: 17px; font-weight: 800;
+  cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+  box-shadow: 0 3px 12px rgba(37,99,235,0.45); transition: transform 0.12s, background 0.15s;
+}
+.risu-send-circle:active { transform: scale(0.93); }
+.risu-send-circle.stop { background: var(--red); box-shadow: 0 3px 12px rgba(239,68,68,0.45); }
+.risu-send-circle.reroll { background: var(--risu-blue); }
+
+/* RisuAI Quick Action Popup Menu (Above Bottom Input Pill!) */
+.risu-quick-menu {
+  display: none; position: absolute; left: 4px; right: 4px; bottom: 58px; z-index: 70;
+  background: var(--bg2); border: 1px solid var(--card-border); border-radius: 16px;
+  padding: 10px; box-shadow: 0 12px 36px rgba(0,0,0,0.6); max-height: 68dvh; overflow-y: auto;
+}
+.risu-quick-menu.open { display: block; animation: fadeIn 0.14s ease; }
+.risu-qm-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; margin-bottom: 8px; }
+.risu-qm-btn {
+  display: flex; align-items: center; gap: 7px; padding: 10px 11px; border-radius: 11px;
+  background: var(--bg3); border: 1px solid var(--card-border); color: var(--text);
+  font-size: 12.5px; font-weight: 700; cursor: pointer; text-align: left;
+}
+.risu-qm-btn:active { background: var(--accent-soft); border-color: var(--accent); }
+.risu-qm-toggles {
+  display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 6px 2px 6px;
+  border-top: 1px solid var(--card-border); font-size: 12px; color: var(--text2); font-weight: 700;
+}
+.risu-qm-toggles label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+
+/* Slide-Out Drawers (Left: Characters/Chats/Personas/Bookmarks · Right: Full RisuAI Studio) */
+.drawer-backdrop {
+  display: none; position: fixed; inset: 0; z-index: 120;
+  background: rgba(8, 9, 14, 0.68); backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px);
+}
+.drawer-backdrop.open { display: block; }
+.risu-left-drawer {
+  position: fixed; top: 0; bottom: 0; left: 0; z-index: 130;
+  width: min(86vw, 340px); background: var(--bg2); border-right: 1px solid var(--card-border);
+  transform: translateX(-102%); transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  display: flex; flex-direction: column; padding-top: var(--safe-top); padding-bottom: var(--safe-bottom);
+  box-shadow: 10px 0 36px rgba(0,0,0,0.55);
+}
+.risu-left-drawer.open { transform: translateX(0); }
+.risu-drawer-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 12px 14px; border-bottom: 1px solid var(--card-border); flex-shrink: 0;
+}
+.risu-drawer-tabs {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px;
+  padding: 8px 10px; border-bottom: 1px solid var(--card-border); flex-shrink: 0;
+}
+.risu-dtab {
+  border: 1px solid var(--card-border); background: var(--bg3); color: var(--text2);
+  border-radius: 9px; padding: 7px 4px; font-size: 11.5px; font-weight: 800; cursor: pointer;
+}
+.risu-dtab.active { background: var(--risu-blue); border-color: var(--risu-blue); color: #fff; }
+.risu-drawer-body { flex: 1; overflow-y: auto; padding: 10px 12px; }
+.roster-item {
+  display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 12px;
+  background: var(--bg3); border: 1px solid var(--card-border); margin-bottom: 7px; cursor: pointer;
+}
+.roster-item.active { border-color: var(--risu-blue); background: rgba(37,99,235,0.14); }
+.roster-ava {
+  width: 42px; height: 42px; border-radius: 10px; background: var(--bg); flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center; font-size: 20px; overflow: hidden;
+  border: 1px solid var(--card-border);
+}
+.roster-ava img { width: 100%; height: 100%; object-fit: cover; }
+.roster-info { min-width: 0; flex: 1; }
+.roster-name { font-size: 13.5px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.roster-meta { font-size: 11px; color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Right Full-Screen Studio Drawer (Character/Toggles/Hypa/AIS Tools) */
+.risu-studio-drawer {
+  position: fixed; inset: 0; z-index: 140; background: var(--bg);
+  transform: translateX(102%); transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  display: flex; flex-direction: column;
+}
+.risu-studio-drawer.open { transform: translateX(0); }
+.risu-studio-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: calc(10px + var(--safe-top)) 12px 10px 12px;
+  background: var(--bg2); border-bottom: 1px solid var(--card-border); flex-shrink: 0;
+}
+.risu-studio-tabs {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px;
+  padding: 8px 12px; background: var(--bg2); border-bottom: 1px solid var(--card-border); flex-shrink: 0;
+}
+.risu-studio-scroll {
+  flex: 1; overflow-y: auto; max-width: 760px; width: 100%; margin: 0 auto;
+  padding-bottom: calc(36px + var(--safe-bottom));
+}
+.bottom-nav { display: none !important; }
 </style>
 </head>
-<body>
-<div class="app">
+<body class="risu-shell-body">
 
-  <!-- Sticky Header -->
-  <header class="topbar">
-    <div class="brand">
-      <div class="brand-title" id="topPresetName">😈 소악마 Risu→AIS 브릿지</div>
-      <div class="brand-sub" id="topModuleName">CharX · 로어북 · 하이파Lite · 오프라인</div>
+<!-- ==================== FULL-SCREEN NATIVE RISUAI CHAT SHELL (v5) ==================== -->
+<div class="risu-shell" id="risuMainShell">
+  <!-- Slim Translucent RisuAI Top Bar -->
+  <header class="risu-topbar" id="risuTopbar">
+    <div class="risu-top-left">
+      <button class="risu-icon-sq" onclick="openLeftDrawer()" title="캐릭터 · 채팅방 · 페르소나 목록">☰</button>
+      <div class="risu-top-char" onclick="openStudioDrawer('tab-char')" title="캐릭터 설정 열기">
+        <div class="risu-top-ava" id="topCharAva">🎭</div>
+        <div class="risu-top-meta">
+          <div class="risu-top-name" id="topCharName">캐릭터 없음</div>
+          <div class="risu-top-sub" id="topChatSub">기본 채팅 · 🌙 Lua 대기</div>
+        </div>
+      </div>
     </div>
-    <div class="top-actions">
-      <span class="tok-pill" id="topTokenBadge">~0 tok</span>
-      <button class="btn-copy-top" onclick="quickCopyCurrentMode()" id="topCopyBtn">📋 복사</button>
-      <button class="icon-btn" onclick="toggleTheme()" id="themeBtn">☀️</button>
+    <div class="risu-top-right">
+      <button class="risu-ais-chip" onclick="toggleQuickMenu()" id="topAisChip" title="AIS 연결 상태 및 빠른 메뉴">
+        <span class="bridge-dot" id="bridgeDot"></span>
+        <span id="bridgeCompactText">AIS 대기</span>
+      </button>
+      <button class="risu-icon-sq" id="btnPushSystem" onclick="pushSystemToAIS()" title="System Instructions 자동주입">📋</button>
+      <button class="risu-icon-sq" onclick="openStudioDrawer('tab-char')" title="리스 스튜디오 (캐릭터·토글·하이파·AIS도구)">⚙️</button>
     </div>
   </header>
 
-  <!-- ==================== TAB 0: 실시간 자동 채팅 (Tampermonkey 2탭 브릿지) ==================== -->
-  <section id="tab-chat" class="tab-panel active">
-    <div class="bridge-bar">
-      <div class="bridge-status">
-        <span class="bridge-dot" id="bridgeDot"></span>
-        <div style="min-width:0;">
-          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            <span id="bridgeStatusText">🔴 AIS 미연결 (탭1 대기중)</span>
-            <span class="lua-pill" id="luaEngineBadge" title="RisuAI Lua 5.4 인터랙티브 버튼/트리거 엔진">🌙 Lua 대기</span>
-          </div>
-          <div id="bridgeModelSub" style="font-size:11px; color:var(--text2); font-weight:500;">Tampermonkey 브릿지 확인 중...</div>
+  <!-- Hidden legacy status refs kept synced for full backwards compatibility -->
+  <div style="display:none;">
+    <span id="bridgeStatusText"></span>
+    <span id="bridgeModelSub"></span>
+    <span id="luaEngineBadge"></span>
+  </div>
+
+  <!-- Wake Banner (Only visible when user taps wake or AIS disconnected warning) -->
+  <div id="bridgeWakeBanner" class="tip-box" style="display:none; margin:8px 10px 2px 10px;">
+    <strong>🔴 AIS 탭이 잠들었거나 연결되지 않았습니다</strong><br>
+    ① 탭1(<code>aistudio.google.com</code>)이 열려 있고 브릿지 스크립트가 켜져 있어야 합니다. 안드로이드 절전 시 탭1을 1초 터치해 깨워주세요!<br>
+    ② 연결 전에도 전송을 누르면 첫 대화·로어북 포함 턴이 자동 복사됩니다.
+    <div style="margin-top:6px;display:flex;gap:6px;">
+      <button class="chip accent" style="padding:4px 9px;font-size:11.5px;" onclick="pingAISBridge()">🔔 깨우기</button>
+      <button class="chip" style="padding:4px 9px;font-size:11.5px;" onclick="document.getElementById('bridgeWakeBanner').style.display='none'">닫기</button>
+    </div>
+  </div>
+
+  <!-- Main RisuAI Chat Stream -->
+  <main class="risu-chat-main" id="tab-chat">
+    <div id="chatStream" class="risu-chat-stream"></div>
+  </main>
+
+  <!-- Right-Edge Floating Quick Scroll Capsule (Exact RisuAI Mobile Look!) -->
+  <div class="risu-scroll-rail" id="risuScrollRail">
+    <button type="button" onclick="risuScrollNav('top')" title="맨 위로">⏫</button>
+    <button type="button" onclick="risuScrollNav('prev')" title="이전 메시지">▲</button>
+    <button type="button" onclick="risuScrollNav('next')" title="다음 메시지">▼</button>
+    <button type="button" onclick="risuScrollNav('bottom')" title="맨 아래로">⏬</button>
+  </div>
+
+  <!-- Bottom Floating RisuAI Pill Input Bar -->
+  <div class="risu-bottom-dock" id="chatComposer">
+    <div class="risu-dock-inner">
+      <!-- Pending AOS / Dice Lua User Choice Quick-Send Bar -->
+      <div class="pending-choice-bar" id="pendingChoiceBar">
+        <span id="pendingChoiceText" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;font-weight:700;"></span>
+        <div style="display:flex;gap:5px;flex-shrink:0;">
+          <button class="chip accent" style="padding:4px 9px;font-size:11.5px;" onclick="sendPendingLuaUserMsg()">🚀 AIS로 전송</button>
+          <button class="chip" style="padding:4px 7px;font-size:11px;" onclick="dismissPendingLuaUserMsg()">✕</button>
         </div>
       </div>
-      <div style="display:flex; gap:5px; flex-wrap:wrap;">
-        <button class="chip accent" id="btnPushSystem" style="padding:5px 9px; font-size:11.5px;" onclick="pushSystemToAIS()">📋 System 자동주입</button>
-        <button class="chip" style="padding:5px 9px; font-size:11.5px;" onclick="pingAISBridge()">🔔 깨우기</button>
-        <button class="chip" style="padding:5px 9px; font-size:11.5px;" onclick="resetChatSession()">🗑️ 새채팅</button>
+
+      <!-- Subtle Active Lore/Hypa/Sync Pills (Only shown when active!) -->
+      <div class="risu-live-strip" id="chatInjectPills">
+        <span class="sync-pill" id="firstMesSyncBadge">📎 1턴 첫대화 자동전달</span>
+        <span id="chatLiveHits" style="display:inline-flex;gap:4px;"></span>
       </div>
-    </div>
 
-    <div id="bridgeWakeBanner" class="tip-box" style="display:none; margin-bottom:10px;">
-      <strong>🔴 AIS 탭이 잠들었거나 연결되지 않았습니다</strong><br>
-      ① Edge에 <code>소악마_AIS_브릿지.user.js</code>가 켜져 있고 탭1에 <code>aistudio.google.com</code>이 열려 있어야 합니다.<br>
-      ② 안드로이드 절전으로 빨간불이 떴다면 <strong>탭1(AIS)을 1초 터치</strong>해 깨운 뒤 돌아오세요! (연결 전에도 전송 누르면 클립보드 자동 복사로 바로 사용 가능)
-    </div>
-
-    <div id="chatStream" class="chat-stream"></div>
-
-    <!-- Sticky Mobile Chat Composer (Visible only when Chat tab is active) -->
-    <div class="chat-composer" id="chatComposer">
-      <div class="chat-composer-inner">
-        <div class="pending-choice-bar" id="pendingChoiceBar">
-          <span id="pendingChoiceText" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;font-weight:700;"></span>
-          <div style="display:flex;gap:5px;flex-shrink:0;">
-            <button class="chip accent" style="padding:4px 9px;font-size:11.5px;" onclick="sendPendingLuaUserMsg()">🚀 AIS로 전송</button>
-            <button class="chip" style="padding:4px 7px;font-size:11px;" onclick="dismissPendingLuaUserMsg()">✕</button>
-          </div>
+      <!-- RisuAI Quick Action Popup Menu -->
+      <div class="risu-quick-menu" id="risuQuickMenu">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;padding:0 2px;">
+          <strong style="font-size:12.5px;color:var(--text);" id="qmBridgeSummary">🔴 AIS 대기중</strong>
+          <button class="chip" style="padding:2px 8px;font-size:11px;" onclick="closeQuickMenu()">✕</button>
         </div>
-        <div class="chat-inject-row" id="chatInjectPills">
-          <label style="display:inline-flex;align-items:center;gap:3px;flex-shrink:0;color:var(--text2);font-weight:700;" title="첫 전송(턴 1) 시 현재 선택된 첫 대화를 AIS에 자동 전달"><input type="checkbox" id="cAutoFirstMes" checked onchange="onAutoFirstMesToggle()"> 📎첫대화</label>
-          <span class="sync-pill" id="firstMesSyncBadge">📎 첫대화 자동전달 대기</span>
-          <label style="display:inline-flex;align-items:center;gap:3px;flex-shrink:0;color:var(--text2);font-weight:700;"><input type="checkbox" id="cAutoLore" checked onchange="updateChatComposerPills()"> 📚로어</label>
-          <label style="display:inline-flex;align-items:center;gap:3px;flex-shrink:0;color:var(--text2);font-weight:700;"><input type="checkbox" id="cAutoHypa" checked onchange="updateChatComposerPills()"> 🧠하이파</label>
-          <label style="display:inline-flex;align-items:center;gap:3px;flex-shrink:0;color:var(--text2);font-weight:700;"><input type="checkbox" id="cAutoPhi" checked onchange="updateChatComposerPills()"> 📌D0</label>
-          <span id="chatLiveHits" style="display:inline-flex;gap:4px;"></span>
+        <div class="risu-qm-grid">
+          <button class="risu-qm-btn" onclick="closeQuickMenu(); continueLastResponse()"><span>⏩</span><span>이어쓰기 (Continue)</span></button>
+          <button class="risu-qm-btn" onclick="closeQuickMenu(); rerollLastMessage()"><span>🔄</span><span>응답 재생성 (Reroll)</span></button>
+          <button class="risu-qm-btn" onclick="closeQuickMenu(); impersonateUserTurn()"><span>🎭</span><span>유저 대사 대필</span></button>
+          <button class="risu-qm-btn" onclick="closeQuickMenu(); pushSystemToAIS()"><span>📋</span><span>System 자동주입</span></button>
+          <button class="risu-qm-btn" onclick="closeQuickMenu(); openVarInspector()"><span>🔧</span><span>채팅 변수(chatVars)</span></button>
+          <button class="risu-qm-btn" onclick="closeQuickMenu(); openDisplaySettingsModal()"><span>🎨</span><span>화면 · 폰트 · 테마</span></button>
+          <button class="risu-qm-btn" onclick="closeQuickMenu(); pingAISBridge()"><span>🔔</span><span>AIS 탭 깨우기</span></button>
+          <button class="risu-qm-btn" onclick="closeQuickMenu(); createNewChatSession()"><span>✨</span><span>새 채팅 시작</span></button>
         </div>
-        <div class="chat-input-row">
-          <textarea class="ctrl" id="chatInput" rows="1" placeholder="대사나 행동을 입력하세요... (전송 시 AIS로 자동 배달)" oninput="updateChatComposerPills()"></textarea>
-          <button class="chat-send-btn" id="chatSendBtn" onclick="onChatSendOrStop()">전송 ➤</button>
+        <div class="risu-qm-toggles">
+          <label><input type="checkbox" id="cAutoFirstMes" checked onchange="onAutoFirstMesToggle()"> 📎 첫대화 1턴 자동전달</label>
+          <label><input type="checkbox" id="cAutoLore" checked onchange="updateChatComposerPills()"> 📚 키워드로어</label>
+          <label><input type="checkbox" id="cAutoHypa" checked onchange="updateChatComposerPills()"> 🧠 하이파기억</label>
+          <label><input type="checkbox" id="cAutoPhi" checked onchange="updateChatComposerPills()"> 📌 D0리마인더</label>
         </div>
       </div>
+
+      <!-- Exact RisuAI Bottom Rounded Pill Input Bar -->
+      <div class="risu-input-pill">
+        <button type="button" class="risu-pill-icon" onclick="toggleQuickMenu()" title="빠른 채팅 메뉴">☰</button>
+        <textarea class="risu-pill-textarea" id="chatInput" rows="1" placeholder="메시지를 입력하세요..." oninput="onChatInputResize()" onkeydown="onChatInputKeydown(event)"></textarea>
+        <button type="button" class="risu-pill-icon" onclick="openExpandComposer()" title="입력창 크게 쓰기" style="font-size:15px;">⤢</button>
+        <button type="button" class="risu-send-circle" id="chatSendBtn" onclick="onChatPrimaryAction()" title="전송 / 재생성">➤</button>
+      </div>
     </div>
-  </section>
+  </div>
+</div>
+
+<!-- ==================== LEFT SLIDE-OUT SIDEBAR (Characters · Chats · Personas · Bookmarks) ==================== -->
+<div class="drawer-backdrop" id="drawerBackdrop" onclick="closeLeftDrawer()"></div>
+<aside class="risu-left-drawer" id="risuLeftDrawer">
+  <div class="risu-drawer-head">
+    <div style="font-weight:800;font-size:15px;display:flex;align-items:center;gap:6px;">
+      <span>😈</span><span>RisuAI × AIS</span>
+    </div>
+    <div style="display:flex;gap:5px;">
+      <button class="risu-icon-sq" style="width:30px;height:30px;font-size:14px;" onclick="toggleTheme()" id="themeBtn" title="라이트/다크 전환">☀️</button>
+      <button class="risu-icon-sq" style="width:30px;height:30px;font-size:14px;" onclick="closeLeftDrawer()">✕</button>
+    </div>
+  </div>
+  <div class="risu-drawer-tabs">
+    <button class="risu-dtab active" data-ltab="chars" onclick="switchLeftTab('chars', this)">🎭 캐릭터</button>
+    <button class="risu-dtab" data-ltab="chats" onclick="switchLeftTab('chats', this)">💬 채팅방</button>
+    <button class="risu-dtab" data-ltab="personas" onclick="switchLeftTab('personas', this)">👤 페르소나</button>
+    <button class="risu-dtab" data-ltab="bookmarks" onclick="switchLeftTab('bookmarks', this)">🔖 북마크</button>
+  </div>
+  <div class="risu-drawer-body" id="leftDrawerBody"></div>
+</aside>
+
+<!-- ==================== RIGHT SLIDE-OVER RISU STUDIO DRAWER (All v1-v4 Power Tools!) ==================== -->
+<div class="risu-studio-drawer" id="risuStudioDrawer">
+  <div class="risu-studio-bar">
+    <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+      <button class="chip accent" style="padding:6px 11px;font-size:12.5px;" onclick="closeStudioDrawer()">← 채팅으로</button>
+      <div class="brand" style="min-width:0;">
+        <div class="brand-title" id="topPresetName" style="font-size:13.5px;">😈 소악마 스튜디오</div>
+        <div class="brand-sub" id="topModuleName">CharX · 로어북 · 토글 · 하이파</div>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span class="tok-pill" id="topTokenBadge">~0 tok</span>
+      <button class="btn-copy-top" onclick="quickCopyCurrentMode()" id="topCopyBtn" style="padding:6px 10px;font-size:12px;">📋 복사</button>
+    </div>
+  </div>
+  <div class="risu-studio-tabs">
+    <button class="risu-dtab active" data-stab="tab-char" onclick="switchStudioTab('tab-char', this)">🎭 캐릭터</button>
+    <button class="risu-dtab" data-stab="tab-toggles" onclick="switchStudioTab('tab-toggles', this)">🎛️ 토글</button>
+    <button class="risu-dtab" data-stab="tab-hypa" onclick="switchStudioTab('tab-hypa', this)">🧠 하이파</button>
+    <button class="risu-dtab" data-stab="tab-output" onclick="switchStudioTab('tab-output', this)">⚙️ AIS·도구</button>
+  </div>
+  <div class="risu-studio-scroll" id="risuStudioScroll">
 
   <!-- ==================== TAB 1: 캐릭터 (.charx / .png / .json) ==================== -->
-  <section id="tab-char" class="tab-panel">
+  <section id="tab-char" class="tab-panel active">
     <div class="card">
       <div class="card-title">
         <span>📥 리스AI 캐릭터 카드 불러오기</span>
@@ -998,29 +1346,8 @@ textarea.ctrl.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas,
     </div>
     </div>
   </section>
-
-</div>
-
-<!-- Bottom 5-Tab Navigation -->
-<nav class="bottom-nav">
-  <div class="bottom-nav-inner">
-    <button class="nav-btn active" data-tab="tab-chat" onclick="switchTab('tab-chat', this)">
-      <span class="ico">💬</span><span>채팅</span>
-    </button>
-    <button class="nav-btn" data-tab="tab-char" onclick="switchTab('tab-char', this)">
-      <span class="ico">🎭</span><span>캐릭터</span>
-    </button>
-    <button class="nav-btn" data-tab="tab-toggles" onclick="switchTab('tab-toggles', this)">
-      <span class="ico">🎛️</span><span>토글</span>
-    </button>
-    <button class="nav-btn" data-tab="tab-hypa" onclick="switchTab('tab-hypa', this)">
-      <span class="ico">🧠</span><span>하이파</span>
-    </button>
-    <button class="nav-btn" data-tab="tab-output" onclick="switchTab('tab-output', this)">
-      <span class="ico">⚙️</span><span>실행/도구</span>
-    </button>
-  </div>
-</nav>
+  </div><!-- /.risu-studio-scroll -->
+</div><!-- /.risu-studio-drawer -->
 
 <div id="risuModalRoot"></div>
 <div class="toast" id="toast"></div>
@@ -1055,6 +1382,7 @@ let lastWashedPlain = "";
 // Runtime-only blobs for loaded character assets (name -> objectURL)
 let RUNTIME_ASSETS = { portraitUrl: "", map: new Map(), list: [] };
 let MODULE_ASSETS = new Map(); // modId -> { map: Map(name->url), list: [{name,url}] }
+let CHAR_PORTRAITS = new Map(); // charId -> objectURL (for Left Sidebar multi-character roster!)
 
 let STATE = {
   toggles: {},
@@ -1072,6 +1400,21 @@ let STATE = {
     muteUiLoreInCleanMode: true,
     enableLuaEngine: true
   },
+  uiOpts: {
+    chatStyle: "classic", // "classic" (RisuAI full-width) | "bubble"
+    fontSize: 15,
+    lineHeight: 1.78,
+    showScrollRail: true,
+    sendOnEnter: false,
+    showAvatars: true,
+    italicTint: true
+  },
+  characters: [],      // Multi-Character Library: [{ id, name, charDesc, charSystemPrompt, charPHI, greetings, selectedGreeting, backgroundHTML, lorebook, customScripts, triggers, defaultVariables, assetNames, activeChatId, chats:[{ id, title, createdAt, updatedAt, messages, chatVars, localLore, aisSyncedFirstMes }] }]
+  activeCharId: null,
+  personas: [
+    { id: "p_default", name: "유저", icon: "👤", desc: "" }
+  ],
+  activePersonaId: "p_default",
   scenario: {
     user: "유저",
     char: "캐릭터",
@@ -1110,7 +1453,7 @@ let STATE = {
     simK: 3,
     memories: []       // { id, index, importance, pinned, title, keywords, content }
   },
-  chatMessages: [],    // { id, role:'user'|'model', raw, thought, status, ts, reqId }
+  chatMessages: [],    // { id, role:'user'|'model', raw, thought, status, ts, reqId, swipes?:[], swipeIdx?:0, bookmarked?:false, showRaw?:false }
   theme: "dark"
 };
 
@@ -1254,19 +1597,69 @@ function openAssetDB() {
   });
 }
 
-async function saveAssetsToIDB(portraitBlob, assetBlobs) {
+async function saveAssetsToIDB(portraitBlob, assetBlobs, charId = null) {
   try {
     const db = await openAssetDB();
     const tx = db.transaction(IDB_STORE, "readwrite");
     const st = tx.objectStore(IDB_STORE);
-    // Delete only character card keys (keep mounted extra module assets!)
-    const oldManifest = await new Promise(res => { const r = st.get("__manifest__"); r.onsuccess = () => res(r.result); r.onerror = () => res(null); });
-    if (Array.isArray(oldManifest)) { for (const n of oldManifest) st.delete("a:" + n); }
-    st.delete("__portrait__");
-    if (portraitBlob) st.put(portraitBlob, "__portrait__");
-    st.put(assetBlobs.map(a => a.name), "__manifest__");
-    for (const a of assetBlobs) st.put(a.blob, "a:" + a.name);
+    const pfx = charId ? ("c:" + charId + ":") : "";
+    const oldManifest = await new Promise(res => { const r = st.get(pfx + "__manifest__"); r.onsuccess = () => res(r.result); r.onerror = () => res(null); });
+    if (Array.isArray(oldManifest)) { for (const n of oldManifest) st.delete(pfx + "a:" + n); }
+    st.delete(pfx + "__portrait__");
+    if (portraitBlob) st.put(portraitBlob, pfx + "__portrait__");
+    st.put(assetBlobs.map(a => a.name), pfx + "__manifest__");
+    for (const a of assetBlobs) st.put(a.blob, pfx + "a:" + a.name);
     await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
+    db.close();
+  } catch {}
+}
+
+async function deleteCharAssetsFromIDB(charId) {
+  if (!charId) return;
+  try {
+    const db = await openAssetDB();
+    const tx = db.transaction(IDB_STORE, "readwrite");
+    const st = tx.objectStore(IDB_STORE);
+    const pfx = "c:" + charId + ":";
+    const man = await new Promise(res => { const r = st.get(pfx + "__manifest__"); r.onsuccess = () => res(r.result); r.onerror = () => res(null); });
+    if (Array.isArray(man)) { for (const n of man) st.delete(pfx + "a:" + n); }
+    st.delete(pfx + "__portrait__");
+    st.delete(pfx + "__manifest__");
+    db.close();
+  } catch {}
+}
+
+async function loadCharAssetsFromIDB(charId) {
+  revokeRuntimeAssets();
+  try {
+    const db = await openAssetDB();
+    const tx = db.transaction(IDB_STORE, "readonly");
+    const st = tx.objectStore(IDB_STORE);
+    const getOne = (k) => new Promise(res => { const r = st.get(k); r.onsuccess = () => res(r.result); r.onerror = () => res(null); });
+    const pfx = charId ? ("c:" + charId + ":") : "";
+    let pBlob = await getOne(pfx + "__portrait__");
+    let manifest = await getOne(pfx + "__manifest__");
+    let usePfx = pfx;
+    if (!pBlob && !manifest && charId) {
+      // Fallback to legacy v4 single-character keys
+      pBlob = await getOne("__portrait__");
+      manifest = await getOne("__manifest__");
+      usePfx = "";
+    }
+    if (pBlob) {
+      RUNTIME_ASSETS.portraitUrl = URL.createObjectURL(pBlob);
+      if (charId) CHAR_PORTRAITS.set(charId, RUNTIME_ASSETS.portraitUrl);
+    }
+    if (Array.isArray(manifest)) {
+      for (const name of manifest) {
+        const b = await getOne(usePfx + "a:" + name);
+        if (b) {
+          const url = URL.createObjectURL(b);
+          RUNTIME_ASSETS.map.set(name, url);
+          RUNTIME_ASSETS.list.push({ name, url });
+        }
+      }
+    }
     db.close();
   } catch {}
 }
@@ -1301,12 +1694,27 @@ async function loadAssetsFromIDB() {
     const tx = db.transaction(IDB_STORE, "readonly");
     const st = tx.objectStore(IDB_STORE);
     const getOne = (k) => new Promise(res => { const r = st.get(k); r.onsuccess = () => res(r.result); r.onerror = () => res(null); });
-    const pBlob = await getOne("__portrait__");
-    const manifest = await getOne("__manifest__");
-    if (pBlob) RUNTIME_ASSETS.portraitUrl = URL.createObjectURL(pBlob);
+    // Hydrate portrait thumbnails for all saved characters in the roster
+    for (const ch of (STATE.characters || [])) {
+      const pb = await getOne("c:" + ch.id + ":__portrait__");
+      if (pb) CHAR_PORTRAITS.set(ch.id, URL.createObjectURL(pb));
+    }
+    const pfx = STATE.activeCharId ? ("c:" + STATE.activeCharId + ":") : "";
+    let pBlob = await getOne(pfx + "__portrait__");
+    let manifest = await getOne(pfx + "__manifest__");
+    let usePfx = pfx;
+    if (!pBlob && !manifest && STATE.activeCharId) {
+      pBlob = await getOne("__portrait__");
+      manifest = await getOne("__manifest__");
+      usePfx = "";
+    }
+    if (pBlob) {
+      RUNTIME_ASSETS.portraitUrl = URL.createObjectURL(pBlob);
+      if (STATE.activeCharId) CHAR_PORTRAITS.set(STATE.activeCharId, RUNTIME_ASSETS.portraitUrl);
+    }
     if (Array.isArray(manifest)) {
       for (const name of manifest) {
-        const b = await getOne("a:" + name);
+        const b = await getOne(usePfx + "a:" + name);
         if (b) {
           const url = URL.createObjectURL(b);
           RUNTIME_ASSETS.map.set(name, url);
@@ -1738,8 +2146,13 @@ function renderExtraModulesUI() {
 }
 
 function revokeRuntimeAssets() {
-  if (RUNTIME_ASSETS.portraitUrl) { try { URL.revokeObjectURL(RUNTIME_ASSETS.portraitUrl); } catch {} }
-  for (const url of RUNTIME_ASSETS.map.values()) { try { URL.revokeObjectURL(url); } catch {} }
+  const rosterUrls = new Set(CHAR_PORTRAITS.values());
+  if (RUNTIME_ASSETS.portraitUrl && !rosterUrls.has(RUNTIME_ASSETS.portraitUrl)) {
+    try { URL.revokeObjectURL(RUNTIME_ASSETS.portraitUrl); } catch {}
+  }
+  for (const url of RUNTIME_ASSETS.map.values()) {
+    if (!rosterUrls.has(url)) { try { URL.revokeObjectURL(url); } catch {} }
+  }
   RUNTIME_ASSETS = { portraitUrl: "", map: new Map(), list: [] };
 }
 
@@ -1798,6 +2211,9 @@ async function handleCharCardUpload(files) {
 }
 
 function applyLoadedCharacterCard(rawCard, zipFiles, pngPortraitBlob = null, pngAssetBlobs = []) {
+  // Commit previous active character's live state and detach activeCharId BEFORE mutating STATE!
+  if (typeof commitStateToActiveChar === "function") commitStateToActiveChar();
+  STATE.activeCharId = null;
   const data = rawCard.data || rawCard;
   const ext = data.extensions || {};
   const risu = ext.risuai || {};
@@ -1970,8 +2386,25 @@ function applyLoadedCharacterCard(rawCard, zipFiles, pngPortraitBlob = null, png
       blobsToSave.push(a);
     }
   }
+  // Ensure any pngPortraitBlob / pngAssetBlobs passed in are registered in RUNTIME_ASSETS
+  if (pngPortraitBlob && !RUNTIME_ASSETS.portraitUrl) {
+    RUNTIME_ASSETS.portraitUrl = URL.createObjectURL(pngPortraitBlob);
+  }
+  for (const a of (pngAssetBlobs || [])) {
+    if (a && a.name && a.blob && !RUNTIME_ASSETS.map.has(a.name)) {
+      const u = URL.createObjectURL(a.blob);
+      RUNTIME_ASSETS.map.set(a.name, u);
+      RUNTIME_ASSETS.list.push({ name: a.name, url: u });
+    }
+  }
+  const existingChar = (STATE.characters || []).find(c => c.name === name);
+  const charId = existingChar ? existingChar.id : ("char_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6));
+
   if (portraitBlobToSave || blobsToSave.length > 0) {
-    saveAssetsToIDB(portraitBlobToSave, blobsToSave);
+    saveAssetsToIDB(portraitBlobToSave, blobsToSave, charId);
+  }
+  if (RUNTIME_ASSETS.portraitUrl) {
+    CHAR_PORTRAITS.set(charId, RUNTIME_ASSETS.portraitUrl);
   }
 
   STATE.charCard = { loaded: true, name, backgroundHTML: finalBgHTML, lorebook, customScripts, triggers, defaultVariables, assetNames };
@@ -1982,17 +2415,27 @@ function applyLoadedCharacterCard(rawCard, zipFiles, pngPortraitBlob = null, png
   STATE.aisSync.lastPushedSysHash = "";
   STATE.aisSync.lastPushedLoreSnap = {};
   resetLuaEngines();
+  ensureInitialChatMessage();
+
+  // Save/Update inside Multi-Character Roster (RisuAI Library!)
+  if (typeof upsertActiveCharRecord === "function") {
+    upsertActiveCharRecord(charId, !existingChar);
+  } else {
+    STATE.activeCharId = charId;
+  }
+
   saveState();
   syncScenarioInputs();
   renderCharCardUI();
   compileForAIS();
   updateTurnMatches();
-  ensureInitialChatMessage();
   renderChatStream();
   updateFirstMesSyncUI();
+  if (typeof updateTopbarCharUI === "function") updateTopbarCharUI();
+  if (typeof renderLeftDrawer === "function") renderLeftDrawer();
   if (triggers.length > 0) {
     runRisuTrigger("start", {}).then(changed => {
-      if (changed) { saveState(); compileForAIS(); renderChatStream(); }
+      if (changed && changed.mutated) { saveState(); compileForAIS(); renderChatStream(); }
     }).catch(() => {});
   }
 }
@@ -2855,9 +3298,34 @@ function evalMacro(inner, ctx) {
     }
     case "array": return JSON.stringify(args.map(a => evalCBS(a, ctx)));
     case "split": return JSON.stringify((args[0]?evalCBS(args[0],ctx):"").split(args[1]?evalCBS(args[1],ctx):","));
+    case "join": {
+      try { const arr = JSON.parse(args[0]?evalCBS(args[0],ctx):"[]"); return Array.isArray(arr) ? arr.join(args[1]?evalCBS(args[1],ctx):",") : ""; } catch { return ""; }
+    }
+    case "arraylength": {
+      try { const arr = JSON.parse(args[0]?evalCBS(args[0],ctx):"[]"); return String(Array.isArray(arr) ? arr.length : 0); } catch { return "0"; }
+    }
+    case "arraypush": {
+      try { const arr = JSON.parse(args[0]?evalCBS(args[0],ctx):"[]"); if (Array.isArray(arr)) arr.push(args[1]?evalCBS(args[1],ctx):""); return JSON.stringify(arr); } catch { return "[]"; }
+    }
     case "arrayelement": {
       try { const arr = JSON.parse(args[0]?evalCBS(args[0],ctx):"[]"); const idx = parseInt(args[1]?evalCBS(args[1],ctx):"0",10)||0; return arr[idx]!==undefined?String(arr[idx]):""; } catch { return ""; }
     }
+    case "dictelement":
+    case "objectelement": {
+      try { const obj = JSON.parse(args[0]?evalCBS(args[0],ctx):"{}"); const k = args[1]?evalCBS(args[1],ctx):""; return obj && obj[k]!==undefined ? (typeof obj[k]==="object" ? JSON.stringify(obj[k]) : String(obj[k])) : "null"; } catch { return "null"; }
+    }
+    case "reverse": return (args[0]?evalCBS(args[0],ctx):"").split("").reverse().join("");
+    case "floor": return String(Math.floor(Number(args[0]?evalCBS(args[0],ctx):0)||0));
+    case "ceil": return String(Math.ceil(Number(args[0]?evalCBS(args[0],ctx):0)||0));
+    case "round": return String(Math.round(Number(args[0]?evalCBS(args[0],ctx):0)||0));
+    case "abs": return String(Math.abs(Number(args[0]?evalCBS(args[0],ctx):0)||0));
+    case "min": return String(Math.min(...args.map(a => Number(evalCBS(a,ctx))||0)));
+    case "max": return String(Math.max(...args.map(a => Number(evalCBS(a,ctx))||0)));
+    case "remaind": return String((Number(args[0]?evalCBS(args[0],ctx):0)||0) % (Number(args[1]?evalCBS(args[1],ctx):1)||1));
+    case "chr": return String.fromCharCode(Number(args[0]?evalCBS(args[0],ctx):0)||0);
+    case "ord": return String((args[0]?evalCBS(args[0],ctx):" ").charCodeAt(0)||0);
+    case "hash": return quickHashStr(args[0]?evalCBS(args[0],ctx):"");
+    case "pick":
     case "random": return args.length ? evalCBS(args[Math.floor(ctx.rng() * args.length)], ctx) : "";
     case "roll": { const mx = Math.max(1, parseInt(args[0]?evalCBS(args[0],ctx):"100",10)||100); return String(Math.floor(ctx.rng()*mx)+1); }
     case "user": return ctx.user;
@@ -2865,17 +3333,29 @@ function evalMacro(inner, ctx) {
     case "slot": { const k = args[0] ? evalCBS(args[0], ctx).trim() : ""; return ctx.slots[k] !== undefined ? String(ctx.slots[k]) : ""; }
     case "position": return ctx.positions[args[0]?evalCBS(args[0],ctx).trim():""] || "";
     case "time": { const d=new Date(), pad=x=>String(x).padStart(2,"0"); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`; }
+    case "date": { const d=new Date(), pad=x=>String(x).padStart(2,"0"); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`; }
+    case "isotime": return new Date().toISOString().split("T")[1].slice(0, 8);
+    case "isodate": return new Date().toISOString().split("T")[0];
     case "idle_duration": return "0 minutes";
     case "lastmessageid": return String(ctx.lastmessageid);
     case "previous_chat_log": return "";
+    case "comment": return `<div class="risu-comment">${args[0]?evalCBS(args[0],ctx):""}</div>`;
+    case "hidden_key": return "";
     case "raw":
     case "asset": {
       const k = args[0] ? evalCBS(args[0], ctx).trim() : "";
       return resolveAssetUrl(k) || resolveAssetUrlFuzzy([k]);
     }
+    case "bg": {
+      const k = args[0] ? evalCBS(args[0], ctx).trim() : "";
+      const url = resolveAssetUrl(k) || resolveAssetUrlFuzzy([k]);
+      return url ? `<img class="risu-bg" src="${url}" alt="${escHtml(k)}">` : "";
+    }
     case "img":
     case "image":
-    case "inlay": {
+    case "emotion":
+    case "inlay":
+    case "inlayed": {
       const k = args[0] ? evalCBS(args[0], ctx).trim() : "";
       const url = resolveAssetUrl(k) || resolveAssetUrlFuzzy([k]);
       return url ? `<img class="risu-img" src="${url}" alt="${escHtml(k)}">` : "";
@@ -4316,6 +4796,179 @@ function applyRisuRegex(text, rx, ctx) {
   }
 }
 
+function renderRisuMarkdown(input, renderAssets = true) {
+  if (!input) return "";
+  const protectedBlocks = [];
+  const protectBlock = m => {
+    const idx = protectedBlocks.length;
+    protectedBlocks.push(m);
+    return `\uE001${idx}\uE002`;
+  };
+
+  // 1. Protect <style>, <script>, <pre>, <svg>, and fenced code blocks first
+  let s = String(input)
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, protectBlock)
+    .replace(/<pre\b[^>]*>[\s\S]*?<\/pre>/gi, protectBlock)
+    .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, protectBlock)
+    .replace(/```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g, (_, lang, code) =>
+      protectBlock(`<pre class="risu-pre"><code>${escHtml(code.replace(/\n$/, ""))}</code></pre>`)
+    );
+
+  // 2. Block-level Markdown pass (skip lines starting with raw HTML tags or sentinels)
+  const lines = s.split("\n");
+  const outLines = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const tr = line.trim();
+
+    // Markdown table detection
+    if (tr.startsWith("|") && tr.endsWith("|") && i + 1 < lines.length && /^\|[\s:|\-]+\|$/.test(lines[i + 1].trim())) {
+      const parseRow = r => r.trim().replace(/^\||\|$/g, "").split("|").map(c => c.trim());
+      const headers = parseRow(line);
+      i += 2;
+      const bodyRows = [];
+      while (i < lines.length && lines[i].trim().startsWith("|") && lines[i].trim().endsWith("|")) {
+        bodyRows.push(parseRow(lines[i]));
+        i++;
+      }
+      i--;
+      const th = headers.map(h => `<th>${h}</th>`).join("");
+      const tb = bodyRows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join("")}</tr>`).join("");
+      outLines.push(`<table class="risu-table"><thead><tr>${th}</tr></thead><tbody>${tb}</tbody></table>`);
+      continue;
+    }
+
+    // Blockquote grouping
+    if (/^>\s?/.test(tr) && !tr.startsWith("<")) {
+      const qLines = [];
+      while (i < lines.length && /^>\s?/.test(lines[i].trim())) {
+        qLines.push(lines[i].trim().replace(/^>\s?/, ""));
+        i++;
+      }
+      i--;
+      outLines.push(`<blockquote class="risu-quote">${qLines.join("<br>")}</blockquote>`);
+      continue;
+    }
+
+    // Horizontal rule
+    if (/^(?:---+|\*\*\*+|___+)$/.test(tr)) {
+      outLines.push(`<hr class="risu-hr">`);
+      continue;
+    }
+
+    // Headings
+    const hm = !tr.startsWith("<") && line.match(/^(#{1,4})\s+(.+)$/);
+    if (hm) {
+      const lv = hm[1].length;
+      const cls = lv === 2 ? "fb-vol" : lv === 3 ? "fb-chap" : `risu-h${lv}`;
+      outLines.push(`<div class="${cls}">${hm[2].trim()}</div>`);
+      continue;
+    }
+
+    // Bullet lists (only outside raw HTML lines)
+    if (!tr.startsWith("<") && /^[-*]\s+\S/.test(tr)) {
+      outLines.push(`<div class="risu-li"><span class="risu-bullet">•</span><span>${tr.replace(/^[-*]\s+/, "")}</span></div>`);
+      continue;
+    }
+
+    outLines.push(line);
+  }
+  s = outLines.join("\n");
+
+  // 3. Protect ALL HTML tags so inline Markdown NEVER touches tag attributes or names!
+  const protectedTags = [];
+  s = s.replace(/<[^>]+>/g, tag => {
+    const idx = protectedTags.length;
+    protectedTags.push(tag);
+    return `\uE003${idx}\uE004`;
+  });
+
+  // 4. Inline Markdown (code, images, links, bold/italic, strike)
+  const protectedInline = [];
+  s = s.replace(/`([^`\n]+)`/g, (_, code) => {
+    const idx = protectedInline.length;
+    protectedInline.push(`<code class="risu-code">${escHtml(code)}</code>`);
+    return `\uE005${idx}\uE006`;
+  });
+  s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, rawSrc) => {
+    let url = rawSrc;
+    if (renderAssets && !/^(https?:|data:|blob:)/i.test(rawSrc)) {
+      url = resolveAssetUrl(rawSrc) || resolveAssetUrlFuzzy([rawSrc]) || rawSrc;
+    }
+    const idx = protectedInline.length;
+    protectedInline.push(`<img class="risu-img" src="${escAttr(url)}" alt="${escHtml(alt)}">`);
+    return `\uE005${idx}\uE006`;
+  });
+  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, label, href) => {
+    const idx = protectedInline.length;
+    protectedInline.push(`<a class="risu-link" href="${escAttr(href)}" target="_blank" rel="noopener noreferrer">${label}</a>`);
+    return `\uE005${idx}\uE006`;
+  });
+  s = s.replace(/\*\*\*([^\s*](?:[^*\n]*?[^\s*])?)\*\*\*/g, "<strong><em>$1</em></strong>");
+  s = s.replace(/\*\*([^\s*](?:[^*\n]*?[^\s*])?)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/~~([^\s~](?:[^~\n]*?[^\s~])?)~~/g, "<del>$1</del>");
+  s = s.replace(/(^|[^*])\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?!\*)/g, "$1<em>$2</em>");
+
+  // 5. Restore sentinels in reverse order
+  s = s.replace(/\uE005(\d+)\uE006/g, (_, i) => protectedInline[Number(i)] || "");
+  s = s.replace(/\uE003(\d+)\uE004/g, (_, i) => protectedTags[Number(i)] || "");
+  s = s.replace(/\uE001(\d+)\uE002/g, (_, i) => protectedBlocks[Number(i)] || "");
+  return s;
+}
+
+function mirrorXRisuClasses(shadowRoot) {
+  if (!shadowRoot) return;
+  const root = shadowRoot.querySelector(".chattext");
+  if (!root) return;
+  const els = root.querySelectorAll("[class]");
+  for (const el of els) {
+    const cls = Array.from(el.classList);
+    for (const c of cls) {
+      if (c && !c.startsWith("x-risu-")) el.classList.add("x-risu-" + c);
+    }
+  }
+}
+
+function resolveShadowAssetNodes(shadowRoot) {
+  if (!shadowRoot || getAllActiveAssetMaps().length === 0) return 0;
+  let hits = 0;
+  // RisuAI ChatBody.svelte checkImg parity: resolve bare <img src="assetname">!
+  const imgs = shadowRoot.querySelectorAll("img[src]");
+  for (const img of imgs) {
+    const rawSrc = (img.getAttribute("src") || "").trim();
+    if (!rawSrc || /^(https?:|data:|blob:|file:)/i.test(rawSrc) || rawSrc.length > 200) continue;
+    const resolved = resolveAssetUrl(rawSrc) || resolveAssetUrlFuzzy([rawSrc]);
+    if (resolved) {
+      img.setAttribute("src", resolved);
+      hits++;
+    }
+  }
+  // Resolve inline style background-image: url('assetname')
+  const styled = shadowRoot.querySelectorAll("[style*='url(']");
+  for (const el of styled) {
+    const st = el.getAttribute("style") || "";
+    const next = st.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (full, q, target) => {
+      const t = target.trim();
+      if (!t || /^(https?:|data:|blob:|file:|#)/i.test(t)) return full;
+      const resolved = resolveAssetUrl(t) || resolveAssetUrlFuzzy([t]);
+      if (resolved) { hits++; return `url('${resolved}')`; }
+      return full;
+    });
+    if (next !== st) el.setAttribute("style", next);
+  }
+  return hits;
+}
+
+function resolveCssStyleAssets(cssHtml) {
+  if (!cssHtml || getAllActiveAssetMaps().length === 0) return cssHtml;
+  return String(cssHtml).replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (full, q, target) => {
+    const t = target.trim();
+    if (!t || /^(https?:|data:|blob:|file:|#)/i.test(t)) return full;
+    const resolved = resolveAssetUrl(t) || resolveAssetUrlFuzzy([t]);
+    return resolved ? `url('${resolved}')` : full;
+  });
+}
+
 function sanitizeCardHtml(htmlStr) {
   return String(htmlStr || "")
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
@@ -4438,9 +5091,7 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
     let html = String(displayStr || "");
     if (html.includes("{{")) html = evalCBS(html, ctx);
 
-    // 6. Universal Smart Fallback Renderer
-    html = html.replace(/^##\s+(.+)$/gm, '<div class="fb-vol">$1</div>');
-    html = html.replace(/^###\s+(.+)$/gm, '<div class="fb-chap">$1</div>');
+    // 6. Universal Smart Fallback Renderer + Full RisuAI Markdown!
     html = html.replace(/<Narration>([\s\S]*?)<\/Narration>/gi, (_, body) => {
       clicheFixes++; return `<div class="fb-narration">${body.trim()}</div>`;
     });
@@ -4491,28 +5142,52 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
     html = html.replace(/<tip>([\s\S]*?)<\/tip>/gi, (_, v) => { clicheFixes++; return `<div class="stat-card">📌 <strong>Tip</strong>: ${v.trim()}</div>`; });
     html = html.replace(/§([^§\n<]+)§/g, (_, sfx) => { clicheFixes++; return `<span class="sfx">${sfx}</span>`; });
 
+    // Full RisuAI-compatible Markdown pass (HTML-tag-safe!)
+    html = renderRisuMarkdown(html, renderAssets);
+
     if (!html.trim() && (streamStatus === "sending" || streamStatus === "thinking")) {
       html = `<div class="stream-wait">${streamStatus === "thinking" ? "💭 추론(Thinking) 진행 중... 본문이 시작되면 실시간으로 표시됩니다." : "⚡ AIS에 전송 중..."}</div>`;
     }
 
     const isLight = STATE.theme === "light";
+    const ui = STATE.uiOpts || {};
+    const fSize = Number(ui.fontSize || 15);
+    const lHeight = Number(ui.lineHeight || 1.78);
+    const italicColor = ui.italicTint !== false ? (isLight ? "#5b627a" : "#adb5cc") : "inherit";
+
     const bgParts = [];
     if (STATE.aisOpts.runCharRegex && STATE.charCard.backgroundHTML) {
-      bgParts.push(sanitizeCardHtml(evalCBS(STATE.charCard.backgroundHTML, ctx)));
+      bgParts.push(resolveCssStyleAssets(sanitizeCardHtml(evalCBS(STATE.charCard.backgroundHTML, ctx))));
     }
     if (STATE.aisOpts.runCharRegex) {
       for (const mod of (STATE.extraModules || [])) {
         if (mod.enabled && mod.backgroundEmbedding && mod.backgroundEmbedding.trim()) {
-          bgParts.push(sanitizeCardHtml(evalCBS(mod.backgroundEmbedding, ctx)));
+          bgParts.push(resolveCssStyleAssets(sanitizeCardHtml(evalCBS(mod.backgroundEmbedding, ctx))));
         }
       }
     }
     const bgHtmlEval = bgParts.join("\n");
 
     const shadowCss = `
-      :host { display: block; color: ${isLight ? "#181a26" : "#eef0f8"}; font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", sans-serif; font-size: 15px; line-height: 1.78; word-break: keep-all; }
+      :host { display: block; color: ${isLight ? "#181a26" : "#eceef4"}; font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", sans-serif; font-size: ${fSize}px; line-height: ${lHeight}; word-break: keep-all; }
       * { box-sizing: border-box; }
       img { max-width: 100%; height: auto; border-radius: 10px; }
+      :where(em) { color: ${italicColor}; font-style: italic; }
+      :where(strong) { font-weight: 800; color: ${isLight ? "#11131d" : "#ffffff"}; }
+      :where(del) { opacity: 0.65; }
+      :where(a.risu-link) { color: #60a5fa; text-decoration: underline; }
+      :where(hr.risu-hr) { border: none; border-top: 1px solid ${isLight ? "#dce0ee" : "#2f3244"}; margin: 14px 0; }
+      :where(blockquote.risu-quote) { margin: 8px 0; padding: 8px 12px; border-left: 3px solid #a855f7; background: ${isLight ? "#f1f3fa" : "rgba(255,255,255,0.04)"}; border-radius: 0 8px 8px 0; color: ${isLight ? "#474d66" : "#c7cde0"}; }
+      :where(code.risu-code) { background: ${isLight ? "#e8ebf5" : "rgba(255,255,255,0.09)"}; padding: 1px 5px; border-radius: 5px; font-family: ui-monospace, monospace; font-size: 0.9em; }
+      :where(pre.risu-pre) { background: ${isLight ? "#eef0f8" : "#111219"}; border: 1px solid ${isLight ? "#d6daf0" : "#2e3142"}; border-radius: 10px; padding: 10px 12px; overflow-x: auto; font-size: 12.5px; line-height: 1.5; margin: 8px 0; }
+      :where(table.risu-table) { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 0.92em; overflow: hidden; border-radius: 8px; }
+      :where(table.risu-table th, table.risu-table td) { border: 1px solid ${isLight ? "#d6daf0" : "#2f3244"}; padding: 6px 9px; text-align: left; }
+      :where(table.risu-table th) { background: ${isLight ? "#eef0f8" : "rgba(255,255,255,0.06)"}; font-weight: 800; }
+      :where(.risu-h1) { font-size: 1.25em; font-weight: 800; margin: 8px 0 4px 0; }
+      :where(.risu-h4) { font-size: 1.02em; font-weight: 800; margin: 6px 0 3px 0; color: ${isLight ? "#474d66" : "#c7cde0"}; }
+      :where(.risu-li) { display: flex; gap: 7px; margin: 3px 0; }
+      :where(.risu-bullet) { color: #a855f7; font-weight: 800; }
+      :where(.risu-comment) { font-size: 0.85em; color: ${isLight ? "#6c738d" : "#8b92ab"}; font-style: italic; }
       :where(button.button-default) {
         display: inline-flex; align-items: center; justify-content: center; gap: 5px;
         padding: 8px 13px; margin: 3px 2px; border-radius: 10px;
@@ -4524,9 +5199,9 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
       :where(button.button-default:active) { transform: scale(0.97); }
       :where([risu-trigger], [risu-btn], [risu-change-var-name]) { cursor: pointer; }
       .chattext { white-space: pre-wrap; }
-      :where(.chattext > div:not(.fb-narration):not(.fb-vol):not(.fb-chap):not(.stat-card):not(.stream-wait), .chattext > section, .chattext > article, .chattext > table, .chattext > form) { white-space: normal; }
-      .stream-wait { font-size: 13px; color: #a855f7; font-weight: 700; padding: 6px 0; }
-      .risu-thoughts { background: ${isLight ? "#eaedf6" : "#1d2030"}; border-radius: 8px; padding: 8px 10px; margin: 0 0 10px 0; font-size: 12.5px; color: ${isLight ? "#525870" : "#9aa0b8"}; }
+      :where(.chattext > div:not(.fb-narration):not(.fb-vol):not(.fb-chap):not(.stat-card):not(.stream-wait):not(.risu-li), .chattext > section, .chattext > article, .chattext > table, .chattext > form) { white-space: normal; }
+      .stream-wait { font-size: 13px; color: #60a5fa; font-weight: 700; padding: 6px 0; }
+      .risu-thoughts { background: ${isLight ? "#eaedf6" : "#222430"}; border-radius: 8px; padding: 8px 10px; margin: 0 0 10px 0; font-size: 12.5px; color: ${isLight ? "#525870" : "#9aa0b8"}; border: 1px solid ${isLight ? "#dce0ee" : "#2f3244"}; }
       .risu-thoughts summary { cursor: pointer; font-weight: 700; }
       .risu-thoughts-body { margin-top: 6px; white-space: pre-wrap; }
       .fb-vol { font-size: 16px; font-weight: 800; color: #a855f7; margin: 4px 0 2px 0; }
@@ -4548,7 +5223,9 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
 
     if (!outEl.shadowRoot) outEl.attachShadow({ mode: "open" });
     bindShadowInteractions(outEl.shadowRoot, msgIdx);
-    outEl.shadowRoot.innerHTML = `<style>${shadowCss}</style>${bgHtmlEval}<div class="chattext markld">${thoughtsHtml}${sanitizeCardHtml(html)}</div>`;
+    outEl.shadowRoot.innerHTML = `<style>${shadowCss}</style>${bgHtmlEval}<div class="chattext markld">${thoughtsHtml}${resolveCssStyleAssets(sanitizeCardHtml(html))}</div>`;
+    mirrorXRisuClasses(outEl.shadowRoot);
+    if (renderAssets) assetHits += resolveShadowAssetNodes(outEl.shadowRoot);
     return html;
   };
 
@@ -4673,10 +5350,11 @@ function updateBridgeStatusUI() {
   const dot = document.getElementById("bridgeDot");
   const txt = document.getElementById("bridgeStatusText");
   const sub = document.getElementById("bridgeModelSub");
+  const compact = document.getElementById("bridgeCompactText");
+  const qmSum = document.getElementById("qmBridgeSummary");
   const banner = document.getElementById("bridgeWakeBanner");
   const guideBadge = document.getElementById("guideBridgeBadge");
-  const sendBtn = document.getElementById("chatSendBtn");
-  if (!dot || !txt) return;
+  if (!dot) return;
 
   const hasExt = Boolean(BRIDGE);
   const alive = isBridgeAlive();
@@ -4685,40 +5363,63 @@ function updateBridgeStatusUI() {
 
   if (alive) {
     dot.className = "bridge-dot " + (busy ? "busy" : "on");
-    txt.textContent = busy ? "🟡 AIS 응답 생성 중..." : "🟢 AIS 연결됨";
-    sub.textContent = `${bridgeHb.model || "Google AI Studio"} · 입력창 ${bridgeHb.hasInput ? "✅" : "⚠️"} · 턴 ${bridgeHb.turns || 0}`;
+    if (txt) txt.textContent = busy ? "🟡 AIS 응답 생성 중..." : "🟢 AIS 연결됨";
+    if (sub) sub.textContent = `${bridgeHb.model || "Google AI Studio"} · 입력창 ${bridgeHb.hasInput ? "✅" : "⚠️"} · 턴 ${bridgeHb.turns || 0}`;
+    if (compact) compact.textContent = busy ? "생성중..." : `AIS · ${bridgeHb.turns || 0}턴`;
+    if (qmSum) qmSum.textContent = `🟢 ${bridgeHb.model || "Google AI Studio"} · 턴 ${bridgeHb.turns || 0}`;
     if (banner) banner.style.display = "none";
     if (guideBadge) { guideBadge.textContent = "🟢 연결됨"; guideBadge.className = "badge badge-ais"; }
   } else if (hasExt) {
     dot.className = "bridge-dot";
-    txt.textContent = "🔴 AIS 탭 잠듦 / 미열림";
-    sub.textContent = "탭1(aistudio.google.com)을 1초 터치해 깨워주세요";
-    if (banner) banner.style.display = "block";
+    if (txt) txt.textContent = "🔴 AIS 탭 잠듦 / 미열림";
+    if (sub) sub.textContent = "탭1(aistudio.google.com)을 1초 터치해 깨워주세요";
+    if (compact) compact.textContent = "AIS 잠듦";
+    if (qmSum) qmSum.textContent = "🔴 AIS 탭 잠듦 (탭1 1초 터치)";
     if (guideBadge) { guideBadge.textContent = "🔴 AIS 잠듦"; guideBadge.className = "badge badge-red"; }
   } else {
     dot.className = "bridge-dot";
-    txt.textContent = isLocalFile ? "🔴 로컬 파일 주소 (확장 차단됨)" : "🔴 브릿지 미감지 (오프라인 모드)";
-    sub.textContent = isLocalFile
-      ? `현재 주소(${location.protocol})에선 모바일 Tampermonkey 미작동 → GitHub Pages/Netlify로 여세요!`
+    if (txt) txt.textContent = isLocalFile ? "🔴 로컬 파일 주소 (확장 차단됨)" : "🔴 브릿지 미감지 (오프라인 모드)";
+    if (sub) sub.textContent = isLocalFile
+      ? `현재 주소(${location.protocol})에선 모바일 Tampermonkey 미작동 → GitHub Pages로 여세요!`
       : "전송 시 턴 패키지가 클립보드에 자동 복사됩니다";
-    if (banner) banner.style.display = "block";
+    if (compact) compact.textContent = "오프라인";
+    if (qmSum) qmSum.textContent = isLocalFile ? "🔴 로컬주소 제한 (GitHub Pages 필요)" : "⚪ 브릿지 미감지 (클립보드 모드)";
     if (guideBadge) { guideBadge.textContent = isLocalFile ? "로컬주소 제한" : "미설치"; guideBadge.className = "badge badge-warn"; }
   }
+  updateComposerButtonMode();
+}
 
-  if (sendBtn) {
-    if (activeStreamReqId) {
-      sendBtn.textContent = "⏹️ 중지";
-      sendBtn.classList.add("stop");
-    } else {
-      sendBtn.textContent = alive ? "전송 ➤" : "복사 📋";
-      sendBtn.classList.remove("stop");
-    }
+function updateComposerButtonMode() {
+  const sendBtn = document.getElementById("chatSendBtn");
+  const inp = document.getElementById("chatInput");
+  if (!sendBtn || !inp) return;
+  const hasText = Boolean((inp.value || "").trim());
+  const msgs = STATE.chatMessages || [];
+  const last = msgs[msgs.length - 1];
+  const canReroll = !hasText && last && last.role === "model" && !last.isFirstMes && msgs.some(m => m.role === "user");
+
+  if (activeStreamReqId) {
+    sendBtn.textContent = "⏹";
+    sendBtn.className = "risu-send-circle stop";
+    sendBtn.title = "응답 생성 중지";
+  } else if (canReroll) {
+    sendBtn.textContent = "↻";
+    sendBtn.className = "risu-send-circle reroll";
+    sendBtn.title = "마지막 메시지 재전송 / 재생성 (Reroll)";
+  } else {
+    sendBtn.textContent = isBridgeAlive() ? "➤" : "📋";
+    sendBtn.className = "risu-send-circle";
+    sendBtn.title = isBridgeAlive() ? "AIS로 전송" : "턴 패키지 복사";
   }
+
+  inp.placeholder = canReroll ? "마지막 메시지를 재전송하기" : "메시지를 입력하세요...";
 }
 
 function pingAISBridge() {
   if (!BRIDGE) {
-    showToast("ℹ️ Tampermonkey 브릿지가 감지되지 않았습니다. [⚙️ 실행/도구]의 연결 가이드를 확인하세요.");
+    const b = document.getElementById("bridgeWakeBanner");
+    if (b) b.style.display = "block";
+    showToast("ℹ️ Tampermonkey 브릿지가 감지되지 않았습니다. [⚙️ AIS·도구] 연결 가이드를 확인하세요.");
     return;
   }
   BRIDGE.sendPing();
@@ -4731,13 +5432,13 @@ function syncSystemDirtyUI() {
   const curHash = quickHashStr(lastCompiledSystem);
   const pushed = STATE.aisSync && STATE.aisSync.lastPushedSysHash;
   if (pushed && pushed !== curHash) {
-    btn.className = "chip dirty";
-    btn.textContent = "⚡ 설정변경·재주입";
-    btn.title = "첫 대화 버튼이나 토글이 바뀌어 System Instructions가 갱신되었습니다. (재주입하지 않아도 첫 전송 시 변경 로어가 자동 동봉됩니다)";
+    btn.className = "risu-icon-sq dirty";
+    btn.textContent = "⚡";
+    btn.title = "설정/버튼이 변경되었습니다! 탭하여 System 재주입 (안 눌러도 첫 전송 시 자동 동봉됨)";
   } else {
-    btn.className = "chip accent";
-    btn.textContent = pushed ? "✅ System 적용됨" : "📋 System 자동주입";
-    btn.title = "탭1(AIS) System Instructions에 자동 주입";
+    btn.className = "risu-icon-sq";
+    btn.textContent = pushed ? "✅" : "📋";
+    btn.title = pushed ? "System Instructions 적용됨 (탭하여 재주입)" : "System Instructions 자동주입";
   }
 }
 
@@ -4845,9 +5546,823 @@ function swipeFirstMessage(delta) {
   showToast(`🔄 첫 메시지 전환 (${next + 1}/${gs.length})`);
 }
 
-function resetChatSession() {
-  if (!confirm("현재 뷰어의 채팅 기록과 카드 변수 상태를 초기화하고 첫 메시지로 돌아갈까요?")) return;
+// ============================================================
+// 7C. NATIVE RISUAI SHELL: MULTI-CHAR ROSTER, MULTI-CHAT, PERSONAS, DRAWERS & UX (v5)
+// ============================================================
+let editingMsgIdx = -1;
+let currentLeftTab = "chars";
+let activeImpersonateReqId = null;
+
+function getActiveCharRecord() {
+  if (!STATE.activeCharId || !Array.isArray(STATE.characters)) return null;
+  return STATE.characters.find(c => c.id === STATE.activeCharId) || null;
+}
+
+function getActiveChatRecord(charRec = getActiveCharRecord()) {
+  if (!charRec || !Array.isArray(charRec.chats)) return null;
+  return charRec.chats.find(c => c.id === charRec.activeChatId) || charRec.chats[0] || null;
+}
+
+function getActivePersona() {
+  const list = Array.isArray(STATE.personas) && STATE.personas.length ? STATE.personas : [{ id: "p_default", name: STATE.scenario.user || "유저", icon: "👤", desc: STATE.scenario.persona || "" }];
+  return list.find(p => p.id === STATE.activePersonaId) || list[0];
+}
+
+function commitStateToActiveChar() {
+  const ch = getActiveCharRecord();
+  if (!ch) return;
+  ch.name = STATE.scenario.char || STATE.charCard.name || ch.name;
+  ch.charDesc = STATE.scenario.charDesc || "";
+  ch.charSystemPrompt = STATE.scenario.charSystemPrompt || "";
+  ch.charPHI = STATE.scenario.charPHI || "";
+  ch.greetings = Array.isArray(STATE.scenario.greetings) ? [...STATE.scenario.greetings] : [STATE.scenario.firstMes || ""];
+  ch.selectedGreeting = Number(STATE.scenario.selectedGreeting || 0);
+  ch.backgroundHTML = STATE.charCard.backgroundHTML || "";
+  ch.lorebook = STATE.charCard.lorebook || [];
+  ch.customScripts = STATE.charCard.customScripts || [];
+  ch.triggers = STATE.charCard.triggers || [];
+  ch.defaultVariables = STATE.charCard.defaultVariables || {};
+  ch.assetNames = STATE.charCard.assetNames || [];
+
+  let chat = getActiveChatRecord(ch);
+  if (!chat) {
+    chat = { id: "chat_" + Date.now(), title: "기본 채팅", createdAt: Date.now(), updatedAt: Date.now(), messages: [], chatVars: {}, localLore: [], aisSyncedFirstMes: false };
+    ch.chats = [chat];
+    ch.activeChatId = chat.id;
+  }
+  chat.messages = STATE.chatMessages || [];
+  chat.chatVars = STATE.chatVars || {};
+  chat.localLore = STATE.localLore || [];
+  chat.aisSyncedFirstMes = Boolean(STATE.aisSync.syncedFirstMes);
+  chat.updatedAt = Date.now();
+}
+
+function upsertActiveCharRecord(charId, createFreshChat = true) {
+  if (!Array.isArray(STATE.characters)) STATE.characters = [];
+  let ch = STATE.characters.find(c => c.id === charId);
+  const newChat = {
+    id: "chat_" + Date.now() + "_" + Math.random().toString(36).slice(2, 5),
+    title: "기본 채팅",
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    messages: STATE.chatMessages || [],
+    chatVars: { ...(STATE.chatVars || {}) },
+    localLore: [...(STATE.localLore || [])],
+    aisSyncedFirstMes: false
+  };
+  if (!ch) {
+    ch = {
+      id: charId,
+      name: STATE.scenario.char || "캐릭터",
+      charDesc: STATE.scenario.charDesc || "",
+      charSystemPrompt: STATE.scenario.charSystemPrompt || "",
+      charPHI: STATE.scenario.charPHI || "",
+      greetings: [...(STATE.scenario.greetings || [""])],
+      selectedGreeting: Number(STATE.scenario.selectedGreeting || 0),
+      backgroundHTML: STATE.charCard.backgroundHTML || "",
+      lorebook: STATE.charCard.lorebook || [],
+      customScripts: STATE.charCard.customScripts || [],
+      triggers: STATE.charCard.triggers || [],
+      defaultVariables: STATE.charCard.defaultVariables || {},
+      assetNames: STATE.charCard.assetNames || [],
+      activeChatId: newChat.id,
+      chats: [newChat]
+    };
+    STATE.characters.unshift(ch);
+  } else {
+    Object.assign(ch, {
+      name: STATE.scenario.char || ch.name,
+      charDesc: STATE.scenario.charDesc || "",
+      charSystemPrompt: STATE.scenario.charSystemPrompt || "",
+      charPHI: STATE.scenario.charPHI || "",
+      greetings: [...(STATE.scenario.greetings || [""])],
+      selectedGreeting: Number(STATE.scenario.selectedGreeting || 0),
+      backgroundHTML: STATE.charCard.backgroundHTML || "",
+      lorebook: STATE.charCard.lorebook || [],
+      customScripts: STATE.charCard.customScripts || [],
+      triggers: STATE.charCard.triggers || [],
+      defaultVariables: STATE.charCard.defaultVariables || {},
+      assetNames: STATE.charCard.assetNames || []
+    });
+    if (createFreshChat || !Array.isArray(ch.chats) || !ch.chats.length) {
+      ch.chats = ch.chats || [];
+      ch.chats.unshift(newChat);
+      ch.activeChatId = newChat.id;
+    } else {
+      const curChat = getActiveChatRecord(ch);
+      if (curChat) {
+        curChat.messages = STATE.chatMessages || [];
+        curChat.chatVars = { ...(STATE.chatVars || {}) };
+        curChat.localLore = [...(STATE.localLore || [])];
+        curChat.aisSyncedFirstMes = false;
+      }
+    }
+  }
+  STATE.activeCharId = charId;
+}
+
+function hydrateStateFromActiveChar() {
+  const ch = getActiveCharRecord();
+  if (!ch) return;
+  const gs = Array.isArray(ch.greetings) && ch.greetings.length ? ch.greetings : [""];
+  const gIdx = Math.min(gs.length - 1, Math.max(0, Number(ch.selectedGreeting || 0)));
+  STATE.scenario.char = ch.name || "캐릭터";
+  STATE.scenario.charDesc = ch.charDesc || "";
+  STATE.scenario.charSystemPrompt = ch.charSystemPrompt || "";
+  STATE.scenario.charPHI = ch.charPHI || "";
+  STATE.scenario.greetings = [...gs];
+  STATE.scenario.selectedGreeting = gIdx;
+  STATE.scenario.firstMes = gs[gIdx] || "";
+  STATE.charCard = {
+    loaded: true,
+    name: ch.name || "캐릭터",
+    backgroundHTML: ch.backgroundHTML || "",
+    lorebook: ch.lorebook || [],
+    customScripts: ch.customScripts || [],
+    triggers: ch.triggers || [],
+    defaultVariables: ch.defaultVariables || {},
+    assetNames: ch.assetNames || []
+  };
+  const chat = getActiveChatRecord(ch);
+  STATE.chatMessages = chat && Array.isArray(chat.messages) ? chat.messages : [];
+  STATE.chatVars = chat && chat.chatVars ? chat.chatVars : { ...(ch.defaultVariables || {}) };
+  STATE.localLore = chat && Array.isArray(chat.localLore) ? chat.localLore : [];
+  STATE.aisSync.syncedFirstMes = Boolean(chat && chat.aisSyncedFirstMes);
+}
+
+async function switchActiveCharacter(charId) {
+  if (!charId || charId === STATE.activeCharId) { closeLeftDrawer(); return; }
+  commitStateToActiveChar();
+  STATE.activeCharId = charId;
   activeStreamReqId = null;
+  editingMsgIdx = -1;
+  dismissPendingLuaUserMsg();
+  resetLuaEngines();
+  hydrateStateFromActiveChar();
+  await loadCharAssetsFromIDB(charId);
+  ensureInitialChatMessage();
+  saveState();
+  syncScenarioInputs();
+  renderCharCardUI();
+  compileForAIS();
+  renderChatStream();
+  updateTopbarCharUI();
+  updateFirstMesSyncUI();
+  updateBridgeStatusUI();
+  renderLeftDrawer();
+  closeLeftDrawer();
+  showToast(`🎭 "${STATE.scenario.char}" 캐릭터로 전환됨!`);
+}
+
+async function deleteSavedCharacter(charId, ev) {
+  if (ev) ev.stopPropagation();
+  const ch = (STATE.characters || []).find(c => c.id === charId);
+  if (!ch || !confirm(`"${ch.name}" 캐릭터와 모든 채팅 기록을 삭제할까요?`)) return;
+  await deleteCharAssetsFromIDB(charId);
+  CHAR_PORTRAITS.delete(charId);
+  STATE.characters = STATE.characters.filter(c => c.id !== charId);
+  if (STATE.activeCharId === charId) {
+    STATE.activeCharId = STATE.characters[0]?.id || null;
+    if (STATE.activeCharId) {
+      hydrateStateFromActiveChar();
+      await loadCharAssetsFromIDB(STATE.activeCharId);
+    } else {
+      revokeRuntimeAssets();
+      STATE.charCard = { loaded: false, name: "", backgroundHTML: "", lorebook: [], customScripts: [], triggers: [], defaultVariables: {}, assetNames: [] };
+      STATE.chatMessages = [];
+      STATE.chatVars = {};
+      STATE.localLore = [];
+      STATE.scenario.char = "캐릭터";
+      STATE.scenario.charDesc = "";
+      STATE.scenario.firstMes = "";
+      STATE.scenario.greetings = [""];
+    }
+    resetLuaEngines();
+  }
+  saveState();
+  syncScenarioInputs();
+  renderCharCardUI();
+  compileForAIS();
+  renderChatStream();
+  updateTopbarCharUI();
+  renderLeftDrawer();
+}
+
+function createNewChatSession(title = "") {
+  commitStateToActiveChar();
+  const ch = getActiveCharRecord();
+  activeStreamReqId = null;
+  editingMsgIdx = -1;
+  dismissPendingLuaUserMsg();
+  STATE.chatMessages = [];
+  STATE.chatVars = { ...(STATE.charCard.defaultVariables || {}) };
+  STATE.localLore = [];
+  STATE.aisSync.syncedFirstMes = false;
+  resetLuaEngines();
+  ensureInitialChatMessage();
+
+  if (ch) {
+    const num = (ch.chats || []).length + 1;
+    const nc = {
+      id: "chat_" + Date.now() + "_" + Math.random().toString(36).slice(2, 5),
+      title: title || `채팅 #${num}`,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      messages: STATE.chatMessages,
+      chatVars: STATE.chatVars,
+      localLore: STATE.localLore,
+      aisSyncedFirstMes: false
+    };
+    ch.chats = ch.chats || [];
+    ch.chats.unshift(nc);
+    ch.activeChatId = nc.id;
+  }
+  saveState();
+  compileForAIS();
+  renderChatStream();
+  updateTopbarCharUI();
+  updateFirstMesSyncUI();
+  updateBridgeStatusUI();
+  renderLeftDrawer();
+  closeLeftDrawer();
+  showToast("✨ 새 채팅방이 생성되었습니다! (1턴에 첫 대화가 AIS로 자동 전달됩니다)");
+}
+
+function switchChatSession(chatId) {
+  const ch = getActiveCharRecord();
+  if (!ch) return;
+  commitStateToActiveChar();
+  const target = (ch.chats || []).find(c => c.id === chatId);
+  if (!target) return;
+  ch.activeChatId = chatId;
+  activeStreamReqId = null;
+  editingMsgIdx = -1;
+  dismissPendingLuaUserMsg();
+  resetLuaEngines();
+  hydrateStateFromActiveChar();
+  ensureInitialChatMessage();
+  saveState();
+  compileForAIS();
+  renderChatStream();
+  updateTopbarCharUI();
+  updateFirstMesSyncUI();
+  updateBridgeStatusUI();
+  renderLeftDrawer();
+  closeLeftDrawer();
+  showToast(`💬 "${target.title}" 채팅방으로 전환됨!`);
+}
+
+function renameChatSession(chatId, ev) {
+  if (ev) ev.stopPropagation();
+  const ch = getActiveCharRecord();
+  const target = ch && (ch.chats || []).find(c => c.id === chatId);
+  if (!target) return;
+  risuAlertInput("채팅방 이름을 입력하세요:", target.title).then(next => {
+    if (!next || !next.trim()) return;
+    target.title = next.trim();
+    saveState();
+    updateTopbarCharUI();
+    renderLeftDrawer();
+  });
+}
+
+function deleteChatSession(chatId, ev) {
+  if (ev) ev.stopPropagation();
+  const ch = getActiveCharRecord();
+  if (!ch || (ch.chats || []).length <= 1) { showToast("최소 1개의 채팅방은 유지되어야 합니다."); return; }
+  const target = ch.chats.find(c => c.id === chatId);
+  if (!target || !confirm(`"${target.title}" 채팅방을 삭제할까요?`)) return;
+  ch.chats = ch.chats.filter(c => c.id !== chatId);
+  if (ch.activeChatId === chatId) {
+    ch.activeChatId = ch.chats[0].id;
+    hydrateStateFromActiveChar();
+    resetLuaEngines();
+    renderChatStream();
+    updateTopbarCharUI();
+  }
+  saveState();
+  renderLeftDrawer();
+}
+
+function branchChatAt(msgIdx) {
+  commitStateToActiveChar();
+  const ch = getActiveCharRecord();
+  const sliced = JSON.parse(JSON.stringify((STATE.chatMessages || []).slice(0, msgIdx + 1)));
+  const clonedVars = JSON.parse(JSON.stringify(STATE.chatVars || {}));
+  const clonedLore = JSON.parse(JSON.stringify(STATE.localLore || []));
+  const newChat = {
+    id: "chat_br_" + Date.now(),
+    title: `🌿 분기 (${msgIdx + 1}턴)`,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    messages: sliced,
+    chatVars: clonedVars,
+    localLore: clonedLore,
+    aisSyncedFirstMes: false
+  };
+  if (ch) {
+    ch.chats = ch.chats || [];
+    ch.chats.unshift(newChat);
+    ch.activeChatId = newChat.id;
+  }
+  STATE.chatMessages = sliced;
+  STATE.chatVars = clonedVars;
+  STATE.localLore = clonedLore;
+  STATE.aisSync.syncedFirstMes = false;
+  resetLuaEngines();
+  saveState();
+  compileForAIS();
+  renderChatStream();
+  updateTopbarCharUI();
+  updateFirstMesSyncUI();
+  renderLeftDrawer();
+  showToast(`🌿 ${msgIdx + 1}번째 메시지에서 새 채팅방으로 분기했습니다!`);
+}
+
+// --- Multi-Persona Management ---
+function switchPersona(pid) {
+  const p = (STATE.personas || []).find(x => x.id === pid);
+  if (!p) return;
+  STATE.activePersonaId = p.id;
+  STATE.scenario.user = p.name || "유저";
+  STATE.scenario.persona = p.desc || "";
+  saveState();
+  syncScenarioInputs();
+  compileForAIS();
+  renderChatStream();
+  renderLeftDrawer();
+  showToast(`👤 페르소나 전환: ${p.name}`);
+}
+
+async function addOrEditPersona(pid = null) {
+  const existing = pid ? (STATE.personas || []).find(x => x.id === pid) : null;
+  const name = await risuAlertInput("페르소나 이름을 입력하세요:", existing ? existing.name : "");
+  if (!name || !name.trim()) return;
+  const desc = await risuAlertInput("페르소나 설명(성별·외모·관계 등)을 입력하세요:", existing ? existing.desc : "");
+  if (existing) {
+    existing.name = name.trim();
+    existing.desc = desc || "";
+    if (STATE.activePersonaId === existing.id) {
+      STATE.scenario.user = existing.name;
+      STATE.scenario.persona = existing.desc;
+    }
+  } else {
+    const np = { id: "p_" + Date.now(), name: name.trim(), icon: "👤", desc: desc || "" };
+    STATE.personas.push(np);
+    STATE.activePersonaId = np.id;
+    STATE.scenario.user = np.name;
+    STATE.scenario.persona = np.desc;
+  }
+  saveState();
+  syncScenarioInputs();
+  compileForAIS();
+  renderChatStream();
+  renderLeftDrawer();
+  showToast("👤 페르소나가 저장되었습니다!");
+}
+
+function deletePersona(pid, ev) {
+  if (ev) ev.stopPropagation();
+  if ((STATE.personas || []).length <= 1) { showToast("기본 페르소나는 삭제할 수 없습니다."); return; }
+  STATE.personas = STATE.personas.filter(x => x.id !== pid);
+  if (STATE.activePersonaId === pid) switchPersona(STATE.personas[0].id);
+  else { saveState(); renderLeftDrawer(); }
+}
+
+// --- Topbar & Drawer Controls ---
+function updateTopbarCharUI() {
+  const ava = document.getElementById("topCharAva");
+  const nm = document.getElementById("topCharName");
+  const sub = document.getElementById("topChatSub");
+  if (ava) {
+    ava.innerHTML = RUNTIME_ASSETS.portraitUrl
+      ? `<img src="${RUNTIME_ASSETS.portraitUrl}" style="width:100%;height:100%;object-fit:cover;">`
+      : "🎭";
+  }
+  if (nm) nm.textContent = STATE.scenario.char || "캐릭터 없음";
+  if (sub) {
+    const chat = getActiveChatRecord();
+    const chatTitle = chat ? chat.title : "기본 채팅";
+    const trigCnt = getAllActiveTriggers().length;
+    const luaStr = wasmoonFactory ? "🌙 Lua ON" : (trigCnt ? `⚡ 트리거 ${trigCnt}` : "준비됨");
+    sub.textContent = `${chatTitle} · ${luaStr}`;
+  }
+}
+
+function applyUiOpts() {
+  const ui = STATE.uiOpts || {};
+  document.documentElement.style.setProperty("--risu-font-size", (ui.fontSize || 15) + "px");
+  const stream = document.getElementById("chatStream");
+  if (stream) stream.className = "risu-chat-stream" + (ui.chatStyle === "bubble" ? " bubble-mode" : "");
+  const rail = document.getElementById("risuScrollRail");
+  if (rail) rail.style.display = ui.showScrollRail !== false ? "flex" : "none";
+}
+
+function openLeftDrawer(tab = null) {
+  if (tab) currentLeftTab = tab;
+  renderLeftDrawer();
+  document.getElementById("drawerBackdrop")?.classList.add("open");
+  document.getElementById("risuLeftDrawer")?.classList.add("open");
+}
+function closeLeftDrawer() {
+  document.getElementById("drawerBackdrop")?.classList.remove("open");
+  document.getElementById("risuLeftDrawer")?.classList.remove("open");
+}
+function switchLeftTab(tab, btn) {
+  currentLeftTab = tab;
+  document.querySelectorAll("#risuLeftDrawer .risu-dtab").forEach(b => b.classList.toggle("active", b.dataset.ltab === tab));
+  renderLeftDrawer();
+}
+
+function renderLeftDrawer() {
+  const body = document.getElementById("leftDrawerBody");
+  if (!body) return;
+  document.querySelectorAll("#risuLeftDrawer .risu-dtab").forEach(b => b.classList.toggle("active", b.dataset.ltab === currentLeftTab));
+
+  if (currentLeftTab === "chars") {
+    const chars = STATE.characters || [];
+    let html = `<button class="btn btn-primary btn-full" style="margin-bottom:10px;padding:10px;" onclick="closeLeftDrawer(); document.getElementById('charFileInput').click()">＋ .charx / .png 캐릭터 불러오기</button>`;
+    if (!chars.length) {
+      html += `<div style="font-size:12.5px;color:var(--text2);text-align:center;padding:24px 8px;">저장된 캐릭터가 없습니다.<br>위 버튼을 눌러 리스AI 카드를 추가하세요!</div>`;
+    } else {
+      html += chars.map(ch => {
+        const active = ch.id === STATE.activeCharId;
+        const pUrl = CHAR_PORTRAITS.get(ch.id) || (active ? RUNTIME_ASSETS.portraitUrl : "");
+        const chatCnt = (ch.chats || []).length;
+        const trigCnt = (ch.triggers || []).length;
+        return `<div class="roster-item ${active ? "active" : ""}" onclick="switchActiveCharacter('${ch.id}')">
+          <div class="roster-ava">${pUrl ? `<img src="${pUrl}">` : "🎭"}</div>
+          <div class="roster-info">
+            <div class="roster-name">${escHtml(ch.name || "캐릭터")}</div>
+            <div class="roster-meta">채팅 ${chatCnt} · 로어 ${(ch.lorebook||[]).length}${trigCnt ? ` · ⚡${trigCnt}` : ""}</div>
+          </div>
+          <button class="risu-tool-btn" onclick="deleteSavedCharacter('${ch.id}', event)" title="삭제">✕</button>
+        </div>`;
+      }).join("");
+    }
+    body.innerHTML = html;
+  } else if (currentLeftTab === "chats") {
+    const ch = getActiveCharRecord();
+    let html = `<button class="btn btn-primary btn-full" style="margin-bottom:10px;padding:10px;" onclick="createNewChatSession()">＋ 새 채팅방 만들기</button>`;
+    if (!ch || !(ch.chats || []).length) {
+      html += `<div style="font-size:12.5px;color:var(--text2);text-align:center;padding:20px 8px;">먼저 캐릭터를 불러오면 여러 채팅방을 관리할 수 있습니다.</div>`;
+    } else {
+      html += ch.chats.map(c => {
+        const active = c.id === ch.activeChatId;
+        const cnt = (c.messages || []).length;
+        const preview = (c.messages && c.messages.length ? (c.messages[c.messages.length - 1].raw || "") : "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").slice(0, 32);
+        return `<div class="roster-item ${active ? "active" : ""}" onclick="switchChatSession('${c.id}')">
+          <div class="roster-ava" style="width:36px;height:36px;font-size:16px;">💬</div>
+          <div class="roster-info">
+            <div class="roster-name">${escHtml(c.title || "채팅")}</div>
+            <div class="roster-meta">${cnt}메시지${preview ? " · " + escHtml(preview) : ""}</div>
+          </div>
+          <button class="risu-tool-btn" onclick="renameChatSession('${c.id}', event)" title="이름 변경">✏️</button>
+          <button class="risu-tool-btn" onclick="deleteChatSession('${c.id}', event)" title="삭제">✕</button>
+        </div>`;
+      }).join("");
+    }
+    body.innerHTML = html;
+  } else if (currentLeftTab === "personas") {
+    const list = STATE.personas || [];
+    let html = `<button class="btn btn-primary btn-full" style="margin-bottom:10px;padding:10px;" onclick="addOrEditPersona()">＋ 새 페르소나 추가</button>`;
+    html += list.map(p => {
+      const active = p.id === STATE.activePersonaId;
+      return `<div class="roster-item ${active ? "active" : ""}" onclick="switchPersona('${p.id}')">
+        <div class="roster-ava" style="width:36px;height:36px;font-size:16px;">${escHtml(p.icon || "👤")}</div>
+        <div class="roster-info">
+          <div class="roster-name">${escHtml(p.name || "유저")}</div>
+          <div class="roster-meta">${escHtml((p.desc || "설명 없음").slice(0, 36))}</div>
+        </div>
+        <button class="risu-tool-btn" onclick="event.stopPropagation(); addOrEditPersona('${p.id}')" title="수정">✏️</button>
+        <button class="risu-tool-btn" onclick="deletePersona('${p.id}', event)" title="삭제">✕</button>
+      </div>`;
+    }).join("");
+    body.innerHTML = html;
+  } else if (currentLeftTab === "bookmarks") {
+    const bms = (STATE.chatMessages || []).map((m, i) => ({ m, i })).filter(x => x.m.bookmarked);
+    if (!bms.length) {
+      body.innerHTML = `<div style="font-size:12.5px;color:var(--text2);text-align:center;padding:24px 8px;">북마크된 메시지가 없습니다.<br>채팅 메시지의 🔖 버튼을 눌러 중요 장면을 저장하세요!</div>`;
+    } else {
+      body.innerHTML = bms.map(({ m, i }) => {
+        const sn = (m.raw || "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").slice(0, 48);
+        return `<div class="roster-item" onclick="closeLeftDrawer(); scrollToChatMsg(${i})">
+          <div class="roster-ava" style="width:34px;height:34px;font-size:15px;">🔖</div>
+          <div class="roster-info">
+            <div class="roster-name">#${i + 1} ${m.role === "user" ? escHtml(STATE.scenario.user || "유저") : escHtml(STATE.scenario.char || "캐릭터")}</div>
+            <div class="roster-meta">${escHtml(sn || "(내용)")}</div>
+          </div>
+        </div>`;
+      }).join("");
+    }
+  }
+}
+
+function openStudioDrawer(tabId = "tab-char") {
+  closeLeftDrawer();
+  closeQuickMenu();
+  switchStudioTab(tabId);
+  document.getElementById("risuStudioDrawer")?.classList.add("open");
+}
+function closeStudioDrawer() {
+  document.getElementById("risuStudioDrawer")?.classList.remove("open");
+  compileForAIS();
+  renderChatStream();
+  updateTopbarCharUI();
+  updateFirstMesSyncUI();
+}
+function switchStudioTab(tabId) {
+  document.querySelectorAll("#risuStudioDrawer .tab-panel").forEach(p => p.classList.toggle("active", p.id === tabId));
+  document.querySelectorAll("#risuStudioDrawer .risu-dtab").forEach(b => b.classList.toggle("active", b.dataset.stab === tabId));
+  const sc = document.getElementById("risuStudioScroll");
+  if (sc) sc.scrollTop = 0;
+  if (tabId === "tab-output") { compileForAIS(); updateTurnMatches(); }
+}
+
+// --- RisuAI Quick Scroll Rail ---
+function scrollToChatMsg(idx) {
+  const nodes = document.querySelectorAll("#chatStream .risu-msg");
+  if (nodes[idx]) nodes[idx].scrollIntoView({ behavior: "smooth", block: "start" });
+}
+function risuScrollNav(dir) {
+  if (dir === "top") { window.scrollTo({ top: 0, behavior: "smooth" }); return; }
+  if (dir === "bottom") { window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" }); return; }
+  const nodes = Array.from(document.querySelectorAll("#chatStream .risu-msg"));
+  if (!nodes.length) return;
+  const curY = window.scrollY + 60;
+  if (dir === "prev") {
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      if (nodes[i].offsetTop < curY - 12) { nodes[i].scrollIntoView({ behavior: "smooth", block: "start" }); return; }
+    }
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  } else {
+    for (let i = 0; i < nodes.length; i++) {
+      if (nodes[i].offsetTop > curY + 12) { nodes[i].scrollIntoView({ behavior: "smooth", block: "start" }); return; }
+    }
+    window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
+  }
+}
+
+// --- Quick Menu, Expanded Composer, ChatVars Inspector & Display Settings ---
+function toggleQuickMenu() {
+  const m = document.getElementById("risuQuickMenu");
+  if (m) m.classList.toggle("open");
+}
+function closeQuickMenu() {
+  const m = document.getElementById("risuQuickMenu");
+  if (m) m.classList.remove("open");
+}
+function onChatInputResize() {
+  const inp = document.getElementById("chatInput");
+  if (inp) {
+    inp.style.height = "auto";
+    inp.style.height = Math.min(126, Math.max(38, inp.scrollHeight)) + "px";
+  }
+  updateChatComposerPills();
+  updateComposerButtonMode();
+}
+function onChatInputKeydown(ev) {
+  if (STATE.uiOpts && STATE.uiOpts.sendOnEnter && ev.key === "Enter" && !ev.shiftKey) {
+    ev.preventDefault();
+    onChatPrimaryAction();
+  }
+}
+function onChatPrimaryAction() {
+  closeQuickMenu();
+  if (activeStreamReqId) {
+    onChatSendOrStop();
+    return;
+  }
+  const inp = document.getElementById("chatInput");
+  const txt = (inp?.value || "").trim();
+  if (!txt) {
+    const msgs = STATE.chatMessages || [];
+    const last = msgs[msgs.length - 1];
+    if (last && last.role === "model" && !last.isFirstMes && msgs.some(m => m.role === "user")) {
+      rerollLastMessage();
+      return;
+    }
+    showToast("메시지를 입력해 주세요!");
+    return;
+  }
+  onChatSendOrStop();
+}
+
+function openExpandComposer() {
+  const cur = document.getElementById("chatInput")?.value || "";
+  const root = document.getElementById("risuModalRoot");
+  if (!root) return;
+  const bd = document.createElement("div");
+  bd.className = "risu-modal-backdrop";
+  bd.innerHTML = `<div class="risu-modal" style="max-width:560px;">
+    <div class="risu-modal-title">⤢ 입력창 크게 쓰기</div>
+    <textarea id="expandedComposeTa" class="ctrl" rows="9" placeholder="긴 대사나 행동 묘사를 편하게 작성하세요..." style="font-size:15px;line-height:1.65;">${escHtml(cur)}</textarea>
+    <div class="risu-modal-actions">
+      <button type="button" class="chip" id="expCancel">닫기</button>
+      <button type="button" class="chip accent" id="expSend">🚀 바로 전송</button>
+    </div>
+  </div>`;
+  const close = () => { try { root.removeChild(bd); } catch {} };
+  bd.querySelector("#expCancel").onclick = () => {
+    const v = bd.querySelector("#expandedComposeTa").value;
+    const ci = document.getElementById("chatInput");
+    if (ci) { ci.value = v; onChatInputResize(); }
+    close();
+  };
+  bd.querySelector("#expSend").onclick = () => {
+    const v = bd.querySelector("#expandedComposeTa").value;
+    const ci = document.getElementById("chatInput");
+    if (ci) { ci.value = v; onChatInputResize(); }
+    close();
+    if (v.trim()) onChatSendOrStop();
+  };
+  bd.onclick = ev => { if (ev.target === bd) bd.querySelector("#expCancel").click(); };
+  root.appendChild(bd);
+  setTimeout(() => bd.querySelector("#expandedComposeTa")?.focus(), 40);
+}
+
+function openVarInspector() {
+  const root = document.getElementById("risuModalRoot");
+  if (!root) return;
+  const vars = STATE.chatVars || {};
+  const keys = Object.keys(vars);
+  const bd = document.createElement("div");
+  bd.className = "risu-modal-backdrop";
+  const rows = keys.length
+    ? keys.map(k => `<div style="display:flex;gap:6px;align-items:center;margin-bottom:6px;">
+        <code style="font-size:11.5px;min-width:95px;max-width:130px;overflow:hidden;text-overflow:ellipsis;color:#c084fc;">${escHtml(k)}</code>
+        <input class="ctrl" style="padding:6px 8px;font-size:12.5px;" data-vk="${escAttr(k)}" value="${escHtml(String(vars[k]))}">
+      </div>`).join("")
+    : `<div style="font-size:12.5px;color:var(--text2);padding:12px 0;">현재 설정된 채팅 변수(chatVars)가 없습니다.</div>`;
+  bd.innerHTML = `<div class="risu-modal" style="max-width:480px;">
+    <div class="risu-modal-title">🔧 RisuAI 채팅 변수(chatVars) 편집기</div>
+    <div style="max-height:46dvh;overflow-y:auto;margin-bottom:10px;">${rows}</div>
+    <div style="display:flex;gap:6px;margin-bottom:10px;">
+      <input id="newVarKey" class="ctrl" placeholder="새 변수명" style="padding:6px 8px;font-size:12.5px;">
+      <input id="newVarVal" class="ctrl" placeholder="값" style="padding:6px 8px;font-size:12.5px;">
+    </div>
+    <div class="risu-modal-actions">
+      <button type="button" class="chip" id="varClose">닫기</button>
+      <button type="button" class="chip accent" id="varSave">💾 적용 & 화면 갱신</button>
+    </div>
+  </div>`;
+  const close = () => { try { root.removeChild(bd); } catch {} };
+  bd.querySelector("#varClose").onclick = close;
+  bd.querySelector("#varSave").onclick = () => {
+    bd.querySelectorAll("input[data-vk]").forEach(el => { STATE.chatVars[el.dataset.vk] = el.value; });
+    const nk = (bd.querySelector("#newVarKey").value || "").trim();
+    if (nk) STATE.chatVars[nk] = bd.querySelector("#newVarVal").value || "";
+    saveState(); compileForAIS(); renderChatStream();
+    close();
+    showToast("🔧 채팅 변수 적용 & 화면 갱신 완료!");
+  };
+  bd.onclick = ev => { if (ev.target === bd) close(); };
+  root.appendChild(bd);
+}
+
+function openDisplaySettingsModal() {
+  const root = document.getElementById("risuModalRoot");
+  if (!root) return;
+  const ui = STATE.uiOpts;
+  const bd = document.createElement("div");
+  bd.className = "risu-modal-backdrop";
+  bd.innerHTML = `<div class="risu-modal" style="max-width:440px;">
+    <div class="risu-modal-title">🎨 RisuAI 화면 · 폰트 · 테마 설정</div>
+    <div class="field-group">
+      <div class="field-label"><span>채팅 표시 스타일</span></div>
+      <div class="seg-tabs">
+        <button type="button" class="seg-btn ${ui.chatStyle !== "bubble" ? "active" : ""}" id="dsClassic">RisuAI 클래식 (풀폭)</button>
+        <button type="button" class="seg-btn ${ui.chatStyle === "bubble" ? "active" : ""}" id="dsBubble">카드 버블형</button>
+      </div>
+    </div>
+    <div class="field-group">
+      <div class="field-label"><span>글자 크기</span><span id="dsFontVal">${ui.fontSize || 15}px</span></div>
+      <input type="range" min="13" max="19" step="1" value="${ui.fontSize || 15}" id="dsFont" style="width:100%;">
+    </div>
+    <div class="field-group">
+      <div class="field-label"><span>줄 간격</span><span id="dsLineVal">${ui.lineHeight || 1.78}</span></div>
+      <input type="range" min="1.45" max="2.1" step="0.05" value="${ui.lineHeight || 1.78}" id="dsLine" style="width:100%;">
+    </div>
+    <div style="display:flex;flex-direction:column;gap:8px;font-size:13px;margin:10px 0;">
+      <label style="display:flex;justify-content:space-between;align-items:center;"><span>우측 퀵 스크롤 바 (⏫▲▼⏬)</span><input type="checkbox" id="dsRail" ${ui.showScrollRail !== false ? "checked" : ""}></label>
+      <label style="display:flex;justify-content:space-between;align-items:center;"><span>캐릭터/유저 프로필 아바타 표시</span><input type="checkbox" id="dsAva" ${ui.showAvatars !== false ? "checked" : ""}></label>
+      <label style="display:flex;justify-content:space-between;align-items:center;"><span>이탤릭(*서술*) 리스 톤 컬러</span><input type="checkbox" id="dsItal" ${ui.italicTint !== false ? "checked" : ""}></label>
+      <label style="display:flex;justify-content:space-between;align-items:center;"><span>Enter 키로 바로 전송 (Shift+Enter 줄바꿈)</span><input type="checkbox" id="dsEnter" ${ui.sendOnEnter ? "checked" : ""}></label>
+      <label style="display:flex;justify-content:space-between;align-items:center;"><span>라이트 모드 (밝은 테마)</span><input type="checkbox" id="dsLight" ${STATE.theme === "light" ? "checked" : ""}></label>
+    </div>
+    <div class="risu-modal-actions">
+      <button type="button" class="chip accent" id="dsClose">완료</button>
+    </div>
+  </div>`;
+  const apply = () => {
+    ui.fontSize = Number(bd.querySelector("#dsFont").value);
+    ui.lineHeight = Number(bd.querySelector("#dsLine").value);
+    ui.showScrollRail = bd.querySelector("#dsRail").checked;
+    ui.showAvatars = bd.querySelector("#dsAva").checked;
+    ui.italicTint = bd.querySelector("#dsItal").checked;
+    ui.sendOnEnter = bd.querySelector("#dsEnter").checked;
+    bd.querySelector("#dsFontVal").textContent = ui.fontSize + "px";
+    bd.querySelector("#dsLineVal").textContent = ui.lineHeight;
+    STATE.theme = bd.querySelector("#dsLight").checked ? "light" : "dark";
+    applyTheme(); applyUiOpts(); saveState(); renderChatStream();
+  };
+  bd.querySelector("#dsClassic").onclick = () => { ui.chatStyle = "classic"; bd.querySelector("#dsClassic").classList.add("active"); bd.querySelector("#dsBubble").classList.remove("active"); apply(); };
+  bd.querySelector("#dsBubble").onclick = () => { ui.chatStyle = "bubble"; bd.querySelector("#dsBubble").classList.add("active"); bd.querySelector("#dsClassic").classList.remove("active"); apply(); };
+  ["#dsFont", "#dsLine", "#dsRail", "#dsAva", "#dsItal", "#dsEnter", "#dsLight"].forEach(s => bd.querySelector(s).addEventListener("input", apply));
+  const close = () => { try { root.removeChild(bd); } catch {} };
+  bd.querySelector("#dsClose").onclick = close;
+  bd.onclick = ev => { if (ev.target === bd) close(); };
+  root.appendChild(bd);
+}
+
+// --- RisuAI Reroll, Swipes, Continue & Impersonate ---
+function swipeMessageVersion(idx, delta) {
+  const m = (STATE.chatMessages || [])[idx];
+  if (!m || !Array.isArray(m.swipes) || m.swipes.length <= 1) return;
+  const next = ((m.swipeIdx || 0) + delta + m.swipes.length) % m.swipes.length;
+  m.swipeIdx = next;
+  m.raw = m.swipes[next].raw || "";
+  m.thought = m.swipes[next].thought || "";
+  saveState();
+  renderChatStream();
+}
+
+function rerollLastMessage() {
+  if (activeStreamReqId) { showToast("현재 응답을 생성 중입니다."); return; }
+  const msgs = STATE.chatMessages || [];
+  let lastAiIdx = -1;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    if (msgs[i].role === "model" && !msgs[i].isFirstMes) { lastAiIdx = i; break; }
+  }
+  if (lastAiIdx === -1) {
+    showToast("재생성할 AI 응답이 없습니다.");
+    return;
+  }
+  const msg = msgs[lastAiIdx];
+  if (!isBridgeAlive()) {
+    showToast("🔴 AIS가 연결되어 있지 않습니다. 탭1에서 Rerun 버튼을 직접 눌러주세요.");
+    return;
+  }
+
+  // Save current version into RisuAI swipes array!
+  if (!Array.isArray(msg.swipes) || !msg.swipes.length) {
+    msg.swipes = [{ raw: msg.raw || "", thought: msg.thought || "" }];
+  }
+  msg.swipes.push({ raw: "", thought: "" });
+  msg.swipeIdx = msg.swipes.length - 1;
+  msg.raw = "";
+  msg.thought = "";
+  msg.status = "sending";
+  const reqId = "rr_" + Date.now();
+  msg.reqId = reqId;
+  activeStreamReqId = reqId;
+  saveState();
+  renderChatStream();
+  updateBridgeStatusUI();
+  BRIDGE.sendCommand({ action: "rerun", reqId });
+  showToast(`🔄 응답 재생성 요청됨 (버전 #${msg.swipes.length})`);
+}
+
+function continueLastResponse() {
+  if (activeStreamReqId) return;
+  const prompt = "(Continue seamlessly from the exact point where your previous response ended, maintaining the same narrative voice, formatting, and pacing without repeating any prior text.)";
+  sendUserTextToAIS(prompt, { skipPushUserMsg: true });
+}
+
+function impersonateUserTurn() {
+  if (activeStreamReqId) return;
+  if (!isBridgeAlive()) { showToast("🔴 AIS 연결 시 대필(Impersonate)을 사용할 수 있습니다."); return; }
+  const userName = STATE.scenario.user || "유저";
+  const reqId = "imp_" + Date.now();
+  activeImpersonateReqId = reqId;
+  activeStreamReqId = reqId;
+  updateBridgeStatusUI();
+  const prompt = `(OOC: Write ONLY ${userName}'s next short, natural in-character reply/action in Korean for this exact moment—no narration for other characters, no OOC notes, no tags.)`;
+  BRIDGE.sendCommand({ action: "send", reqId, text: prompt });
+  showToast(`🎭 ${userName}의 다음 대사 대필 요청 중...`);
+}
+
+function toggleBookmarkMsg(idx) {
+  const m = (STATE.chatMessages || [])[idx];
+  if (!m) return;
+  m.bookmarked = !m.bookmarked;
+  saveState();
+  renderChatStream();
+  renderLeftDrawer();
+  showToast(m.bookmarked ? "🔖 북마크에 저장되었습니다!" : "북마크가 해제되었습니다.");
+}
+
+function toggleRawMsg(idx) {
+  const m = (STATE.chatMessages || [])[idx];
+  if (!m) return;
+  m.showRaw = !m.showRaw;
+  renderChatStream();
+}
+
+function resetChatSession() {
+  if (!confirm("현재 채팅방의 대화 기록과 카드 변수 상태를 초기화할까요?")) return;
+  activeStreamReqId = null;
+  editingMsgIdx = -1;
   dismissPendingLuaUserMsg();
   STATE.chatMessages = [];
   STATE.chatVars = { ...(STATE.charCard.defaultVariables || {}) };
@@ -4860,68 +6375,162 @@ function resetChatSession() {
   renderChatStream();
   updateBridgeStatusUI();
   updateFirstMesSyncUI();
-  showToast("🗑️ 새 채팅을 시작했습니다! (다음 전송 시 첫 대화가 AIS에 자동 전달됩니다)");
+  showToast("🗑️ 채팅을 초기화했습니다! (다음 전송 시 첫 대화가 AIS에 자동 전달됩니다)");
 }
 
 function renderChatStream() {
   const wrap = document.getElementById("chatStream");
   if (!wrap) return;
+  applyUiOpts();
   ensureInitialChatMessage();
   setLuaBadgeState(wasmoonFactory ? "ready" : "idle");
+  updateTopbarCharUI();
   const msgs = STATE.chatMessages || [];
   if (!msgs.length) {
-    wrap.innerHTML = `<div class="card" style="text-align:center; padding:26px 14px; color:var(--text2);">
-      <div style="font-size:30px; margin-bottom:8px;">😈</div>
-      <div style="font-weight:800; color:var(--text); margin-bottom:4px;">실시간 리스AI 채팅 준비 완료</div>
-      <div style="font-size:12.5px;">[🎭 캐릭터]에서 <code>.charx</code>를 불러오거나 아래 입력창에 바로 말을 걸어 시작하세요!</div>
+    wrap.innerHTML = `<div class="card" style="text-align:center; padding:34px 16px; margin:16px 12px; color:var(--text2);">
+      <div style="font-size:38px; margin-bottom:10px;">😈</div>
+      <div style="font-weight:800; font-size:16px; color:var(--text); margin-bottom:6px;">RisuAI × Google AI Studio</div>
+      <div style="font-size:13px; line-height:1.6; margin-bottom:14px;">좌측 상단 <strong>☰</strong> 또는 아래 버튼으로 <code>.charx</code> / <code>.png</code> 리스AI 캐릭터 카드를 불러와 바로 시작하세요!</div>
+      <button class="btn btn-primary" onclick="document.getElementById('charFileInput').click()">🎭 캐릭터 카드 불러오기 (.charx / .png)</button>
     </div>`;
+    updateComposerButtonMode();
     return;
   }
 
   wrap.innerHTML = "";
   const greetingsLen = (STATE.scenario.greetings || [""]).length;
+  const showAva = STATE.uiOpts.showAvatars !== false;
+  const persona = getActivePersona();
+  const modelLabel = (bridgeHb && bridgeHb.model && bridgeHb.model !== "Google AI Studio") ? bridgeHb.model.slice(0, 18) : "AIS";
+
   msgs.forEach((m, idx) => {
-    const card = document.createElement("div");
-    card.className = "chat-msg " + m.role;
-    card.dataset.msgId = m.id;
+    const isLastAi = m.role === "model" && !m.isFirstMes && idx === msgs.length - 1;
+    const row = document.createElement("div");
+    row.className = `risu-msg ${m.role}${m.bookmarked ? " bookmarked" : ""}`;
+    row.dataset.msgId = m.id;
 
-    const head = document.createElement("div");
-    head.className = "chat-msg-head";
-    const left = document.createElement("div");
-    left.style.cssText = "display:flex;align-items:center;flex-wrap:wrap;gap:4px;";
-    const who = m.role === "user" ? `👤 ${STATE.scenario.user || "유저"}` : `🎭 ${STATE.scenario.char || "캐릭터"}`;
+    // Header: Avatar + Author Name + Model Tag + Swipe Controls + Action Icons
+    const top = document.createElement("div");
+    top.className = "risu-msg-top";
+
+    const author = document.createElement("div");
+    author.className = "risu-msg-author";
+    if (showAva) {
+      const ava = document.createElement("div");
+      ava.className = "risu-avatar";
+      if (m.role === "user") {
+        ava.textContent = persona.icon || "👤";
+      } else if (RUNTIME_ASSETS.portraitUrl) {
+        ava.innerHTML = `<img src="${RUNTIME_ASSETS.portraitUrl}" alt="">`;
+      } else {
+        ava.textContent = "🎭";
+      }
+      author.appendChild(ava);
+    }
+
+    const aInfo = document.createElement("div");
+    aInfo.className = "risu-author-info";
+    const aName = document.createElement("div");
+    aName.className = "risu-author-name";
+    const who = m.role === "user" ? (STATE.scenario.user || "유저") : (STATE.scenario.char || "캐릭터");
     const stTag = m.status === "thinking" ? " · 💭 추론중" : m.status === "streaming" ? " · ✍️ 작성중" : m.status === "sending" ? " · ⚡ 전송중" : "";
-    const span = document.createElement("span");
-    span.textContent = who + stTag;
-    left.appendChild(span);
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "risu-name-txt";
+    nameSpan.textContent = who + stTag;
+    aName.appendChild(nameSpan);
 
-    // RisuAI-style Alternate Greetings swipe bar on Message 0
+    if (m.role === "model" && !m.isFirstMes) {
+      const mTag = document.createElement("span");
+      mTag.className = "risu-model-tag";
+      mTag.textContent = modelLabel;
+      aName.appendChild(mTag);
+    }
+
+    // Alternate Greetings Swipe Bar on Message 0
     if (idx === 0 && m.isFirstMes && greetingsLen > 1) {
       const gnav = document.createElement("span");
       gnav.className = "greeting-nav";
       const curIdx = Number(STATE.scenario.selectedGreeting || 0) + 1;
       gnav.innerHTML = `<button type="button" onclick="swipeFirstMessage(-1)" title="이전 첫 대화">◀</button><span>${curIdx}/${greetingsLen}</span><button type="button" onclick="swipeFirstMessage(1)" title="다음 첫 대화">▶</button>`;
-      left.appendChild(gnav);
+      aName.appendChild(gnav);
     }
-    head.appendChild(left);
 
-    const acts = document.createElement("div");
-    acts.className = "chat-msg-actions";
-    const bCopy = document.createElement("button"); bCopy.className = "chat-mini-btn"; bCopy.textContent = "📋"; bCopy.title = "복사";
-    bCopy.onclick = () => copyText(m.raw || "", "📋 메시지 복사됨!");
-    const bEdit = document.createElement("button"); bEdit.className = "chat-mini-btn"; bEdit.textContent = "✏️"; bEdit.title = "편집";
-    bEdit.onclick = () => editChatMessage(idx);
-    const bDel = document.createElement("button"); bDel.className = "chat-mini-btn"; bDel.textContent = "✕"; bDel.title = "삭제";
-    bDel.onclick = () => deleteChatMessage(idx);
-    acts.appendChild(bCopy); acts.appendChild(bEdit); acts.appendChild(bDel);
-    head.appendChild(acts);
-    card.appendChild(head);
+    // Rerolled Swipe Versions Bar (◀ 1/2 ▶)
+    if (Array.isArray(m.swipes) && m.swipes.length > 1) {
+      const snav = document.createElement("span");
+      snav.className = "greeting-nav";
+      const curS = (m.swipeIdx || 0) + 1;
+      snav.innerHTML = `<button type="button" onclick="swipeMessageVersion(${idx}, -1)" title="이전 버전">◀</button><span>${curS}/${m.swipes.length}</span><button type="button" onclick="swipeMessageVersion(${idx}, 1)" title="다음 버전">▶</button>`;
+      aName.appendChild(snav);
+    }
 
+    aInfo.appendChild(aName);
+    author.appendChild(aInfo);
+    top.appendChild(author);
+
+    // RisuAI Message Action Icons
+    const tools = document.createElement("div");
+    tools.className = "risu-msg-tools";
+    const mkBtn = (ico, title, fn, active = false) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "risu-tool-btn" + (active ? " active" : "");
+      b.textContent = ico;
+      b.title = title;
+      b.onclick = fn;
+      return b;
+    };
+    if (isLastAi) tools.appendChild(mkBtn("↻", "응답 재생성 (Reroll)", () => rerollLastMessage()));
+    tools.appendChild(mkBtn("🔖", "북마크", () => toggleBookmarkMsg(idx), Boolean(m.bookmarked)));
+    tools.appendChild(mkBtn("🌿", "여기서 채팅 분기", () => branchChatAt(idx)));
+    if (m.role === "model") tools.appendChild(mkBtn("</>", "원문 / 렌더 전환", () => toggleRawMsg(idx), Boolean(m.showRaw)));
+    tools.appendChild(mkBtn("✏️", "인라인 편집", () => startInlineEdit(idx), editingMsgIdx === idx));
+    tools.appendChild(mkBtn("📋", "복사", () => copyText(m.raw || "", "📋 메시지 복사됨!")));
+    tools.appendChild(mkBtn("🗑️", "삭제", () => deleteChatMessage(idx)));
+    top.appendChild(tools);
+    row.appendChild(top);
+
+    // Message Body (In-Place Editor / Raw Pre / User Plain / Shadow DOM Risu Renderer)
     const body = document.createElement("div");
-    body.className = "chat-msg-body";
-    if (m.role === "user") {
-      body.style.whiteSpace = "pre-wrap";
-      body.textContent = m.raw || "";
+    body.className = "risu-msg-body chat-msg-body";
+    if (editingMsgIdx === idx) {
+      const ed = document.createElement("div");
+      ed.className = "risu-inline-editor";
+      const ta = document.createElement("textarea");
+      ta.className = "ctrl";
+      ta.value = m.raw || "";
+      const bar = document.createElement("div");
+      bar.style.cssText = "display:flex;justify-content:flex-end;gap:6px;";
+      const bCancel = document.createElement("button"); bCancel.type = "button"; bCancel.className = "chip"; bCancel.textContent = "취소";
+      bCancel.onclick = () => { editingMsgIdx = -1; renderChatStream(); };
+      const bSave = document.createElement("button"); bSave.type = "button"; bSave.className = "chip accent"; bSave.textContent = "💾 저장";
+      bSave.onclick = () => {
+        m.raw = ta.value;
+        if (m.isFirstMes) {
+          STATE.scenario.firstMes = m.raw;
+          if (!STATE.scenario.greetings) STATE.scenario.greetings = [""];
+          STATE.scenario.greetings[STATE.scenario.selectedGreeting || 0] = m.raw;
+        }
+        if (Array.isArray(m.swipes) && m.swipes[m.swipeIdx || 0]) m.swipes[m.swipeIdx || 0].raw = m.raw;
+        editingMsgIdx = -1;
+        saveState();
+        renderChatStream();
+        showToast("💾 메시지가 수정되었습니다!");
+      };
+      bar.appendChild(bCancel); bar.appendChild(bSave);
+      ed.appendChild(ta); ed.appendChild(bar);
+      body.appendChild(ed);
+      setTimeout(() => ta.focus(), 30);
+    } else if (m.showRaw) {
+      const pre = document.createElement("pre");
+      pre.className = "risu-raw-pre";
+      pre.textContent = m.raw || "";
+      body.appendChild(pre);
+    } else if (m.role === "user") {
+      const div = document.createElement("div");
+      div.className = "risu-user-text";
+      div.textContent = m.raw || "";
+      body.appendChild(div);
     } else {
       renderRisuIntoShadow(body, m.raw || "", {
         externalThought: m.thought || "",
@@ -4934,23 +6543,24 @@ function renderChatStream() {
         webNovel: false
       });
     }
-    card.appendChild(body);
-    wrap.appendChild(card);
+    row.appendChild(body);
+    wrap.appendChild(row);
   });
+  updateComposerButtonMode();
 }
 
 function updateSingleChatBubble(msg) {
-  const card = document.querySelector(`.chat-msg[data-msg-id="${msg.id}"]`);
-  if (!card) { renderChatStream(); return; }
+  const row = document.querySelector(`.risu-msg[data-msg-id="${msg.id}"]`);
+  if (!row) { renderChatStream(); return; }
   const idx = (STATE.chatMessages || []).indexOf(msg);
-  const headSpan = card.querySelector(".chat-msg-head span");
-  if (headSpan) {
-    const who = `🎭 ${STATE.scenario.char || "캐릭터"}`;
+  const nameEl = row.querySelector(".risu-name-txt");
+  if (nameEl) {
+    const who = STATE.scenario.char || "캐릭터";
     const stTag = msg.status === "thinking" ? " · 💭 추론중" : msg.status === "streaming" ? " · ✍️ 작성중" : msg.status === "sending" ? " · ⚡ 전송중" : "";
-    headSpan.textContent = who + stTag;
+    nameEl.textContent = who + stTag;
   }
-  const body = card.querySelector(".chat-msg-body");
-  if (body) {
+  const body = row.querySelector(".risu-msg-body");
+  if (body && editingMsgIdx !== idx && !msg.showRaw) {
     renderRisuIntoShadow(body, msg.raw || "", {
       externalThought: msg.thought || "",
       streamStatus: msg.status || "done",
@@ -4964,18 +6574,23 @@ function updateSingleChatBubble(msg) {
   }
 }
 
-function editChatMessage(idx) {
-  const m = STATE.chatMessages[idx];
-  if (!m) return;
-  const next = prompt("메시지 내용 수정:", m.raw || "");
-  if (next === null) return;
-  m.raw = next;
-  saveState();
+function startInlineEdit(idx) {
+  editingMsgIdx = (editingMsgIdx === idx) ? -1 : idx;
   renderChatStream();
 }
+function editChatMessage(idx) { startInlineEdit(idx); }
 
-function deleteChatMessage(idx) {
-  STATE.chatMessages.splice(idx, 1);
+async function deleteChatMessage(idx) {
+  const countAfter = (STATE.chatMessages || []).length - idx;
+  if (countAfter > 1) {
+    const choice = await risuAlertSelect(["이 메시지 1개만 삭제", `이 메시지부터 아래 ${countAfter}개 전부 삭제`], "🗑️ 삭제 방식을 선택하세요");
+    if (choice === "0") STATE.chatMessages.splice(idx, 1);
+    else if (choice === "1") STATE.chatMessages.splice(idx);
+    else return;
+  } else {
+    STATE.chatMessages.splice(idx, 1);
+  }
+  editingMsgIdx = -1;
   saveState();
   renderChatStream();
 }
@@ -5187,6 +6802,34 @@ function handleIncomingBridgeStream(data) {
     copyText(lastCompiledSystem, "📋 탭1의 System 창이 접혀있어 클립보드에 자동 복사했습니다! 탭1 상단 System Instructions를 열어 붙여넣어 주세요.");
     return;
   }
+  // Handle Impersonate (User draft) streaming right into chatInput!
+  if (activeImpersonateReqId && data.reqId === activeImpersonateReqId) {
+    if (data.answer) {
+      const ci = document.getElementById("chatInput");
+      if (ci) { ci.value = data.answer.trim(); onChatInputResize(); }
+    }
+    if (data.status === "done" || data.status === "error" || data.status === "attention") {
+      activeImpersonateReqId = null;
+      if (activeStreamReqId === data.reqId) activeStreamReqId = null;
+      updateBridgeStatusUI();
+      if (data.status === "done") showToast("🎭 유저 대사 대필이 입력창에 채워졌습니다!");
+    }
+    return;
+  }
+  if (data.status === "rerun_fallback") {
+    showToast("⚠️ AIS 모바일에서 Rerun 버튼을 찾지 못해 이전 버전으로 복구합니다. (탭1에서 직접 다시 실행 가능)");
+    const msg = (STATE.chatMessages || []).find(m => m.reqId && m.reqId === data.reqId);
+    if (msg && Array.isArray(msg.swipes) && msg.swipes.length > 1) {
+      msg.swipes.pop();
+      msg.swipeIdx = msg.swipes.length - 1;
+      msg.raw = msg.swipes[msg.swipeIdx].raw || "";
+      msg.thought = msg.swipes[msg.swipeIdx].thought || "";
+      msg.status = "done";
+    }
+    if (activeStreamReqId === data.reqId) activeStreamReqId = null;
+    saveState(); renderChatStream(); updateBridgeStatusUI();
+    return;
+  }
   if (data.status === "error" || data.status === "attention") {
     showToast("⚠️ " + (data.error || "AIS 탭 확인 필요"));
   }
@@ -5198,6 +6841,10 @@ function handleIncomingBridgeStream(data) {
   msg.raw = data.answer !== undefined ? data.answer : msg.raw;
   if (data.error && !msg.raw.includes(data.error)) {
     msg.raw = (msg.raw ? msg.raw + "\n\n" : "") + `⚠️ [AIS 안내] ${data.error}`;
+  }
+  if (Array.isArray(msg.swipes) && msg.swipes[msg.swipeIdx || 0]) {
+    msg.swipes[msg.swipeIdx || 0].raw = msg.raw;
+    msg.swipes[msg.swipeIdx || 0].thought = msg.thought;
   }
   msg.status = data.status;
 
@@ -5439,7 +7086,10 @@ async function handlePresetModuleUpload(files) {
 // ============================================================
 // 11. PERSISTENCE & COMMON UI HELPERS
 // ============================================================
-function saveState() { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(STATE)); } catch {} }
+function saveState() {
+  if (typeof commitStateToActiveChar === "function") commitStateToActiveChar();
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(STATE)); } catch {}
+}
 function loadState() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -5448,6 +7098,7 @@ function loadState() {
     STATE.toggles = p.toggles || {};
     STATE.startMode = p.startMode || "system";
     STATE.aisOpts = Object.assign(STATE.aisOpts, p.aisOpts || {});
+    STATE.uiOpts = Object.assign(STATE.uiOpts, p.uiOpts || {});
     STATE.scenario = Object.assign(STATE.scenario, p.scenario || {});
     STATE.charCard = Object.assign(STATE.charCard, p.charCard || {});
     if (!Array.isArray(STATE.charCard.triggers)) STATE.charCard.triggers = [];
@@ -5458,7 +7109,17 @@ function loadState() {
     STATE.aisSync = Object.assign(STATE.aisSync, p.aisSync || {});
     STATE.hypa = Object.assign(STATE.hypa, p.hypa || {});
     STATE.chatMessages = Array.isArray(p.chatMessages) ? p.chatMessages : [];
+    STATE.characters = Array.isArray(p.characters) ? p.characters : [];
+    STATE.activeCharId = p.activeCharId || null;
+    STATE.personas = Array.isArray(p.personas) && p.personas.length ? p.personas : [{ id: "p_default", name: STATE.scenario.user || "유저", icon: "👤", desc: STATE.scenario.persona || "" }];
+    STATE.activePersonaId = p.activePersonaId || STATE.personas[0].id;
     STATE.theme = p.theme || "dark";
+
+    // Seamless v4 -> v5 migration: auto-register existing loaded character into Multi-Character Roster!
+    if (STATE.charCard.loaded && STATE.characters.length === 0) {
+      const migId = "char_mig_" + Date.now();
+      upsertActiveCharRecord(migId, false);
+    }
     return true;
   } catch { return false; }
 }
@@ -5588,15 +7249,11 @@ function factoryReset() {
   localStorage.removeItem(STORAGE_KEY); location.reload();
 }
 function switchTab(tabId, btn) {
-  document.querySelectorAll(".tab-panel").forEach(p => p.classList.remove("active"));
-  document.getElementById(tabId).classList.add("active");
-  document.querySelectorAll(".nav-btn").forEach(b => b.classList.remove("active"));
-  if (btn) btn.classList.add("active");
-  const comp = document.getElementById("chatComposer");
-  if (comp) comp.style.display = tabId === "tab-chat" ? "block" : "none";
-  window.scrollTo({ top: 0, behavior: "instant" });
-  if (tabId === "tab-output") { compileForAIS(); updateTurnMatches(); }
-  if (tabId === "tab-chat") { compileForAIS(); renderChatStream(); updateChatComposerPills(); updateBridgeStatusUI(); }
+  if (tabId === "tab-chat") {
+    closeStudioDrawer();
+    return;
+  }
+  openStudioDrawer(tabId);
 }
 function toggleTheme() { STATE.theme = STATE.theme === "dark" ? "light" : "dark"; applyTheme(); saveState(); if ((document.getElementById("washInput").value||"").trim()) runWasher(); renderChatStream(); }
 function applyTheme() { document.documentElement.setAttribute("data-theme", STATE.theme); document.getElementById("themeBtn").textContent = STATE.theme === "dark" ? "☀️" : "🌙"; }
@@ -5623,6 +7280,7 @@ function escAttr(s) { return String(s||"").replace(/\\/g,"\\\\").replace(/'/g,"\
   rebuildToggleGroups();
   if (!hadSaved) applyProfile("gem4");
   applyTheme();
+  applyUiOpts();
   syncAisOptCheckboxes();
   syncScenarioInputs();
   updateFileInfo();
@@ -5635,15 +7293,19 @@ function escAttr(s) { return String(s||"").replace(/\\/g,"\\\\").replace(/'/g,"\
   compileForAIS();
   updateTurnMatches();
   renderChatStream();
+  updateTopbarCharUI();
   updateChatComposerPills();
   updateFirstMesSyncUI();
   syncSystemDirtyUI();
+  renderLeftDrawer();
   initBridgeClient();
   await loadAssetsFromIDB();
-  if (RUNTIME_ASSETS.list.length > 0 || RUNTIME_ASSETS.portraitUrl || MODULE_ASSETS.size > 0) {
+  if (RUNTIME_ASSETS.list.length > 0 || RUNTIME_ASSETS.portraitUrl || MODULE_ASSETS.size > 0 || CHAR_PORTRAITS.size > 0) {
     renderCharCardUI();
     renderExtraModulesUI();
     renderChatStream();
+    updateTopbarCharUI();
+    renderLeftDrawer();
     if ((document.getElementById("washInput").value || "").trim()) runWasher();
   }
 })();
