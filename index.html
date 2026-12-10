@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#0f1018">
-<title>😈 RisuAI × AIS Studio (소악마 v5)</title>
+<title>😈 RisuAI × AIS Studio (v6)</title>
 <style>
 :root {
   --bg: #18191e;
@@ -486,14 +486,14 @@ textarea.ctrl.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas,
 /* ============================================================
    v5 NATIVE RISUAI MOBILE SHELL & FULL-SCREEN CHAT UI
    ============================================================ */
-body.risu-shell-body { overflow-x: hidden; background: var(--bg); }
+body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: relative; min-height: 100dvh; }
 .risu-shell {
   max-width: 820px; margin: 0 auto; min-height: 100dvh;
   display: flex; flex-direction: column; position: relative;
 }
 .risu-topbar {
-  position: sticky; top: 0; z-index: 48;
-  height: calc(46px + var(--safe-top)); padding: var(--safe-top) 8px 0 8px;
+  position: sticky; top: 0; z-index: 30;
+  height: calc(44px + var(--safe-top)); padding: var(--safe-top) 8px 0 8px;
   background: rgba(24, 25, 30, 0.88); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
   border-bottom: 1px solid rgba(255,255,255,0.06);
   display: flex; align-items: center; justify-content: space-between; gap: 6px;
@@ -601,7 +601,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); }
 
 /* Right-Edge Floating Quick Scroll Capsule (Exact RisuAI Mobile Look!) */
 .risu-scroll-rail {
-  position: fixed; right: 6px; bottom: calc(84px + var(--safe-bottom)); z-index: 46;
+  position: fixed; right: 6px; bottom: calc(84px + var(--safe-bottom)); z-index: 32;
   display: flex; flex-direction: column; gap: 2px; padding: 4px 3px;
   background: rgba(28, 30, 39, 0.82); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
   border: 1px solid rgba(255,255,255,0.1); border-radius: 12px;
@@ -617,7 +617,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); }
 
 /* Bottom Floating RisuAI Rounded Pill Input Bar (Exact Screenshot #1-3!) */
 .risu-bottom-dock {
-  position: fixed; left: 0; right: 0; bottom: 0; z-index: 55;
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 35;
   padding: 6px 10px calc(8px + var(--safe-bottom)) 10px;
   background: linear-gradient(to top, var(--bg) 72%, rgba(24,25,30,0));
   pointer-events: none;
@@ -742,11 +742,26 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); }
   padding-bottom: calc(36px + var(--safe-bottom));
 }
 .bottom-nav { display: none !important; }
+/* Global RisuAI BackgroundDom Layer (Viewport-level HUDs, Floating Archive Buttons, Full-Screen CSS/Lua Modals!) */
+#risuBackgroundDomHost {
+  position: absolute; top: 0; left: 0; width: 100%; min-height: 100dvh; height: 100%; pointer-events: none;
+  /* MUST stay position:absolute with NO z-index so it creates ZERO stacking context:
+     fixed children inside Shadow DOM can paint cleanly behind (-1) or ABOVE (50..99999) topbar/dock! */
+}
+.ack-wait-bar {
+  display: none; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  background: rgba(245,158,11,0.16); border: 1px solid rgba(245,158,11,0.55); border-radius: 10px;
+  padding: 7px 10px; margin-bottom: 6px; font-size: 11.5px; color: #fde68a; line-height: 1.45;
+}
+[data-theme="light"] .ack-wait-bar { color: #92400e; background: rgba(245,158,11,0.14); }
 </style>
 </head>
 <body class="risu-shell-body">
 
-<!-- ==================== FULL-SCREEN NATIVE RISUAI CHAT SHELL (v5) ==================== -->
+<!-- ==================== GLOBAL RISUAI BACKGROUNDDOM LAYER (Exact BackgroundDom.svelte Parity!) ==================== -->
+<div id="risuBackgroundDomHost"></div>
+
+<!-- ==================== FULL-SCREEN NATIVE RISUAI CHAT SHELL (v6) ==================== -->
 <div class="risu-shell" id="risuMainShell">
   <!-- Slim Translucent RisuAI Top Bar -->
   <header class="risu-topbar" id="risuTopbar">
@@ -804,6 +819,15 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); }
   <!-- Bottom Floating RisuAI Pill Input Bar -->
   <div class="risu-bottom-dock" id="chatComposer">
     <div class="risu-dock-inner">
+      <!-- Pending Tab-1 Frozen Wake / Manual Pull Bar -->
+      <div class="ack-wait-bar" id="ackWaitBar">
+        <span id="ackWaitText" style="flex:1;min-width:160px;">💤 탭1(AIS)이 백그라운드 절전 중입니다. 탭1을 1초 열었다 돌아오면 대기 메시지가 자동 전송됩니다!</span>
+        <div style="display:flex;gap:5px;flex-shrink:0;">
+          <button class="chip accent" style="padding:4px 8px;font-size:11px;" onclick="pullLatestFromAIS()">📥 최신답변 가져오기</button>
+          <button class="chip" style="padding:4px 7px;font-size:11px;" onclick="document.getElementById('ackWaitBar').style.display='none'">✕</button>
+        </div>
+      </div>
+
       <!-- Pending AOS / Dice Lua User Choice Quick-Send Bar -->
       <div class="pending-choice-bar" id="pendingChoiceBar">
         <span id="pendingChoiceText" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;font-weight:700;"></span>
@@ -826,16 +850,17 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); }
           <button class="chip" style="padding:2px 8px;font-size:11px;" onclick="closeQuickMenu()">✕</button>
         </div>
         <div class="risu-qm-grid">
+          <button class="risu-qm-btn" onclick="closeQuickMenu(); pullLatestFromAIS()"><span>📥</span><span>AIS 최신 답변 가져오기</span></button>
+          <button class="risu-qm-btn" onclick="closeQuickMenu(); pushSystemToAIS()"><span>📋</span><span>System 자동주입</span></button>
           <button class="risu-qm-btn" onclick="closeQuickMenu(); continueLastResponse()"><span>⏩</span><span>이어쓰기 (Continue)</span></button>
           <button class="risu-qm-btn" onclick="closeQuickMenu(); rerollLastMessage()"><span>🔄</span><span>응답 재생성 (Reroll)</span></button>
           <button class="risu-qm-btn" onclick="closeQuickMenu(); impersonateUserTurn()"><span>🎭</span><span>유저 대사 대필</span></button>
-          <button class="risu-qm-btn" onclick="closeQuickMenu(); pushSystemToAIS()"><span>📋</span><span>System 자동주입</span></button>
           <button class="risu-qm-btn" onclick="closeQuickMenu(); openVarInspector()"><span>🔧</span><span>채팅 변수(chatVars)</span></button>
-          <button class="risu-qm-btn" onclick="closeQuickMenu(); openDisplaySettingsModal()"><span>🎨</span><span>화면 · 폰트 · 테마</span></button>
-          <button class="risu-qm-btn" onclick="closeQuickMenu(); pingAISBridge()"><span>🔔</span><span>AIS 탭 깨우기</span></button>
+          <button class="risu-qm-btn" onclick="closeQuickMenu(); openDisplaySettingsModal()"><span>🎨</span><span>화면 · 수신방식 · 테마</span></button>
           <button class="risu-qm-btn" onclick="closeQuickMenu(); createNewChatSession()"><span>✨</span><span>새 채팅 시작</span></button>
         </div>
         <div class="risu-qm-toggles">
+          <label><input type="checkbox" id="cCompleteOnly" checked onchange="onDeliveryModeToggle()"> 📦 완성 후 한 번에 받기</label>
           <label><input type="checkbox" id="cAutoFirstMes" checked onchange="onAutoFirstMesToggle()"> 📎 첫대화 1턴 자동전달</label>
           <label><input type="checkbox" id="cAutoLore" checked onchange="updateChatComposerPills()"> 📚 키워드로어</label>
           <label><input type="checkbox" id="cAutoHypa" checked onchange="updateChatComposerPills()"> 🧠 하이파기억</label>
@@ -1398,7 +1423,8 @@ let STATE = {
     runCharRegex: true,
     cleanTextMode: false,
     muteUiLoreInCleanMode: true,
-    enableLuaEngine: true
+    enableLuaEngine: true,
+    deliveryMode: "complete" // "complete" (완성 후 한 번에) | "stream" (실시간 스트리밍)
   },
   uiOpts: {
     chatStyle: "classic", // "classic" (RisuAI full-width) | "bubble"
@@ -2091,6 +2117,7 @@ function toggleExtraModule(id, checked) {
   renderToggles();
   compileForAIS();
   updateTurnMatches();
+  renderChatStream();
   if ((document.getElementById("washInput").value || "").trim()) runWasher();
 }
 
@@ -2107,6 +2134,7 @@ function removeExtraModule(id) {
   renderToggles();
   compileForAIS();
   updateTurnMatches();
+  renderChatStream();
   if ((document.getElementById("washInput").value || "").trim()) runWasher();
   showToast(`🧩 "${m.name}" 해제됨`);
 }
@@ -2477,6 +2505,8 @@ function clearLoadedCard() {
   renderCharCardUI();
   compileForAIS();
   updateTurnMatches();
+  renderChatStream();
+  renderBackgroundDom();
   showToast("🎭 캐릭터 카드를 해제했습니다.");
 }
 
@@ -3287,7 +3317,8 @@ function evalMacro(inner, ctx) {
     case "greater_equal": return Number(args[0]?evalCBS(args[0],ctx):0) >= Number(args[1]?evalCBS(args[1],ctx):0) ? "1" : "0";
     case "less": return Number(args[0]?evalCBS(args[0],ctx):0) < Number(args[1]?evalCBS(args[1],ctx):0) ? "1" : "0";
     case "less_equal": return Number(args[0]?evalCBS(args[0],ctx):0) <= Number(args[1]?evalCBS(args[1],ctx):0) ? "1" : "0";
-    case "chat_index": return String(ctx.chatIndex != null ? ctx.chatIndex : (ctx.lastmessageid || 1));
+    case "chatindex":
+    case "chat_index": return String(ctx.chatIndex != null ? ctx.chatIndex : (ctx.lastmessageid || 0));
     case "cbr":
     case "br": return "<br>";
     case "assetlist":
@@ -3337,7 +3368,29 @@ function evalMacro(inner, ctx) {
     case "isotime": return new Date().toISOString().split("T")[1].slice(0, 8);
     case "isodate": return new Date().toISOString().split("T")[0];
     case "idle_duration": return "0 minutes";
+    case "lastmessageindex":
     case "lastmessageid": return String(ctx.lastmessageid);
+    case "lastmessage":
+    case "last_message": {
+      const arr = STATE.chatMessages || [];
+      return arr.length ? (arr[arr.length - 1].raw || "") : (STATE.scenario.firstMes || "");
+    }
+    case "lastcharmessage":
+    case "previous_char_chat": {
+      const arr = STATE.chatMessages || [];
+      for (let q = arr.length - 1; q >= 0; q--) if (arr[q].role !== "user") return arr[q].raw || "";
+      return STATE.scenario.firstMes || "";
+    }
+    case "lastusermessage":
+    case "previous_user_chat": {
+      const arr = STATE.chatMessages || [];
+      for (let q = arr.length - 1; q >= 0; q--) if (arr[q].role === "user") return arr[q].raw || "";
+      return "";
+    }
+    case "message_count": return String((STATE.chatMessages || []).length);
+    case "char_message_count": return String((STATE.chatMessages || []).filter(m => m.role !== "user").length);
+    case "screen_width": return String(typeof window !== "undefined" ? window.innerWidth : 412);
+    case "is_mobile": return "1";
     case "previous_chat_log": return "";
     case "comment": return `<div class="risu-comment">${args[0]?evalCBS(args[0],ctx):""}</div>`;
     case "hidden_key": return "";
@@ -3349,7 +3402,11 @@ function evalMacro(inner, ctx) {
     case "bg": {
       const k = args[0] ? evalCBS(args[0], ctx).trim() : "";
       const url = resolveAssetUrl(k) || resolveAssetUrlFuzzy([k]);
-      return url ? `<img class="risu-bg" src="${url}" alt="${escHtml(k)}">` : "";
+      if (!url) return "";
+      if (ctx.isBackgroundDom) {
+        return `<div class="risu-bg-wall" style="position:fixed;inset:0;z-index:-1;pointer-events:none;background:linear-gradient(rgba(0,0,0,0.74),rgba(0,0,0,0.74)),url('${url}') center/cover no-repeat;"></div>`;
+      }
+      return `<img class="risu-bg" src="${url}" alt="${escHtml(k)}">`;
     }
     case "img":
     case "image":
@@ -3401,13 +3458,14 @@ function buildContext(seed = 20261210, extra = {}) {
     persistVars: Boolean(extra.persistVars),
     triggerId: extra.triggerId !== undefined ? extra.triggerId : currentActiveTriggerId,
     isFirstMsg: Boolean(extra.isFirstMsg),
+    isBackgroundDom: Boolean(extra.isBackgroundDom),
     chatRole: extra.chatRole || "char",
     chatIndex: extra.chatIndex !== undefined ? extra.chatIndex : Math.max(0, (STATE.chatMessages || []).length - 1),
     slots: { "": "" },
     positions: { ep1: memText, ep2: "", ep3: "", ep4: "" },
     user: (STATE.scenario.user || "유저").trim(),
     char: (STATE.scenario.char || "캐릭터").trim(),
-    lastmessageid: Math.max(1, (STATE.chatMessages || []).length),
+    lastmessageid: Math.max(0, (STATE.chatMessages || []).length - 1),
     rng: makeSeededRng(seed),
     _sysMemText: memText,
     _sysMemCount: sysMems.length
@@ -4972,7 +5030,12 @@ function resolveCssStyleAssets(cssHtml) {
 function sanitizeCardHtml(htmlStr) {
   return String(htmlStr || "")
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    // Adapt :root selectors inside <style> blocks to :host so CSS variables (--*) work natively inside Shadow DOM!
+    .replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (_, open, css, close) => {
+      const adapted = css.replace(/(^|[,{}\s>+~(]):root(?![a-zA-Z0-9_-])/g, "$1:host");
+      return open + adapted + close;
+    });
 }
 
 function renderRisuIntoShadow(outEl, raw, opts = {}) {
@@ -5145,8 +5208,14 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
     // Full RisuAI-compatible Markdown pass (HTML-tag-safe!)
     html = renderRisuMarkdown(html, renderAssets);
 
-    if (!html.trim() && (streamStatus === "sending" || streamStatus === "thinking")) {
-      html = `<div class="stream-wait">${streamStatus === "thinking" ? "💭 추론(Thinking) 진행 중... 본문이 시작되면 실시간으로 표시됩니다." : "⚡ AIS에 전송 중..."}</div>`;
+    if (!html.trim() && (streamStatus === "sending" || streamStatus === "ack" || streamStatus === "thinking" || streamStatus === "generating")) {
+      const waitMsg = opts.waitHint || (
+        streamStatus === "thinking" ? "💭 AI 추론(Thinking) 진행 중... 완성되면 한 번에 표시됩니다." :
+        streamStatus === "generating" ? "✍️ AI 답변 작성 중... 완성되면 한 번에 표시됩니다." :
+        streamStatus === "ack" ? "⚡ AIS 입력 완료 — 답변 대기 중..." :
+        "⚡ AIS에 전송 중..."
+      );
+      html = `<div class="stream-wait">${escHtml(waitMsg)}</div>`;
     }
 
     const isLight = STATE.theme === "light";
@@ -5155,18 +5224,22 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
     const lHeight = Number(ui.lineHeight || 1.78);
     const italicColor = ui.italicTint !== false ? (isLight ? "#5b627a" : "#adb5cc") : "inherit";
 
-    const bgParts = [];
+    // Inject ONLY <style> blocks from backgroundHTML/backgroundEmbedding into individual chat messages
+    // (All HTML HUD buttons, overlays, and full-screen modals render ONCE globally in #risuBackgroundDomHost!)
+    const bgStyleParts = [];
     if (STATE.aisOpts.runCharRegex && STATE.charCard.backgroundHTML) {
-      bgParts.push(resolveCssStyleAssets(sanitizeCardHtml(evalCBS(STATE.charCard.backgroundHTML, ctx))));
+      const sOnly = extractStyleTagsOnly(evalCBS(STATE.charCard.backgroundHTML, ctx));
+      if (sOnly) bgStyleParts.push(resolveCssStyleAssets(sanitizeCardHtml(sOnly)));
     }
     if (STATE.aisOpts.runCharRegex) {
       for (const mod of (STATE.extraModules || [])) {
         if (mod.enabled && mod.backgroundEmbedding && mod.backgroundEmbedding.trim()) {
-          bgParts.push(resolveCssStyleAssets(sanitizeCardHtml(evalCBS(mod.backgroundEmbedding, ctx))));
+          const sOnly = extractStyleTagsOnly(evalCBS(mod.backgroundEmbedding, ctx));
+          if (sOnly) bgStyleParts.push(resolveCssStyleAssets(sanitizeCardHtml(sOnly)));
         }
       }
     }
-    const bgHtmlEval = bgParts.join("\n");
+    const bgHtmlEval = bgStyleParts.join("\n");
 
     const shadowCss = `
       :host { display: block; color: ${isLight ? "#181a26" : "#eceef4"}; font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", sans-serif; font-size: ${fSize}px; line-height: ${lHeight}; word-break: keep-all; }
@@ -5268,37 +5341,199 @@ function runWasher() {
   statEl.textContent = statMsg;
 }
 
+function extractStyleTagsOnly(htmlStr) {
+  if (!htmlStr) return "";
+  const matches = String(htmlStr).match(/<style\b[^>]*>[\s\S]*?<\/style>/gi);
+  return matches ? matches.join("\n") : "";
+}
+
+function stripStyleTagsOnly(htmlStr) {
+  return String(htmlStr || "").replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "").trim();
+}
+
 // ============================================================
-// 7B. LIVE 2-TAB TAMPERMONKEY BRIDGE & REAL-TIME CHAT ENGINE (v3)
+// 7A-2. GLOBAL RISUAI BACKGROUNDDOM VIEWPORT LAYER (Exact BackgroundDom.svelte Parity!)
+// Renders floating card HUD buttons ([👥], [❗]), full-screen CSS/checkbox/radio modals
+// (like EXIT 8 ARCHIVE), phone drawers, codexes, and wallpapers ONCE at viewport level!
+// ============================================================
+function renderBackgroundDom() {
+  const host = document.getElementById("risuBackgroundDomHost");
+  if (!host) return;
+
+  if (!STATE.aisOpts.runCharRegex) {
+    if (host.shadowRoot) host.shadowRoot.innerHTML = "";
+    return;
+  }
+
+  const rawParts = [];
+  if (STATE.charCard && STATE.charCard.backgroundHTML && STATE.charCard.backgroundHTML.trim()) {
+    rawParts.push(STATE.charCard.backgroundHTML);
+  }
+  for (const mod of (STATE.extraModules || [])) {
+    if (mod.enabled && mod.backgroundEmbedding && mod.backgroundEmbedding.trim()) {
+      rawParts.push(mod.backgroundEmbedding);
+    }
+  }
+  const combinedRaw = rawParts.join("\n").trim();
+  // Only mount BackgroundDom if there is actual HTML markup (not just <style>-only CSS)
+  if (!combinedRaw || !stripStyleTagsOnly(combinedRaw)) {
+    if (host.shadowRoot) host.shadowRoot.innerHTML = "";
+    return;
+  }
+
+  // Snapshot existing checkbox/radio states so open modals/tabs survive re-renders!
+  const prevInputs = new Map();
+  if (host.shadowRoot) {
+    host.shadowRoot.querySelectorAll("input[type='checkbox'], input[type='radio']").forEach((el, idx) => {
+      const key = el.id || (el.name ? `${el.name}:${el.value || idx}` : `idx_${idx}`);
+      prevInputs.set(key, el.checked);
+    });
+  }
+
+  const ctx = buildContext(777, { isFirstMsg: false, isBackgroundDom: true, chatIndex: Math.max(0, (STATE.chatMessages || []).length - 1), chatRole: "char" });
+  let text = evalCBS(combinedRaw, ctx);
+
+  // Run editdisplay regexes on BackgroundDom (matching RisuAI ParseMarkdown(..., 'back')!)
+  const activeScripts = [...(STATE.charCard.customScripts || [])];
+  for (const mod of (STATE.extraModules || [])) {
+    if (mod.enabled && Array.isArray(mod.regex)) activeScripts.push(...mod.regex);
+  }
+  for (const rx of activeScripts) {
+    if (rx.type !== "editdisplay") continue;
+    text = applyRisuRegex(text, rx, ctx).text;
+  }
+  if (text.includes("{{")) text = evalCBS(text, ctx);
+
+  const mountBgDom = (srcHtml) => {
+    let html = String(srcHtml || "");
+    if (html.includes("{{")) html = evalCBS(html, ctx);
+    html = resolveCssStyleAssets(sanitizeCardHtml(html));
+
+    const isLight = STATE.theme === "light";
+    const bgBaseCss = `
+      :host { position: absolute; top: 0; left: 0; width: 100%; min-height: 100dvh; height: 100%; pointer-events: none; font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", sans-serif; color: ${isLight ? "#181a26" : "#eceef4"}; }
+      * { box-sizing: border-box; }
+      .risu-bgdom-root { position: relative; width: 100%; min-height: 100dvh; height: 100%; pointer-events: none; }
+      :where(.risu-bgdom-root > *) { pointer-events: auto; }
+      :where(.risu-bgdom-root button, .risu-bgdom-root label, .risu-bgdom-root a, .risu-bgdom-root input, .risu-bgdom-root select, .risu-bgdom-root textarea, .risu-bgdom-root summary, .risu-bgdom-root details, .risu-bgdom-root [risu-trigger], .risu-bgdom-root [risu-btn], .risu-bgdom-root [risu-change-var-name], .risu-bgdom-root [role="button"]) {
+        pointer-events: auto; cursor: pointer;
+      }
+      :where(.risu-bgdom-root button.button-default) {
+        display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+        padding: 8px 13px; border-radius: 10px;
+        border: 1px solid ${isLight ? "#cbd5e1" : "rgba(255,255,255,0.22)"};
+        background: ${isLight ? "#ffffff" : "rgba(30,32,40,0.92)"};
+        color: inherit; font: inherit; font-size: 13.5px; font-weight: 700; cursor: pointer;
+      }
+    `;
+
+    if (!host.shadowRoot) host.attachShadow({ mode: "open" });
+    bindShadowInteractions(host.shadowRoot, -1);
+    host.shadowRoot.innerHTML = `<style>${bgBaseCss}</style><div class="chattext markld risu-bgdom-root">${html}</div>`;
+    mirrorXRisuClasses(host.shadowRoot);
+    resolveShadowAssetNodes(host.shadowRoot);
+
+    // Restore checkbox/radio open state so open Archive/Codex modals & tabs survive re-renders!
+    const root = host.shadowRoot.querySelector(".risu-bgdom-root");
+    if (root) {
+      root.querySelectorAll("input[type='checkbox'], input[type='radio']").forEach((el, idx) => {
+        const key = el.id || (el.name ? `${el.name}:${el.value || idx}` : `idx_${idx}`);
+        if (prevInputs.has(key)) el.checked = prevInputs.get(key);
+      });
+      // Ensure negative-z wallpapers never intercept clicks, while preserving author pointer-events on hidden/open modals!
+      root.querySelectorAll("*").forEach(el => {
+        const tag = el.tagName.toLowerCase();
+        if (tag === "style" || tag === "script") return;
+        try {
+          const cs = getComputedStyle(el);
+          const zi = parseInt(cs.zIndex, 10);
+          if (!Number.isNaN(zi) && zi < 0) el.style.pointerEvents = "none";
+        } catch {}
+      });
+    }
+  };
+
+  mountBgDom(text);
+
+  // Also run Lua listenEdit('editDisplay') on BackgroundDom if any Lua trigger is active!
+  if (STATE.aisOpts.enableLuaEngine && hasAnyLuaTrigger()) {
+    const rev = (host.__luaBgRev = (host.__luaBgRev || 0) + 1);
+    runLuaEditDisplay(text, { index: -1, isBackgroundDom: true }).then(luaOut => {
+      if (host.__luaBgRev !== rev) return;
+      if (typeof luaOut === "string" && luaOut !== text) mountBgDom(luaOut);
+    }).catch(() => {});
+  }
+}
+
+// ============================================================
+// 7B. ANTI-DISCONNECT BRIDGE CLIENT + COMPLETION-ONLY DELIVERY (v6)
 // ============================================================
 let BRIDGE = null;
 let bridgeHb = null;
 let activeStreamReqId = null;
 let bridgeViaEvent = false;
+let bridgeViaParent = false;
+let ackWatchTimer = null;
 
 function getBridgeApi() {
   return window.__SOAKMA_GM_BRIDGE__ || null;
 }
 
 function sendBridgeMsg(type, payload) {
+  if (bridgeViaParent && window.parent && window.parent !== window) {
+    try { window.parent.postMessage({ __soakmaBridge: true, dir: "to-ais", type, payload }, "*"); } catch {}
+    return;
+  }
   if (BRIDGE && !bridgeViaEvent) {
     if (type === "ping") BRIDGE.sendPing();
     else if (type === "cmd") BRIDGE.sendCommand(payload);
+    else if (type === "sync_latest") {
+      try {
+        const hb = BRIDGE.getHeartbeat && BRIDGE.getHeartbeat();
+        if (hb) { bridgeHb = hb; updateBridgeStatusUI(); }
+        const st = BRIDGE.getStream && BRIDGE.getStream();
+        if (st && st.ts && (Date.now() - st.ts) < 180000) handleIncomingBridgeStream(st);
+      } catch {}
+    }
     return;
   }
   window.dispatchEvent(new CustomEvent("soakma-to-tm", { detail: JSON.stringify({ type, payload }) }));
 }
 
 function initBridgeClient() {
+  // 0. 1-Tab Embedded Iframe Bridge (ZERO disconnect when opened inside aistudio.google.com!)
+  if (window.parent && window.parent !== window) {
+    window.addEventListener("message", (ev) => {
+      const msg = ev.data;
+      if (!msg || !msg.__soakmaBridge || msg.dir !== "from-ais") return;
+      if (!BRIDGE || !bridgeViaParent) {
+        bridgeViaParent = true;
+        bridgeViaEvent = true;
+        BRIDGE = {
+          version: "1.4.0",
+          mode: "iframe_1tab",
+          sendPing: () => sendBridgeMsg("ping"),
+          sendCommand: (c) => sendBridgeMsg("cmd", c),
+        };
+      }
+      if (msg.type === "ready" && msg.payload && msg.payload.hb) bridgeHb = msg.payload.hb;
+      else if (msg.type === "hb") bridgeHb = msg.payload;
+      else if (msg.type === "stream") handleIncomingBridgeStream(msg.payload);
+      updateBridgeStatusUI();
+    });
+    try { window.parent.postMessage({ __soakmaBridge: true, dir: "to-ais", type: "hello" }, "*"); } catch {}
+  }
+
   // 1. CustomEvent transport (100% MV3 / Mobile Edge / Firefox safe!)
   window.addEventListener("soakma-from-tm", (ev) => {
+    if (bridgeViaParent) return;
     try {
       const msg = typeof ev.detail === "string" ? JSON.parse(ev.detail) : ev.detail;
       if (!msg || !msg.type) return;
       if (!BRIDGE) {
         bridgeViaEvent = true;
         BRIDGE = {
-          version: "1.1.0",
+          version: "1.4.0",
           mode: "event_bridge",
           sendPing: () => sendBridgeMsg("ping"),
           sendCommand: (c) => sendBridgeMsg("cmd", c),
@@ -5306,6 +5541,7 @@ function initBridgeClient() {
       }
       if (msg.type === "ready") {
         if (msg.payload && msg.payload.hb) bridgeHb = msg.payload.hb;
+        if (msg.payload && msg.payload.stream) handleIncomingBridgeStream(msg.payload.stream);
         updateBridgeStatusUI();
       } else if (msg.type === "hb") {
         bridgeHb = msg.payload;
@@ -5318,6 +5554,7 @@ function initBridgeClient() {
 
   // 2. Direct object fallback (if userscript attached __SOAKMA_GM_BRIDGE__)
   const attachDirect = () => {
+    if (bridgeViaParent) return;
     const api = getBridgeApi();
     if (!api || BRIDGE) return;
     bridgeViaEvent = false;
@@ -5332,18 +5569,81 @@ function initBridgeClient() {
   attachDirect();
   window.dispatchEvent(new CustomEvent("soakma-to-tm", { detail: JSON.stringify({ type: "hello" }) }));
   window.addEventListener("soakma-gm-bridge-ready", attachDirect);
+
+  // Instant catch-up sync whenever user returns to Tab 2!
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && BRIDGE) {
+      sendBridgeMsg("sync_latest", {});
+      sendBridgeMsg("ping", {});
+    }
+  });
+
   setInterval(() => {
     if (!BRIDGE) {
       attachDirect();
       window.dispatchEvent(new CustomEvent("soakma-to-tm", { detail: JSON.stringify({ type: "hello" }) }));
     }
     updateBridgeStatusUI();
-  }, 2000);
+  }, 2500);
 }
 
+// Fresh heartbeat (<25s) vs Warm background-throttled tab (<10 min, STILL SENDABLE via GM IPC!)
 function isBridgeAlive() {
-  if (!BRIDGE || !bridgeHb || !bridgeHb.ts) return false;
-  return (Date.now() - bridgeHb.ts) < 9000;
+  if (!BRIDGE) return false;
+  if (bridgeViaParent) return true;
+  if (!bridgeHb || !bridgeHb.ts) return false;
+  return (Date.now() - bridgeHb.ts) < 25000;
+}
+
+function canSendToBridge() {
+  if (!BRIDGE) return false;
+  if (bridgeViaParent) return true;
+  // Even if Android Edge throttled Tab 1's heartbeat timer, GM_setValue IPC still wakes Tab 1!
+  return true;
+}
+
+function isBridgeWarm() {
+  return Boolean(BRIDGE && bridgeHb && bridgeHb.ts && (Date.now() - bridgeHb.ts) < 600000);
+}
+
+function startAckWatchdog(reqId) {
+  clearTimeout(ackWatchTimer);
+  const bar = document.getElementById("ackWaitBar");
+  if (bar) bar.style.display = "none";
+  if (bridgeViaParent) return;
+  ackWatchTimer = setTimeout(() => {
+    if (activeStreamReqId !== reqId) return;
+    const b = document.getElementById("ackWaitBar");
+    const t = document.getElementById("ackWaitText");
+    if (b && t) {
+      t.textContent = "💤 안드로이드가 탭1을 일시정지했습니다 — 탭1(AIS)을 잠깐 열었다 돌아오면 대기 메시지가 자동 전송됩니다!";
+      b.style.display = "flex";
+    }
+  }, 4500);
+}
+
+function clearAckWatchdog() {
+  clearTimeout(ackWatchTimer);
+  ackWatchTimer = null;
+  const bar = document.getElementById("ackWaitBar");
+  if (bar) bar.style.display = "none";
+}
+
+function pullLatestFromAIS() {
+  if (!canSendToBridge()) {
+    showToast("🔴 브릿지가 감지되지 않았습니다. 탭1에서 답변을 복사해 뷰어에 붙여넣을 수 있습니다.");
+    return;
+  }
+  const reqId = activeStreamReqId || ("pull_" + Date.now());
+  BRIDGE.sendCommand({ action: "pull_latest", reqId });
+  showToast("📥 탭1(AIS)의 최신 완성 답변을 가져오는 중...");
+}
+
+function onDeliveryModeToggle() {
+  const checked = Boolean(document.getElementById("cCompleteOnly")?.checked);
+  STATE.aisOpts.deliveryMode = checked ? "complete" : "stream";
+  saveState();
+  showToast(checked ? "📦 완성 후 한 번에 받기 모드 ON (안정·추천)" : "✍️ 실시간 스트리밍 모드 ON");
 }
 
 function updateBridgeStatusUI() {
@@ -5354,28 +5654,40 @@ function updateBridgeStatusUI() {
   const qmSum = document.getElementById("qmBridgeSummary");
   const banner = document.getElementById("bridgeWakeBanner");
   const guideBadge = document.getElementById("guideBridgeBadge");
+  const chkDeliv = document.getElementById("cCompleteOnly");
+  if (chkDeliv) chkDeliv.checked = STATE.aisOpts.deliveryMode !== "stream";
   if (!dot) return;
 
   const hasExt = Boolean(BRIDGE);
   const alive = isBridgeAlive();
-  const busy = Boolean(activeStreamReqId) || Boolean(alive && bridgeHb.busy);
+  const warm = isBridgeWarm();
+  const busy = Boolean(activeStreamReqId) || Boolean(alive && bridgeHb && bridgeHb.busy);
   const isLocalFile = location.protocol === "file:" || location.protocol === "content:";
 
   if (alive) {
     dot.className = "bridge-dot " + (busy ? "busy" : "on");
+    const modeTag = bridgeViaParent ? "1탭 무중단" : `${bridgeHb?.turns || 0}턴`;
     if (txt) txt.textContent = busy ? "🟡 AIS 응답 생성 중..." : "🟢 AIS 연결됨";
-    if (sub) sub.textContent = `${bridgeHb.model || "Google AI Studio"} · 입력창 ${bridgeHb.hasInput ? "✅" : "⚠️"} · 턴 ${bridgeHb.turns || 0}`;
-    if (compact) compact.textContent = busy ? "생성중..." : `AIS · ${bridgeHb.turns || 0}턴`;
-    if (qmSum) qmSum.textContent = `🟢 ${bridgeHb.model || "Google AI Studio"} · 턴 ${bridgeHb.turns || 0}`;
+    if (sub) sub.textContent = `${bridgeHb?.model || "Google AI Studio"} · ${modeTag}`;
+    if (compact) compact.textContent = busy ? "생성중..." : (bridgeViaParent ? "1탭 ON" : `AIS · ${bridgeHb?.turns || 0}턴`);
+    if (qmSum) qmSum.textContent = `🟢 ${bridgeHb?.model || "Google AI Studio"} · ${modeTag}`;
     if (banner) banner.style.display = "none";
     if (guideBadge) { guideBadge.textContent = "🟢 연결됨"; guideBadge.className = "badge badge-ais"; }
+  } else if (hasExt && warm) {
+    dot.className = "bridge-dot busy";
+    if (txt) txt.textContent = "🟡 AIS 절전대기 (전송 시 자동깨움)";
+    if (sub) sub.textContent = "모바일 절전 중에도 전송 버튼을 누르면 자동 배달됩니다";
+    if (compact) compact.textContent = "AIS 대기";
+    if (qmSum) qmSum.textContent = "🟡 AIS 절전대기 (전송 시 자동깨움)";
+    if (banner) banner.style.display = "none";
+    if (guideBadge) { guideBadge.textContent = "🟡 절전대기"; guideBadge.className = "badge badge-warn"; }
   } else if (hasExt) {
     dot.className = "bridge-dot";
-    if (txt) txt.textContent = "🔴 AIS 탭 잠듦 / 미열림";
-    if (sub) sub.textContent = "탭1(aistudio.google.com)을 1초 터치해 깨워주세요";
-    if (compact) compact.textContent = "AIS 잠듦";
-    if (qmSum) qmSum.textContent = "🔴 AIS 탭 잠듦 (탭1 1초 터치)";
-    if (guideBadge) { guideBadge.textContent = "🔴 AIS 잠듦"; guideBadge.className = "badge badge-red"; }
+    if (txt) txt.textContent = "🔴 AIS 탭 열기 필요";
+    if (sub) sub.textContent = "탭1(aistudio.google.com)을 1초 터치하면 연결됩니다";
+    if (compact) compact.textContent = "AIS 열기";
+    if (qmSum) qmSum.textContent = "🔴 AIS 탭을 1초 열어주세요";
+    if (guideBadge) { guideBadge.textContent = "🔴 AIS 대기"; guideBadge.className = "badge badge-red"; }
   } else {
     dot.className = "bridge-dot";
     if (txt) txt.textContent = isLocalFile ? "🔴 로컬 파일 주소 (확장 차단됨)" : "🔴 브릿지 미감지 (오프라인 모드)";
@@ -5407,9 +5719,9 @@ function updateComposerButtonMode() {
     sendBtn.className = "risu-send-circle reroll";
     sendBtn.title = "마지막 메시지 재전송 / 재생성 (Reroll)";
   } else {
-    sendBtn.textContent = isBridgeAlive() ? "➤" : "📋";
+    sendBtn.textContent = canSendToBridge() ? "➤" : "📋";
     sendBtn.className = "risu-send-circle";
-    sendBtn.title = isBridgeAlive() ? "AIS로 전송" : "턴 패키지 복사";
+    sendBtn.title = canSendToBridge() ? "AIS로 전송" : "턴 패키지 복사";
   }
 
   inp.placeholder = canReroll ? "마지막 메시지를 재전송하기" : "메시지를 입력하세요...";
@@ -5482,10 +5794,10 @@ function markSystemPushedNow() {
 
 function pushSystemToAIS() {
   compileForAIS();
-  if (!isBridgeAlive()) {
+  if (!canSendToBridge()) {
     copySystemPrompt();
     markSystemPushedNow();
-    showToast("🔴 AIS 미연결 — System Instructions를 클립보드에 복사했습니다!");
+    showToast("🔴 브릿지 미감지 — System Instructions를 클립보드에 복사했습니다!");
     return;
   }
   BRIDGE.sendCommand({ action: "apply_system", reqId: "sys_" + Date.now(), text: lastCompiledSystem });
@@ -6244,6 +6556,7 @@ function openDisplaySettingsModal() {
       <input type="range" min="1.45" max="2.1" step="0.05" value="${ui.lineHeight || 1.78}" id="dsLine" style="width:100%;">
     </div>
     <div style="display:flex;flex-direction:column;gap:8px;font-size:13px;margin:10px 0;">
+      <label style="display:flex;justify-content:space-between;align-items:center;"><span>📦 완성 후 한 번에 받기 (비스트리밍·안정)</span><input type="checkbox" id="dsCompleteOnly" ${STATE.aisOpts.deliveryMode !== "stream" ? "checked" : ""}></label>
       <label style="display:flex;justify-content:space-between;align-items:center;"><span>우측 퀵 스크롤 바 (⏫▲▼⏬)</span><input type="checkbox" id="dsRail" ${ui.showScrollRail !== false ? "checked" : ""}></label>
       <label style="display:flex;justify-content:space-between;align-items:center;"><span>캐릭터/유저 프로필 아바타 표시</span><input type="checkbox" id="dsAva" ${ui.showAvatars !== false ? "checked" : ""}></label>
       <label style="display:flex;justify-content:space-between;align-items:center;"><span>이탤릭(*서술*) 리스 톤 컬러</span><input type="checkbox" id="dsItal" ${ui.italicTint !== false ? "checked" : ""}></label>
@@ -6255,6 +6568,9 @@ function openDisplaySettingsModal() {
     </div>
   </div>`;
   const apply = () => {
+    STATE.aisOpts.deliveryMode = bd.querySelector("#dsCompleteOnly").checked ? "complete" : "stream";
+    const qmComp = document.getElementById("cCompleteOnly");
+    if (qmComp) qmComp.checked = STATE.aisOpts.deliveryMode !== "stream";
     ui.fontSize = Number(bd.querySelector("#dsFont").value);
     ui.lineHeight = Number(bd.querySelector("#dsLine").value);
     ui.showScrollRail = bd.querySelector("#dsRail").checked;
@@ -6268,7 +6584,7 @@ function openDisplaySettingsModal() {
   };
   bd.querySelector("#dsClassic").onclick = () => { ui.chatStyle = "classic"; bd.querySelector("#dsClassic").classList.add("active"); bd.querySelector("#dsBubble").classList.remove("active"); apply(); };
   bd.querySelector("#dsBubble").onclick = () => { ui.chatStyle = "bubble"; bd.querySelector("#dsBubble").classList.add("active"); bd.querySelector("#dsClassic").classList.remove("active"); apply(); };
-  ["#dsFont", "#dsLine", "#dsRail", "#dsAva", "#dsItal", "#dsEnter", "#dsLight"].forEach(s => bd.querySelector(s).addEventListener("input", apply));
+  ["#dsCompleteOnly", "#dsFont", "#dsLine", "#dsRail", "#dsAva", "#dsItal", "#dsEnter", "#dsLight"].forEach(s => bd.querySelector(s).addEventListener("input", apply));
   const close = () => { try { root.removeChild(bd); } catch {} };
   bd.querySelector("#dsClose").onclick = close;
   bd.onclick = ev => { if (ev.target === bd) close(); };
@@ -6299,8 +6615,8 @@ function rerollLastMessage() {
     return;
   }
   const msg = msgs[lastAiIdx];
-  if (!isBridgeAlive()) {
-    showToast("🔴 AIS가 연결되어 있지 않습니다. 탭1에서 Rerun 버튼을 직접 눌러주세요.");
+  if (!canSendToBridge()) {
+    showToast("🔴 브릿지가 감지되지 않았습니다. 탭1에서 Rerun 버튼을 직접 눌러주세요.");
     return;
   }
 
@@ -6312,6 +6628,7 @@ function rerollLastMessage() {
   msg.swipeIdx = msg.swipes.length - 1;
   msg.raw = "";
   msg.thought = "";
+  msg.waitHint = "";
   msg.status = "sending";
   const reqId = "rr_" + Date.now();
   msg.reqId = reqId;
@@ -6319,7 +6636,8 @@ function rerollLastMessage() {
   saveState();
   renderChatStream();
   updateBridgeStatusUI();
-  BRIDGE.sendCommand({ action: "rerun", reqId });
+  startAckWatchdog(reqId);
+  BRIDGE.sendCommand({ action: "rerun", reqId, deliveryMode: STATE.aisOpts.deliveryMode || "complete" });
   showToast(`🔄 응답 재생성 요청됨 (버전 #${msg.swipes.length})`);
 }
 
@@ -6331,14 +6649,15 @@ function continueLastResponse() {
 
 function impersonateUserTurn() {
   if (activeStreamReqId) return;
-  if (!isBridgeAlive()) { showToast("🔴 AIS 연결 시 대필(Impersonate)을 사용할 수 있습니다."); return; }
+  if (!canSendToBridge()) { showToast("🔴 브릿지 연결 시 대필(Impersonate)을 사용할 수 있습니다."); return; }
   const userName = STATE.scenario.user || "유저";
   const reqId = "imp_" + Date.now();
   activeImpersonateReqId = reqId;
   activeStreamReqId = reqId;
   updateBridgeStatusUI();
+  startAckWatchdog(reqId);
   const prompt = `(OOC: Write ONLY ${userName}'s next short, natural in-character reply/action in Korean for this exact moment—no narration for other characters, no OOC notes, no tags.)`;
-  BRIDGE.sendCommand({ action: "send", reqId, text: prompt });
+  BRIDGE.sendCommand({ action: "send", reqId, text: prompt, deliveryMode: "complete" });
   showToast(`🎭 ${userName}의 다음 대사 대필 요청 중...`);
 }
 
@@ -6385,6 +6704,7 @@ function renderChatStream() {
   ensureInitialChatMessage();
   setLuaBadgeState(wasmoonFactory ? "ready" : "idle");
   updateTopbarCharUI();
+  renderBackgroundDom();
   const msgs = STATE.chatMessages || [];
   if (!msgs.length) {
     wrap.innerHTML = `<div class="card" style="text-align:center; padding:34px 16px; margin:16px 12px; color:var(--text2);">
@@ -6433,7 +6753,7 @@ function renderChatStream() {
     const aName = document.createElement("div");
     aName.className = "risu-author-name";
     const who = m.role === "user" ? (STATE.scenario.user || "유저") : (STATE.scenario.char || "캐릭터");
-    const stTag = m.status === "thinking" ? " · 💭 추론중" : m.status === "streaming" ? " · ✍️ 작성중" : m.status === "sending" ? " · ⚡ 전송중" : "";
+    const stTag = m.status === "thinking" ? " · 💭 추론중" : m.status === "generating" ? " · ✍️ 작성중" : m.status === "streaming" ? " · ✍️ 스트리밍" : m.status === "ack" ? " · ⚡ 입력완료" : m.status === "sending" ? " · ⚡ 전송중" : "";
     const nameSpan = document.createElement("span");
     nameSpan.className = "risu-name-txt";
     nameSpan.textContent = who + stTag;
@@ -6535,6 +6855,7 @@ function renderChatStream() {
       renderRisuIntoShadow(body, m.raw || "", {
         externalThought: m.thought || "",
         streamStatus: m.status || "done",
+        waitHint: m.waitHint || "",
         isFirstMes: Boolean(m.isFirstMes),
         msgIdx: idx,
         stripThoughts: true,
@@ -6556,7 +6877,7 @@ function updateSingleChatBubble(msg) {
   const nameEl = row.querySelector(".risu-name-txt");
   if (nameEl) {
     const who = STATE.scenario.char || "캐릭터";
-    const stTag = msg.status === "thinking" ? " · 💭 추론중" : msg.status === "streaming" ? " · ✍️ 작성중" : msg.status === "sending" ? " · ⚡ 전송중" : "";
+    const stTag = msg.status === "thinking" ? " · 💭 추론중" : msg.status === "generating" ? " · ✍️ 작성중" : msg.status === "streaming" ? " · ✍️ 스트리밍" : msg.status === "ack" ? " · ⚡ 입력완료" : msg.status === "sending" ? " · ⚡ 전송중" : "";
     nameEl.textContent = who + stTag;
   }
   const body = row.querySelector(".risu-msg-body");
@@ -6564,6 +6885,7 @@ function updateSingleChatBubble(msg) {
     renderRisuIntoShadow(body, msg.raw || "", {
       externalThought: msg.thought || "",
       streamStatus: msg.status || "done",
+      waitHint: msg.waitHint || "",
       isFirstMes: Boolean(msg.isFirstMes),
       msgIdx: idx,
       stripThoughts: true,
@@ -6746,10 +7068,10 @@ async function sendUserTextToAIS(userText, opts = {}) {
   compileForAIS();
   const { payload, carriedFirstMes } = buildLiveTurnPayload(cleanText);
 
-  if (!isBridgeAlive()) {
+  if (!canSendToBridge()) {
     copyText(payload, carriedFirstMes
-      ? "📋 AIS 미연결 — 첫 대화 + 로어북 포함 1턴 패키지가 복사되었습니다!"
-      : "📋 AIS 미연결 — 로어북·리마인더 포함 입력이 복사되었습니다!");
+      ? "📋 브릿지 미감지 — 첫 대화 + 로어북 포함 1턴 패키지가 복사되었습니다!"
+      : "📋 브릿지 미감지 — 로어북·리마인더 포함 입력이 복사되었습니다!");
     return;
   }
 
@@ -6758,7 +7080,7 @@ async function sendUserTextToAIS(userText, opts = {}) {
   if (!opts.skipPushUserMsg) {
     STATE.chatMessages.push({ id: "u_" + Date.now(), role: "user", raw: cleanText, thought: "", status: "done", ts: Date.now() });
   }
-  const aiMsg = { id: "a_" + Date.now(), role: "model", reqId, raw: "", thought: "", status: "sending", ts: Date.now(), carriedFirstMes };
+  const aiMsg = { id: "a_" + Date.now(), role: "model", reqId, raw: "", thought: "", waitHint: "⚡ AIS로 전송 중...", status: "sending", ts: Date.now(), carriedFirstMes };
   STATE.chatMessages.push(aiMsg);
   if (carriedFirstMes) STATE.aisSync.syncedFirstMes = true;
   saveState();
@@ -6767,11 +7089,13 @@ async function sendUserTextToAIS(userText, opts = {}) {
   updateFirstMesSyncUI();
   window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
 
-  BRIDGE.sendCommand({ action: "send", reqId, text: payload });
+  startAckWatchdog(reqId);
+  BRIDGE.sendCommand({ action: "send", reqId, text: payload, deliveryMode: STATE.aisOpts.deliveryMode || "complete" });
 }
 
 function onChatSendOrStop() {
   if (activeStreamReqId) {
+    clearAckWatchdog();
     if (BRIDGE) BRIDGE.sendCommand({ action: "stop", reqId: activeStreamReqId });
     activeStreamReqId = null;
     updateBridgeStatusUI();
@@ -6783,9 +7107,9 @@ function onChatSendOrStop() {
   const userText = (inpEl.value || "").trim();
   if (!userText) return;
 
-  if (isBridgeAlive()) {
+  if (canSendToBridge()) {
     inpEl.value = "";
-    updateChatComposerPills();
+    onChatInputResize();
   }
   dismissPendingLuaUserMsg();
   sendUserTextToAIS(userText);
@@ -6793,6 +7117,10 @@ function onChatSendOrStop() {
 
 function handleIncomingBridgeStream(data) {
   if (!data) return;
+  // Any response from Tab 1 proves Tab 1 woke up and received our command!
+  clearAckWatchdog();
+  if (bridgeHb) bridgeHb.ts = Date.now();
+
   if (data.status === "system_applied") {
     markSystemPushedNow();
     showToast("✅ 탭1(AIS) System Instructions 자동 적용 완료!");
@@ -6802,6 +7130,36 @@ function handleIncomingBridgeStream(data) {
     copyText(lastCompiledSystem, "📋 탭1의 System 창이 접혀있어 클립보드에 자동 복사했습니다! 탭1 상단 System Instructions를 열어 붙여넣어 주세요.");
     return;
   }
+  // Manual Pull-Latest Answer from Tab 1!
+  if (data.status === "pull_result") {
+    const ans = String(data.answer || "").trim();
+    if (!ans) { showToast("ℹ️ 탭1(AIS)에 아직 완성된 답변이 없습니다."); return; }
+    let target = (STATE.chatMessages || []).find(m => m.reqId && m.reqId === activeStreamReqId);
+    if (!target) {
+      const last = (STATE.chatMessages || [])[STATE.chatMessages.length - 1];
+      if (last && last.role === "model" && !last.isFirstMes && (!last.raw || last.status !== "done")) target = last;
+    }
+    if (target) {
+      target.thought = data.thought || target.thought || "";
+      target.raw = ans;
+      target.waitHint = "";
+      target.status = "done";
+    } else {
+      const last = (STATE.chatMessages || [])[STATE.chatMessages.length - 1];
+      if (last && last.role === "model" && last.raw.trim() === ans) {
+        showToast("✅ 이미 최신 답변이 화면에 반영되어 있습니다!");
+        return;
+      }
+      STATE.chatMessages.push({ id: "pull_" + Date.now(), role: "model", raw: ans, thought: data.thought || "", status: "done", ts: Date.now() });
+    }
+    activeStreamReqId = null;
+    saveState();
+    renderChatStream();
+    updateBridgeStatusUI();
+    showToast(`📥 AIS 최신 답변(${ans.length.toLocaleString()}자)을 가져왔습니다!`);
+    return;
+  }
+
   // Handle Impersonate (User draft) streaming right into chatInput!
   if (activeImpersonateReqId && data.reqId === activeImpersonateReqId) {
     if (data.answer) {
@@ -6837,8 +7195,21 @@ function handleIncomingBridgeStream(data) {
   const msg = (STATE.chatMessages || []).find(m => m.reqId && m.reqId === data.reqId);
   if (!msg) return;
 
+  if (data.status === "ack" || data.status === "thinking" || data.status === "generating") {
+    msg.status = data.status;
+    if (data.hint) msg.waitHint = data.hint;
+    else if (data.status === "ack") msg.waitHint = "⚡ AIS에 입력 완료 — 생성 시작 대기 중...";
+    else if (data.status === "thinking") msg.waitHint = `💭 AI 추론(Thinking) 진행 중... (${data.elapsedSec || 0}초)`;
+    else if (data.status === "generating") msg.waitHint = `✍️ AI 답변 작성 중... (${(data.charCount || 0).toLocaleString()}자 · 완성 시 한 번에 표시)`;
+    if (data.thought && STATE.aisOpts.deliveryMode === "stream") msg.thought = data.thought;
+    updateSingleChatBubble(msg);
+    updateBridgeStatusUI();
+    return;
+  }
+
   msg.thought = data.thought !== undefined ? data.thought : msg.thought;
   msg.raw = data.answer !== undefined ? data.answer : msg.raw;
+  msg.waitHint = "";
   if (data.error && !msg.raw.includes(data.error)) {
     msg.raw = (msg.raw ? msg.raw + "\n\n" : "") + `⚠️ [AIS 안내] ${data.error}`;
   }
@@ -6855,14 +7226,17 @@ function handleIncomingBridgeStream(data) {
       updateFirstMesSyncUI();
     }
     saveState();
-    if (data.status === "done" && getAllActiveTriggers().length > 0) {
-      runRisuTrigger("output", { data: msg.raw }).then(outRes => {
-        if (outRes && outRes.mutated) {
-          saveState();
-          compileForAIS();
-          renderChatStream();
-        }
-      }).catch(() => {});
+    if (data.status === "done") {
+      renderBackgroundDom();
+      if (getAllActiveTriggers().length > 0) {
+        runRisuTrigger("output", { data: msg.raw }).then(outRes => {
+          if (outRes && outRes.mutated) {
+            saveState();
+            compileForAIS();
+            renderChatStream();
+          }
+        }).catch(() => {});
+      }
     }
   }
   updateSingleChatBubble(msg);
@@ -7308,6 +7682,7 @@ function escAttr(s) { return String(s||"").replace(/\\/g,"\\\\").replace(/'/g,"\
     renderLeftDrawer();
     if ((document.getElementById("washInput").value || "").trim()) runWasher();
   }
+  renderBackgroundDom();
 })();
 </script>
 </body>
