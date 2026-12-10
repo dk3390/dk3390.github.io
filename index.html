@@ -3996,7 +3996,8 @@ async function ensureWasmoonFactory() {
     const custom = window.__SOAKMA_WASMOON_URLS__;
     const candidates = custom ? [custom] : [
       { js: "https://cdn.jsdelivr.net/npm/wasmoon@1.16.0/+esm", wasm: "https://cdn.jsdelivr.net/npm/wasmoon@1.16.0/dist/glue.wasm" },
-      { js: "https://esm.sh/wasmoon@1.16.0", wasm: "https://cdn.jsdelivr.net/npm/wasmoon@1.16.0/dist/glue.wasm" }
+      { js: "https://esm.sh/wasmoon@1.16.0", wasm: "https://cdn.jsdelivr.net/npm/wasmoon@1.16.0/dist/glue.wasm" },
+      { js: "https://unpkg.com/wasmoon@1.16.0/dist/index.js", wasm: "https://unpkg.com/wasmoon@1.16.0/dist/glue.wasm" }
     ];
     let lastErr = null;
     for (const c of candidates) {
@@ -5141,14 +5142,23 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
     .replace(/\[(?:PORTRAIT|IMG|IMAGE|CG|SPRITE|EMOTION|SCENE|BG)\|[^\]]+\]/gi, "")
     .replace(/\n{3,}/g, "\n\n").trim();
 
-  // 5. Run RisuAI editdisplay Pipeline
-  let rendered = text;
-  for (const rx of activeScripts) {
-    if (rx.type !== "editdisplay") continue;
-    const r = applyRisuRegex(rendered, rx, ctx);
-    rendered = r.text; cardRxFixes += r.matched;
-  }
-  const postRegexSnapshot = rendered;
+  // 5. Run RisuAI editdisplay Pipeline Helper
+  // NOTE: Real RisuAI runs Lua listenEdit('editDisplay') BEFORE editdisplay regexes!
+  // (e.g., Exit 8 Lua replaces "■" with the full EXIT 8 ARCHIVE floating UI before regex "■"->"" strips fallback!)
+  const runEditDisplayRegexes = (inputStr) => {
+    let out = String(inputStr || "");
+    let hits = 0;
+    for (const rx of activeScripts) {
+      if (rx.type !== "editdisplay") continue;
+      const r = applyRisuRegex(out, rx, ctx);
+      out = r.text; hits += r.matched;
+    }
+    return { text: out, hits };
+  };
+  const preRegexText = text;
+  const syncRx = runEditDisplayRegexes(preRegexText);
+  cardRxFixes += syncRx.hits;
+  const postRegexSnapshot = syncRx.text;
 
   const finalizeAndMount = (displayStr) => {
     let html = String(displayStr || "");
@@ -5294,9 +5304,26 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
       .risu-bg { display: block; width: 100%; max-height: 220px; object-fit: cover; margin: 8px 0; opacity: 0.9; }
     `;
 
+    // Preserve radio/checkbox state (e.g., open EXIT 8 ARCHIVE / tab drawers inside chat message!) across re-renders
+    const prevMsgInputs = new Map();
+    if (opts.msgId && MSG_INPUT_STATE.has(opts.msgId)) {
+      for (const [k, v] of MSG_INPUT_STATE.get(opts.msgId).entries()) prevMsgInputs.set(k, v);
+    }
+    if (outEl.shadowRoot) {
+      outEl.shadowRoot.querySelectorAll("input[type='checkbox'], input[type='radio']").forEach((el, idx) => {
+        const key = el.id || (el.name ? `${el.name}:${el.value || idx}` : `idx_${idx}`);
+        prevMsgInputs.set(key, el.checked);
+      });
+    }
     if (!outEl.shadowRoot) outEl.attachShadow({ mode: "open" });
     bindShadowInteractions(outEl.shadowRoot, msgIdx);
     outEl.shadowRoot.innerHTML = `<style>${shadowCss}</style>${bgHtmlEval}<div class="chattext markld">${thoughtsHtml}${resolveCssStyleAssets(sanitizeCardHtml(html))}</div>`;
+    if (prevMsgInputs.size > 0) {
+      outEl.shadowRoot.querySelectorAll("input[type='checkbox'], input[type='radio']").forEach((el, idx) => {
+        const key = el.id || (el.name ? `${el.name}:${el.value || idx}` : `idx_${idx}`);
+        if (prevMsgInputs.has(key)) el.checked = prevMsgInputs.get(key);
+      });
+    }
     mirrorXRisuClasses(outEl.shadowRoot);
     if (renderAssets) assetHits += resolveShadowAssetNodes(outEl.shadowRoot);
     return html;
@@ -5306,13 +5333,16 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
   const blobImgCount = (finalHtml.match(/blob:/g) || []).length;
   const totalAssetsRendered = Math.max(assetHits, blobImgCount);
 
-  // Async Lua listenEdit('editDisplay') post-pass (e.g., AOS choices, DICE buttons, dynamic card dashboards)
+  // Async Lua listenEdit('editDisplay') pass (EXACT RisuAI order: Lua editDisplay on PRE-REGEX text -> editdisplay regexes -> CBS -> mount!)
   if (!opts.skipLuaDisplay && streamStatus !== "sending" && streamStatus !== "thinking" && STATE.aisOpts.enableLuaEngine && hasAnyLuaTrigger()) {
     const rev = (outEl.__luaRenderRev = (outEl.__luaRenderRev || 0) + 1);
-    runLuaEditDisplay(postRegexSnapshot, { index: msgIdx, isFirstMes }).then(luaOut => {
+    runLuaEditDisplay(preRegexText, { index: msgIdx, isFirstMes }).then(luaOut => {
       if (outEl.__luaRenderRev !== rev) return;
-      if (typeof luaOut === "string" && luaOut !== postRegexSnapshot) {
-        finalizeAndMount(luaOut);
+      if (typeof luaOut === "string" && luaOut !== preRegexText) {
+        const afterLuaRx = runEditDisplayRegexes(luaOut).text;
+        if (afterLuaRx !== postRegexSnapshot) {
+          finalizeAndMount(afterLuaRx);
+        }
       }
     }).catch(() => {});
   }
@@ -6697,9 +6727,29 @@ function resetChatSession() {
   showToast("🗑️ 채팅을 초기화했습니다! (다음 전송 시 첫 대화가 AIS에 자동 전달됩니다)");
 }
 
+const MSG_INPUT_STATE = new Map();
+
+function snapshotMsgInputStates(wrap) {
+  if (!wrap) return;
+  wrap.querySelectorAll(".risu-msg[data-msg-id]").forEach(row => {
+    const mid = row.dataset.msgId;
+    const sr = row.querySelector(".risu-msg-body")?.shadowRoot;
+    if (!mid || !sr) return;
+    const inputs = sr.querySelectorAll("input[type='checkbox'], input[type='radio']");
+    if (!inputs.length) return;
+    const mp = new Map();
+    inputs.forEach((el, idx) => {
+      const key = el.id || (el.name ? `${el.name}:${el.value || idx}` : `idx_${idx}`);
+      mp.set(key, el.checked);
+    });
+    MSG_INPUT_STATE.set(mid, mp);
+  });
+}
+
 function renderChatStream() {
   const wrap = document.getElementById("chatStream");
   if (!wrap) return;
+  snapshotMsgInputStates(wrap);
   applyUiOpts();
   ensureInitialChatMessage();
   setLuaBadgeState(wasmoonFactory ? "ready" : "idle");
@@ -6849,7 +6899,10 @@ function renderChatStream() {
     } else if (m.role === "user") {
       const div = document.createElement("div");
       div.className = "risu-user-text";
-      div.textContent = m.raw || "";
+      const displayUserText = String(m.raw || "")
+        .replace(/\n*\[(?:ANOMALY|ENTITY_ADD|ANOMALY_ADD|SUCCESS):[^\]]+\]/g, "")
+        .trim();
+      div.textContent = displayUserText || (m.raw || "");
       body.appendChild(div);
     } else {
       renderRisuIntoShadow(body, m.raw || "", {
@@ -6858,6 +6911,7 @@ function renderChatStream() {
         waitHint: m.waitHint || "",
         isFirstMes: Boolean(m.isFirstMes),
         msgIdx: idx,
+        msgId: m.id,
         stripThoughts: true,
         fixCliche: !m.isFirstMes,
         renderAssets: true,
@@ -7056,7 +7110,7 @@ async function sendUserTextToAIS(userText, opts = {}) {
   const cleanText = String(userText || "").trim();
   if (!cleanText) return;
 
-  // Fire RisuAI onInput triggers before building payload
+  // 1. Fire RisuAI onInput triggers before pushing
   if (getAllActiveTriggers().length > 0) {
     const inRes = await runRisuTrigger("input", { data: cleanText }).catch(() => ({ stopSending: false, mutated: false }));
     if (inRes && inRes.stopSending) {
@@ -7065,10 +7119,30 @@ async function sendUserTextToAIS(userText, opts = {}) {
     }
   }
 
+  // 2. Push user message & fire RisuAI onStart triggers (e.g. Exit 8 movement dice / [ANOMALY:...] tag injection!)
+  let pushedUserMsg = null;
+  if (!opts.skipPushUserMsg) {
+    pushedUserMsg = { id: "u_" + Date.now(), role: "user", raw: cleanText, thought: "", status: "done", ts: Date.now() };
+    STATE.chatMessages.push(pushedUserMsg);
+  }
+  if (getAllActiveTriggers().length > 0) {
+    const stRes = await runRisuTrigger("start", { data: cleanText }).catch(() => ({ stopSending: false, mutated: false }));
+    if (stRes && stRes.stopSending) {
+      if (pushedUserMsg) STATE.chatMessages = STATE.chatMessages.filter(m => m.id !== pushedUserMsg.id);
+      showToast("🛑 카드 시작 트리거에 의해 전송이 중지되었습니다.");
+      return;
+    }
+  }
+
+  const effectiveUserText = pushedUserMsg ? String(pushedUserMsg.raw || cleanText) : cleanText;
   compileForAIS();
-  const { payload, carriedFirstMes } = buildLiveTurnPayload(cleanText);
+  const { payload, carriedFirstMes } = buildLiveTurnPayload(effectiveUserText);
 
   if (!canSendToBridge()) {
+    if (pushedUserMsg) {
+      // Offline clipboard mode: remove optimistic user bubble if user is just copying turn package
+      STATE.chatMessages = STATE.chatMessages.filter(m => m.id !== pushedUserMsg.id);
+    }
     copyText(payload, carriedFirstMes
       ? "📋 브릿지 미감지 — 첫 대화 + 로어북 포함 1턴 패키지가 복사되었습니다!"
       : "📋 브릿지 미감지 — 로어북·리마인더 포함 입력이 복사되었습니다!");
@@ -7077,9 +7151,6 @@ async function sendUserTextToAIS(userText, opts = {}) {
 
   const reqId = "req_" + Date.now();
   activeStreamReqId = reqId;
-  if (!opts.skipPushUserMsg) {
-    STATE.chatMessages.push({ id: "u_" + Date.now(), role: "user", raw: cleanText, thought: "", status: "done", ts: Date.now() });
-  }
   const aiMsg = { id: "a_" + Date.now(), role: "model", reqId, raw: "", thought: "", waitHint: "⚡ AIS로 전송 중...", status: "sending", ts: Date.now(), carriedFirstMes };
   STATE.chatMessages.push(aiMsg);
   if (carriedFirstMes) STATE.aisSync.syncedFirstMes = true;
