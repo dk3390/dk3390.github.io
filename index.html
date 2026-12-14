@@ -1560,7 +1560,8 @@ let STATE = {
     syncedFirstMes: false,
     lastPushedSysHash: "",
     lastPushedLoreSnap: {},
-    injectedLoreLog: {} // loreKey -> { turn, hash } for AIS stateful cooldown dedup!
+    injectedLoreLog: {}, // loreKey -> { turn, hash } for AIS stateful cooldown dedup!
+    injectedEditReqHashes: {} // hash -> true so static Lua editRequest system notes aren't repeated every turn!
   },
   hypa: {
     recentK: 2,
@@ -3411,6 +3412,7 @@ function applyLoadedCharacterCard(rawCard, zipFiles, pngPortraitBlob = null, png
   STATE.aisSync.lastPushedSysHash = "";
   STATE.aisSync.lastPushedLoreSnap = {};
   STATE.aisSync.injectedLoreLog = {};
+  STATE.aisSync.injectedEditReqHashes = {};
   resetLuaEngines();
   ensureInitialChatMessage();
 
@@ -3464,6 +3466,7 @@ function clearLoadedCard() {
   STATE.chatMessages = [];
   STATE.aisSync.syncedFirstMes = false;
   STATE.aisSync.injectedLoreLog = {};
+  STATE.aisSync.injectedEditReqHashes = {};
   resetLuaEngines();
   STATE.scenario.greetings = [""];
   STATE.scenario.selectedGreeting = 0;
@@ -7820,6 +7823,7 @@ function createNewChatSession(title = "") {
   STATE.localLore = [];
   STATE.aisSync.syncedFirstMes = false;
   STATE.aisSync.injectedLoreLog = {};
+  STATE.aisSync.injectedEditReqHashes = {};
   resetLuaEngines();
   ensureInitialChatMessage();
 
@@ -7932,6 +7936,7 @@ function branchChatAt(msgIdx) {
   STATE.localLore = clonedLore;
   STATE.aisSync.syncedFirstMes = false;
   STATE.aisSync.injectedLoreLog = {};
+  STATE.aisSync.injectedEditReqHashes = {};
   resetLuaEngines();
   saveState();
   compileForAIS();
@@ -8444,6 +8449,7 @@ function resetChatSession() {
   STATE.localLore = [];
   STATE.aisSync.syncedFirstMes = false;
   STATE.aisSync.injectedLoreLog = {};
+  STATE.aisSync.injectedEditReqHashes = {};
   resetLuaEngines();
   ensureInitialChatMessage();
   saveState();
@@ -8950,30 +8956,36 @@ async function sendUserTextToAIS(userText, opts = {}) {
   compileForAIS();
 
   // 2B. Run RisuAI Lua listenEdit('editRequest') BEFORE building AIS turn payload!
-  // Captures dynamic setup JSON, custom rosters, LINK/Calendar context, rewritten /시작 commands, and stripped UI greetings!
+  // Pass a tiny sentinel ("__SOAKMA_BASE_SYS__") instead of the full 17k-tok System Instructions
+  // so base system text can NEVER leak into user turns, and deduplicate static notes across turns!
   let editRequestSystemNotes = [];
   let suppressFirstMes = false;
   if (STATE.aisOpts.enableLuaEngine && hasAnyLuaTrigger()) {
     try {
-      const baseSysContent = lastCompiledSystem || "";
+      const BASE_SYS_SENTINEL = "__SOAKMA_BASE_SYS__";
       const rawMsgs = STATE.chatMessages || [];
       const reqIn = [
-        { role: "system", content: baseSysContent },
+        { role: "system", content: BASE_SYS_SENTINEL },
         ...rawMsgs.map(m => ({ role: m.role === "user" ? "user" : "assistant", content: String(m.raw || "") }))
       ];
       const reqOut = await runLuaEditRequest(reqIn, {});
       if (Array.isArray(reqOut) && reqOut.length > 0) {
-        // 1. Collect newly inserted system instructions (excluding our original baseSysContent)
+        if (!STATE.aisSync.injectedEditReqHashes || typeof STATE.aisSync.injectedEditReqHashes !== "object") {
+          STATE.aisSync.injectedEditReqHashes = {};
+        }
+        // 1. Collect ONLY genuinely NEW system directives inserted by editRequest (never our base System Instructions!)
+        const seenInThisTurn = new Set();
         for (const msg of reqOut) {
           if (!msg || msg.role !== "system" || typeof msg.content !== "string") continue;
-          const c = msg.content.trim();
-          if (!c) continue;
-          if (c === baseSysContent.trim()) continue;
-          if (baseSysContent.trim() && c.startsWith(baseSysContent.trim())) {
-            const diff = c.slice(baseSysContent.trim().length).trim();
-            if (diff) editRequestSystemNotes.push(diff);
-          } else {
-            editRequestSystemNotes.push(c);
+          const cleaned = msg.content.split(BASE_SYS_SENTINEL).join("").trim();
+          if (!cleaned) continue;
+          const h = quickHashStr(cleaned);
+          if (seenInThisTurn.has(h)) continue;
+          seenInThisTurn.add(h);
+          // Only inject once per chat unless content changes (keeps Turn 2+ completely clean!)
+          if (!STATE.aisSync.injectedEditReqHashes[h]) {
+            STATE.aisSync.injectedEditReqHashes[h] = true;
+            editRequestSystemNotes.push(cleaned);
           }
         }
         // 2. Check if editRequest rewrote the latest user message (e.g. "/시작" -> "Begin the roleplay using the confirmed session setup.")
@@ -9013,7 +9025,7 @@ async function sendUserTextToAIS(userText, opts = {}) {
   activeStreamReqId = reqId;
   const aiMsg = { id: "a_" + Date.now(), role: "model", reqId, raw: "", thought: "", waitHint: "⚡ AIS로 전송 중...", status: "sending", ts: Date.now(), carriedFirstMes };
   STATE.chatMessages.push(aiMsg);
-  if (carriedFirstMes) STATE.aisSync.syncedFirstMes = true;
+  if (carriedFirstMes || suppressFirstMes) STATE.aisSync.syncedFirstMes = true;
   saveState();
   renderChatStream();
   updateBridgeStatusUI();
