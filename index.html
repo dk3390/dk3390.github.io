@@ -1144,9 +1144,10 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
         <span>1️⃣ AIS에서 기억 청크 뽑기 &amp; 등록</span>
         <span class="badge badge-ais" id="hypaCountBadge">0개 저장됨</span>
       </div>
-      <p class="card-desc">15~25턴마다 아래 버튼으로 <strong>추출 프롬프트</strong>를 복사해 AIS에 보낸 뒤, AI가 뽑아준 요약문을 여기에 붙여넣고 등록하세요.</p>
+      <p class="card-desc">15~25턴마다 <strong>보조모델로 1클릭 자동 요약</strong>하거나, 추출 프롬프트를 복사해 AIS에서 뽑아 등록하세요.</p>
       <div class="btn-row" style="margin-bottom:8px;">
-        <button class="btn btn-primary" onclick="copyHypaExtractPrompt()">📝 하이파 기억 추출 프롬프트 복사</button>
+        <button class="btn btn-primary" id="btnAutoHypaAux" onclick="autoSummarizeHypaWithAux()">⚡ 보조모델로 자동 요약 &amp; 등록</button>
+        <button class="btn btn-secondary" onclick="copyHypaExtractPrompt()">📝 수동 프롬프트 복사</button>
       </div>
       <textarea class="ctrl" id="hypaImportBox" placeholder="AIS가 출력한 기억 블록([MEMORY] 또는 JSON 또는 자유 요약문)을 여기에 붙여넣으세요..."></textarea>
       <div class="btn-row" style="margin-top:8px;">
@@ -1206,6 +1207,70 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       <div class="stat-box"><div class="stat-val" id="outActiveCnt">0</div><div class="stat-lbl">활성 토글</div></div>
       <div class="stat-box"><div class="stat-val" id="outLoreCnt">0</div><div class="stat-lbl">상시 로어</div></div>
       <div class="stat-box"><div class="stat-val" id="outMemCnt">0</div><div class="stat-lbl">하이파 기억</div></div>
+    </div>
+
+    <!-- Auxiliary Model (axLLM / LLM / Hypa Auto-Summary) -->
+    <div class="card">
+      <div class="card-title">
+        <span>🤖 보조모델 (<code>axLLM</code> · 하이파 자동요약)</span>
+        <span class="badge badge-ais" id="auxStatusBadge">미설정</span>
+      </div>
+      <p class="card-desc" style="margin-bottom:8px;">
+        메인 채팅은 <strong>AIS 웹 무료 한도</strong> 그대로 쓰고, 에셋·상태창 Lua(<code>axLLM</code>)와 하이파 요약만 <strong>초고속 무료 경량 API</strong>로 분리 실행합니다. (메인 한도 0% 소모 · 문맥 오염 0%)
+      </p>
+      <select class="ctrl" id="auxModeSelect" onchange="onAuxConfigChange()" style="margin-bottom:8px;">
+        <option value="gemini">🏆 Google AI Studio 무료 키 직통 (Flash-Lite · 0원 권장)</option>
+        <option value="openai">⚡ OpenAI 호환 무료 API (Groq · OpenRouter · 로컬)</option>
+        <option value="manual">📋 API 키 없이 수동 팝업 (호출 시 복사/붙여넣기)</option>
+        <option value="off">⛔ 보조모델 끄기</option>
+      </select>
+
+      <div id="auxGeminiPanel">
+        <label class="f-lbl">
+          <span>Google AI Studio 무료 API 키 (카드 등록 불필요)</span>
+          <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color:var(--accent2);font-size:11px;">키 발급 ↗</a>
+        </label>
+        <input type="password" class="ctrl" id="auxGeminiKey" placeholder="AIzaSy... (내 기기 브라우저에만 저장됨)" oninput="onAuxConfigChange()" autocomplete="off">
+        <label class="f-lbl" style="margin-top:8px;">
+          <span>보조 모델 ID</span>
+          <button type="button" class="chip" style="padding:2px 8px;font-size:11px;" onclick="discoverGeminiAuxModels()">🔍 무료 모델 자동 조회</button>
+        </label>
+        <input type="text" class="ctrl" id="auxGeminiModel" value="gemini-2.5-flash-lite" placeholder="예: gemini-2.5-flash-lite" oninput="onAuxConfigChange()">
+        <div id="auxDiscoveredWrap" style="display:none;margin-top:6px;">
+          <select class="ctrl" id="auxGeminiModelPicker" onchange="pickDiscoveredAuxModel(this.value)"></select>
+        </div>
+        <div class="ais-opt" style="padding:6px 0 2px;">
+          <div class="ais-opt-info">
+            <div class="ais-opt-name" style="font-size:12px;">⚡ 추론(Thinking) 끄고 초고속 응답</div>
+            <div class="ais-opt-sub" style="font-size:11px;">상태창/에셋 JSON 추출 시 0.5~1초 만에 바로 응답하게 합니다.</div>
+          </div>
+          <label class="sw"><input type="checkbox" id="auxDisableThinking" checked onchange="onAuxConfigChange()"><span class="sw-track"></span></label>
+        </div>
+      </div>
+
+      <div id="auxOpenaiPanel" style="display:none;">
+        <div class="chip-row" style="margin-bottom:8px;">
+          <button type="button" class="chip" onclick="applyAuxOpenaiPreset('groq')">⚡ Groq 무료 (Llama 3.3)</button>
+          <button type="button" class="chip" onclick="applyAuxOpenaiPreset('openrouter')">🌐 OpenRouter (:free)</button>
+          <button type="button" class="chip" onclick="applyAuxOpenaiPreset('ollama')">💻 로컬 Ollama</button>
+        </div>
+        <label class="f-lbl">Endpoint URL</label>
+        <input type="text" class="ctrl" id="auxOpenaiUrl" placeholder="https://api.groq.com/openai/v1/chat/completions" oninput="onAuxConfigChange()">
+        <label class="f-lbl" style="margin-top:6px;">API Key</label>
+        <input type="password" class="ctrl" id="auxOpenaiKey" placeholder="gsk_... / sk-or-... (로컬은 비워도 됨)" oninput="onAuxConfigChange()" autocomplete="off">
+        <label class="f-lbl" style="margin-top:6px;">모델명</label>
+        <input type="text" class="ctrl" id="auxOpenaiModel" placeholder="llama-3.3-70b-versatile" oninput="onAuxConfigChange()">
+      </div>
+
+      <div id="auxManualPanel" style="display:none;">
+        <div class="card-desc" style="margin:0;font-size:11.5px;">
+          봇/모듈이 <code>axLLM()</code>을 호출할 때마다 프롬프트 복사/붙여넣기 팝업이 뜹니다. API 키를 전혀 쓰지 않으면서 스타터·이벤트 버튼을 돌릴 때 유용합니다.
+        </div>
+      </div>
+
+      <div class="btn-row" style="margin-top:8px;">
+        <button type="button" class="btn btn-secondary" onclick="testAuxLLMConnection()">🔌 보조모델 연결 테스트</button>
+      </div>
     </div>
 
     <!-- Output Visual Mode Switcher: Viewer Sync vs AIS Direct Clean Text -->
@@ -1501,6 +1566,17 @@ let STATE = {
     recentK: 2,
     simK: 3,
     memories: []       // { id, index, importance, pinned, title, keywords, content }
+  },
+  aux: {
+    mode: "gemini",    // "gemini" | "openai" | "manual" | "off"
+    geminiKey: "",
+    geminiModel: "gemini-2.5-flash-lite",
+    disableThinking: true,
+    openaiUrl: "https://api.groq.com/openai/v1/chat/completions",
+    openaiKey: "",
+    openaiModel: "llama-3.3-70b-versatile",
+    maxTokens: 2048,
+    temperature: 0.35
   },
   chatMessages: [],    // { id, role:'user'|'model', raw, thought, status, ts, reqId, swipes?:[], swipeIdx?:0, bookmarked?:false, showRaw?:false }
   theme: "dark"
@@ -3676,16 +3752,16 @@ function importHypaMemories() {
     for (const m of matches) {
       const body = m[1];
       const getField = (k) => {
-        const rx = new RegExp(`^${k}\\s*:\\s*(.+)$`, "im");
+        const rx = new RegExp(`^(?:${k})\\s*:\\s*(.+)$`, "im");
         const r = body.match(rx);
         return r ? r[1].trim() : "";
       };
-      const sumMatch = body.match(/summary\s*:\s*([\s\S]*)$/i);
+      const sumMatch = body.match(/(?:summary|내용)\s*:\s*([\s\S]*)$/i);
       const content = (sumMatch ? sumMatch[1] : body).trim();
-      const idx = parseInt(getField("index"), 10) || (++maxIdx);
-      const imp = Math.min(5, Math.max(1, parseInt(getField("importance"), 10) || 3));
-      const title = getField("title") || `기억 #${idx}`;
-      const keywords = getField("keywords");
+      const idx = parseInt(getField("index|번호"), 10) || (++maxIdx);
+      const imp = Math.min(5, Math.max(1, parseInt(getField("importance|중요도"), 10) || 3));
+      const title = getField("title|제목") || `기억 #${idx}`;
+      const keywords = getField("keywords|키워드");
       STATE.hypa.memories.push({ id: "m_" + Date.now() + "_" + added, index: idx, importance: imp, pinned: false, title, keywords, content });
       added++;
     }
@@ -4805,6 +4881,441 @@ function copyWrappedTurn() {
 function copyMiniPHI() { copyText(lastMiniPHI, "📌 Depth-0 리마인더 복사됨!"); }
 
 // ============================================================
+// 6A-2. AUXILIARY MODEL ENGINE (axLLM / LLM / simpleLLM / Hypa Auto-Summarize)
+// Keeps Main Chat 100% on AIS Web Free Tier, while offloading Lua axLLM & Hypa summaries
+// to a zero-pollution, sub-second Free Lightweight API (Gemini Flash-Lite / Groq / OpenRouter)
+// or a 0-API-key Manual Copy/Paste Modal fallback!
+// ============================================================
+let auxCallStats = { count: 0, lastMs: 0, lastErr: "" };
+let lastAuxNoKeyWarnAt = 0;
+
+function ensureAuxState() {
+  if (!STATE.aux || typeof STATE.aux !== "object") {
+    STATE.aux = {
+      mode: "gemini", geminiKey: "", geminiModel: "gemini-2.5-flash-lite",
+      disableThinking: true,
+      openaiUrl: "https://api.groq.com/openai/v1/chat/completions",
+      openaiKey: "", openaiModel: "llama-3.3-70b-versatile",
+      maxTokens: 2048, temperature: 0.35
+    };
+  }
+  return STATE.aux;
+}
+
+function updateAuxStatusBadge() {
+  const aux = ensureAuxState();
+  const el = document.getElementById("auxStatusBadge");
+  if (!el) return;
+  const statTail = auxCallStats.count > 0 ? ` · ${auxCallStats.count}회 (${(auxCallStats.lastMs / 1000).toFixed(1)}s)` : "";
+  if (aux.mode === "off") {
+    el.className = "badge badge-risu";
+    el.textContent = "꺼짐";
+  } else if (aux.mode === "manual") {
+    el.className = "badge badge-warn";
+    el.textContent = "수동 팝업" + statTail;
+  } else if (aux.mode === "gemini") {
+    if ((aux.geminiKey || "").trim()) {
+      el.className = "badge badge-ais";
+      el.textContent = "Gemini 직통 ON" + statTail;
+    } else {
+      el.className = "badge badge-warn";
+      el.textContent = "키 미입력";
+    }
+  } else if (aux.mode === "openai") {
+    if ((aux.openaiUrl || "").trim()) {
+      el.className = "badge badge-ais";
+      el.textContent = "OpenAI호환 ON" + statTail;
+    } else {
+      el.className = "badge badge-warn";
+      el.textContent = "URL 미입력";
+    }
+  }
+}
+
+function syncAuxConfigUI() {
+  const aux = ensureAuxState();
+  const modeEl = document.getElementById("auxModeSelect");
+  if (!modeEl) return;
+  modeEl.value = aux.mode || "gemini";
+  const gk = document.getElementById("auxGeminiKey"); if (gk) gk.value = aux.geminiKey || "";
+  const gm = document.getElementById("auxGeminiModel"); if (gm) gm.value = aux.geminiModel || "gemini-2.5-flash-lite";
+  const dt = document.getElementById("auxDisableThinking"); if (dt) dt.checked = aux.disableThinking !== false;
+  const ou = document.getElementById("auxOpenaiUrl"); if (ou) ou.value = aux.openaiUrl || "https://api.groq.com/openai/v1/chat/completions";
+  const ok = document.getElementById("auxOpenaiKey"); if (ok) ok.value = aux.openaiKey || "";
+  const om = document.getElementById("auxOpenaiModel"); if (om) om.value = aux.openaiModel || "llama-3.3-70b-versatile";
+
+  const gp = document.getElementById("auxGeminiPanel"); if (gp) gp.style.display = aux.mode === "gemini" ? "block" : "none";
+  const op = document.getElementById("auxOpenaiPanel"); if (op) op.style.display = aux.mode === "openai" ? "block" : "none";
+  const mp = document.getElementById("auxManualPanel"); if (mp) mp.style.display = aux.mode === "manual" ? "block" : "none";
+  updateAuxStatusBadge();
+}
+
+function onAuxConfigChange() {
+  const aux = ensureAuxState();
+  const modeEl = document.getElementById("auxModeSelect");
+  if (modeEl) aux.mode = modeEl.value;
+  const gk = document.getElementById("auxGeminiKey"); if (gk) aux.geminiKey = gk.value.trim();
+  const gm = document.getElementById("auxGeminiModel"); if (gm) aux.geminiModel = gm.value.trim() || "gemini-2.5-flash-lite";
+  const dt = document.getElementById("auxDisableThinking"); if (dt) aux.disableThinking = dt.checked;
+  const ou = document.getElementById("auxOpenaiUrl"); if (ou) aux.openaiUrl = ou.value.trim();
+  const ok = document.getElementById("auxOpenaiKey"); if (ok) aux.openaiKey = ok.value.trim();
+  const om = document.getElementById("auxOpenaiModel"); if (om) aux.openaiModel = om.value.trim();
+  syncAuxConfigUI();
+  saveState();
+}
+
+function applyAuxOpenaiPreset(kind) {
+  const aux = ensureAuxState();
+  aux.mode = "openai";
+  if (kind === "groq") {
+    aux.openaiUrl = "https://api.groq.com/openai/v1/chat/completions";
+    aux.openaiModel = "llama-3.3-70b-versatile";
+    showToast("⚡ Groq 무료 프리셋 적용! (console.groq.com에서 무료 키 발급)");
+  } else if (kind === "openrouter") {
+    aux.openaiUrl = "https://openrouter.ai/api/v1/chat/completions";
+    aux.openaiModel = "google/gemma-3-27b-it:free";
+    showToast("🌐 OpenRouter 무료 프리셋 적용!");
+  } else if (kind === "ollama") {
+    aux.openaiUrl = "http://localhost:11434/v1/chat/completions";
+    aux.openaiModel = "qwen2.5:7b";
+    showToast("💻 로컬 Ollama 프리셋 적용!");
+  }
+  syncAuxConfigUI();
+  saveState();
+}
+
+function pickDiscoveredAuxModel(val) {
+  if (!val) return;
+  const aux = ensureAuxState();
+  aux.geminiModel = val;
+  const gm = document.getElementById("auxGeminiModel");
+  if (gm) gm.value = val;
+  saveState();
+  showToast(`🤖 보조 모델 선택됨: ${val}`);
+}
+
+async function discoverGeminiAuxModels() {
+  const aux = ensureAuxState();
+  const key = (aux.geminiKey || "").trim();
+  if (!key) { showToast("⚠️ 먼저 Google AI Studio 무료 API 키를 입력해 주세요."); return; }
+  showToast("🔍 사용 가능한 Gemini 무료 모델 조회 중...");
+  try {
+    const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    const models = (data.models || [])
+      .filter(m => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
+      .map(m => String(m.name || "").replace(/^models\//, ""))
+      .filter(n => /gemini|gemma/i.test(n) && !/embedding|imagen|veo|tts|audio/i.test(n));
+    const rank = n => /flash-lite/i.test(n) ? 0 : (/flash/i.test(n) ? 1 : (/gemma/i.test(n) ? 2 : 3));
+    models.sort((a, b) => rank(a) - rank(b) || b.localeCompare(a));
+    if (!models.length) { showToast("⚠️ 조회된 텍스트 생성 모델이 없습니다."); return; }
+    const wrap = document.getElementById("auxDiscoveredWrap");
+    const sel = document.getElementById("auxGeminiModelPicker");
+    if (wrap && sel) {
+      sel.innerHTML = `<option value="">-- 조회된 모델 ${models.length}개 중 선택 --</option>` +
+        models.map(m => `<option value="${escAttr(m)}" ${m === aux.geminiModel ? "selected" : ""}>${escHtml(m)}</option>`).join("");
+      wrap.style.display = "block";
+    }
+    showToast(`✅ 사용 가능 모델 ${models.length}개 조회 완료! 목록에서 선택하세요.`);
+  } catch (err) {
+    showToast("❌ 모델 조회 실패: " + (err && err.message ? err.message : String(err)));
+  }
+}
+
+function normalizeAuxMessages(promptInput) {
+  let raw = promptInput;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if ((trimmed.startsWith("[") && trimmed.endsWith("]")) || (trimmed.startsWith("{") && trimmed.endsWith("}"))) {
+      try { raw = JSON.parse(trimmed); } catch {}
+    }
+  }
+  const sysParts = [];
+  const turns = [];
+  const pushItem = (roleRaw, contentRaw) => {
+    const text = String(contentRaw ?? "").trim();
+    if (!text) return;
+    const r = String(roleRaw || "user").toLowerCase();
+    if (r === "system") {
+      sysParts.push(text);
+    } else if (r === "assistant" || r === "char" || r === "model") {
+      turns.push({ role: "assistant", content: text });
+    } else {
+      turns.push({ role: "user", content: text });
+    }
+  };
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (!item) continue;
+      if (typeof item === "string") pushItem("user", item);
+      else pushItem(item.role, item.content ?? item.data ?? item.text ?? "");
+    }
+  } else if (raw && typeof raw === "object") {
+    pushItem(raw.role || "user", raw.content ?? raw.data ?? raw.text ?? JSON.stringify(raw));
+  } else {
+    pushItem("user", String(raw ?? ""));
+  }
+  if (!turns.length && sysParts.length) {
+    turns.push({ role: "user", content: sysParts.join("\n\n") });
+    sysParts.length = 0;
+  }
+  return { systemText: sysParts.join("\n\n"), turns };
+}
+
+function showAuxManualModal(systemText, turns) {
+  return new Promise(resolve => {
+    const root = document.getElementById("risuModalRoot");
+    if (!root) { resolve({ success: false, result: "모달 루트 없음" }); return; }
+    const promptDump = (systemText ? `[System]\n${systemText}\n\n` : "") +
+      turns.map(t => `[${t.role === "assistant" ? "Model" : "User"}]\n${t.content}`).join("\n\n");
+
+    const bd = document.createElement("div");
+    bd.className = "risu-modal-backdrop";
+    const box = document.createElement("div");
+    box.className = "risu-modal";
+    const title = document.createElement("div");
+    title.className = "risu-modal-title";
+    title.textContent = "🤖 보조모델(axLLM) 수동 실행";
+    box.appendChild(title);
+
+    const hint = document.createElement("div");
+    hint.className = "risu-modal-msg";
+    hint.textContent = "아래 프롬프트를 복사해 별도 AI에서 답변을 받은 뒤 붙여넣어 주세요.";
+    box.appendChild(hint);
+
+    const ro = document.createElement("textarea");
+    ro.className = "ctrl mono";
+    ro.rows = 5;
+    ro.readOnly = true;
+    ro.value = promptDump;
+    ro.style.marginBottom = "8px";
+    box.appendChild(ro);
+
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "btn btn-secondary";
+    copyBtn.style.marginBottom = "8px";
+    copyBtn.textContent = "📋 보조 프롬프트 복사";
+    copyBtn.onclick = () => copyText(promptDump, "📋 보조 프롬프트 복사됨!");
+    box.appendChild(copyBtn);
+
+    const ans = document.createElement("textarea");
+    ans.className = "ctrl";
+    ans.rows = 4;
+    ans.placeholder = "AI가 생성한 보조 답변을 여기에 붙여넣으세요...";
+    box.appendChild(ans);
+
+    const acts = document.createElement("div");
+    acts.className = "risu-modal-actions";
+    const closeWith = res => { try { bd.remove(); } catch {} resolve(res); };
+    const bSkip = document.createElement("button");
+    bSkip.type = "button"; bSkip.className = "chip"; bSkip.textContent = "건너뛰기";
+    bSkip.onclick = () => closeWith({ success: false, result: "사용자가 보조모델 호출을 건너뛰었습니다." });
+    const bOk = document.createElement("button");
+    bOk.type = "button"; bOk.className = "chip accent"; bOk.textContent = "✅ 결과 적용";
+    bOk.onclick = () => closeWith({ success: true, result: ans.value });
+    acts.appendChild(bSkip); acts.appendChild(bOk);
+    box.appendChild(acts);
+    bd.appendChild(box);
+    root.appendChild(bd);
+  });
+}
+
+async function callAuxGeminiDirect(systemText, turns, aux, opts = {}) {
+  const key = (aux.geminiKey || "").trim();
+  const model = (aux.geminiModel || "gemini-2.5-flash-lite").trim();
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
+
+  // Merge consecutive same-role turns so Gemini never rejects alternating-turn rules
+  const contents = [];
+  for (const t of turns) {
+    const gRole = t.role === "assistant" ? "model" : "user";
+    if (contents.length && contents[contents.length - 1].role === gRole) {
+      contents[contents.length - 1].parts[0].text += "\n\n" + t.content;
+    } else {
+      contents.push({ role: gRole, parts: [{ text: t.content }] });
+    }
+  }
+  if (!contents.length) contents.push({ role: "user", parts: [{ text: "Continue." }] });
+
+  const makePayload = (includeThinkCfg) => {
+    const genCfg = {
+      temperature: Number(opts.temperature ?? aux.temperature ?? 0.35),
+      maxOutputTokens: Number(opts.maxTokens ?? aux.maxTokens ?? 2048)
+    };
+    if (includeThinkCfg && aux.disableThinking !== false) {
+      genCfg.thinkingConfig = { thinkingBudget: 0 };
+    }
+    const payload = {
+      contents,
+      generationConfig: genCfg,
+      safetySettings: [
+        { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
+        { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
+        { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
+        { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" }
+      ]
+    };
+    if (systemText) payload.systemInstruction = { parts: [{ text: systemText }] };
+    return payload;
+  };
+
+  let useThink = aux.disableThinking !== false;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const resp = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(makePayload(useThink))
+    });
+    if (resp.ok) {
+      const data = await resp.json();
+      const cand = data && data.candidates && data.candidates[0];
+      const parts = (cand && cand.content && cand.content.parts) || [];
+      const text = parts.filter(p => !p.thought && typeof p.text === "string").map(p => p.text).join("").trim()
+        || parts.map(p => p.text || "").join("").trim();
+      if (!text) {
+        const reason = cand?.finishReason || data?.promptFeedback?.blockReason || "empty";
+        return { success: false, result: `Gemini 보조모델 응답 비어있음 (${reason})` };
+      }
+      return { success: true, result: text };
+    }
+    const errText = await resp.text().catch(() => "");
+    // Auto-retry without thinkingConfig if model does not accept that field
+    if (resp.status === 400 && useThink && /thinking/i.test(errText)) {
+      useThink = false;
+      continue;
+    }
+    // Single polite retry on 429 rate limit
+    if (resp.status === 429 && attempt === 0) {
+      await new Promise(r => setTimeout(r, 2200));
+      continue;
+    }
+    return { success: false, result: `Gemini HTTP ${resp.status}: ${errText.slice(0, 180)}` };
+  }
+  return { success: false, result: "Gemini 보조모델 요청 실패" };
+}
+
+async function callAuxOpenAIDirect(systemText, turns, aux, opts = {}) {
+  const url = (aux.openaiUrl || "").trim();
+  const key = (aux.openaiKey || "").trim();
+  const model = (aux.openaiModel || "llama-3.3-70b-versatile").trim();
+  const messages = [];
+  if (systemText) messages.push({ role: "system", content: systemText });
+  for (const t of turns) messages.push({ role: t.role === "assistant" ? "assistant" : "user", content: t.content });
+
+  const headers = { "Content-Type": "application/json" };
+  if (key) headers["Authorization"] = "Bearer " + key;
+  const resp = await fetch(url, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      model,
+      messages,
+      temperature: Number(opts.temperature ?? aux.temperature ?? 0.35),
+      max_tokens: Number(opts.maxTokens ?? aux.maxTokens ?? 2048)
+    })
+  });
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => "");
+    return { success: false, result: `OpenAI 호환 HTTP ${resp.status}: ${errText.slice(0, 180)}` };
+  }
+  const data = await resp.json();
+  const text = String(data?.choices?.[0]?.message?.content || "").trim();
+  if (!text) return { success: false, result: "보조모델 응답이 비어 있습니다." };
+  return { success: true, result: text };
+}
+
+async function callAuxLLM(promptInput, opts = {}) {
+  const aux = ensureAuxState();
+  const mode = aux.mode || "gemini";
+  if (mode === "off") {
+    return { success: false, result: "보조모델(axLLM)이 꺼져 있습니다. [⚙️ AIS·도구]에서 켜주세요." };
+  }
+  const { systemText, turns } = normalizeAuxMessages(promptInput);
+  if (mode === "manual") {
+    return await showAuxManualModal(systemText, turns);
+  }
+  if (mode === "gemini" && !(aux.geminiKey || "").trim()) {
+    if (Date.now() - lastAuxNoKeyWarnAt > 6000) {
+      lastAuxNoKeyWarnAt = Date.now();
+      showToast("⚠️ 보조모델(axLLM) 키 미설정 — [⚙️ AIS·도구]에서 무료 Gemini 키를 넣거나 수동 팝업을 선택하세요.");
+    }
+    return { success: false, result: "Google AI Studio 무료 API 키가 설정되지 않았습니다." };
+  }
+  if (mode === "openai" && !(aux.openaiUrl || "").trim()) {
+    return { success: false, result: "OpenAI 호환 Endpoint URL이 비어 있습니다." };
+  }
+
+  const t0 = performance.now();
+  if (!opts.silent) showToast("🤖 보조모델 실행 중...");
+  try {
+    const res = mode === "gemini"
+      ? await callAuxGeminiDirect(systemText, turns, aux, opts)
+      : await callAuxOpenAIDirect(systemText, turns, aux, opts);
+    const ms = Math.round(performance.now() - t0);
+    if (res.success) {
+      auxCallStats.count++;
+      auxCallStats.lastMs = ms;
+      auxCallStats.lastErr = "";
+      if (!opts.silent) showToast(`🤖 보조모델 완료 (${(ms / 1000).toFixed(1)}s)`);
+    } else {
+      auxCallStats.lastErr = res.result;
+      if (!opts.silent) showToast("⚠️ 보조모델 오류: " + String(res.result).slice(0, 70));
+    }
+    updateAuxStatusBadge();
+    return res;
+  } catch (err) {
+    const msg = err && err.message ? err.message : String(err);
+    auxCallStats.lastErr = msg;
+    updateAuxStatusBadge();
+    if (!opts.silent) showToast("❌ 보조모델 연결 오류: " + msg.slice(0, 70));
+    return { success: false, result: msg };
+  }
+}
+
+async function testAuxLLMConnection() {
+  const res = await callAuxLLM([
+    { role: "system", content: "You are a connectivity test endpoint. Reply with exactly: OK" },
+    { role: "user", content: "Ping" }
+  ], { maxTokens: 32, temperature: 0, silent: true });
+  if (res.success) {
+    showToast(`✅ 보조모델 연결 성공! (${(auxCallStats.lastMs / 1000).toFixed(1)}s) — "${res.result.slice(0, 24)}"`);
+  } else {
+    showToast("❌ 연결 실패: " + String(res.result).slice(0, 90));
+  }
+}
+
+async function autoSummarizeHypaWithAux() {
+  const msgs = (STATE.chatMessages || []).filter(m => m && m.raw && m.status !== "error").slice(-12);
+  if (msgs.length < 2) {
+    showToast("⚠️ 요약할 대화가 최소 2개 이상 필요합니다.");
+    return;
+  }
+  const transcript = msgs.map(m => `${m.role === "user" ? (STATE.scenario.user || "유저") : (STATE.scenario.char || "캐릭터")}: ${String(m.raw).slice(0, 1200)}`).join("\n\n");
+  const nextIdx = (STATE.hypa.memories.length ? Math.max(...STATE.hypa.memories.map(m => m.index || 0)) + 1 : 1);
+  const prompt = [
+    {
+      role: "system",
+      content: `당신은 롤플레잉 장기 기억(HypaMemory) 압축기입니다. 아래 대화 로그에서 핵심 사건·감정 변화·약속·인물 관계·장소·아이템만 추출해 반드시 아래 형식으로 1~2개의 기억 청크를 출력하세요.\n\n[MEMORY]\nindex: ${nextIdx}\nimportance: 3\ntitle: 짧은 사건 제목\nkeywords: 쉼표로 구분된 5~8개 검색 키워드\nsummary: 구체적 사실 위주 3~6문장\n[/MEMORY]`
+    },
+    { role: "user", content: transcript }
+  ];
+  const btn = document.getElementById("btnAutoHypaAux");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await callAuxLLM(prompt, { maxTokens: 1200, temperature: 0.25 });
+    if (res.success && res.result) {
+      const box = document.getElementById("hypaImportBox");
+      if (box) box.value = res.result;
+      importHypaMemories();
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+// ============================================================
 // 6B. RISUAI IN-APP MODALS, V1/V2 TRIGGER ENGINE & REAL WASMOON LUA 5.4 RUNTIME (v4)
 // ============================================================
 let currentActiveTriggerId = null;
@@ -5010,6 +5521,29 @@ function wrapRisuLuaCode(code) {
   return `
 json = require 'json'
 
+function async(callback)
+  return function(...)
+    local co = coroutine.create(callback)
+    local args = { ... }
+    return Promise.create(function(resolve, reject)
+      local step
+      step = function(ok, val)
+        if not ok then return reject(val) end
+        if coroutine.status(co) == "dead" then return resolve(val) end
+        if val ~= nil and (type(val) == "userdata" or type(val) == "table") and val.next ~= nil then
+          val:next(
+            function(res) step(coroutine.resume(co, res)) end,
+            function(err) step(coroutine.resume(co, nil, err)) end
+          )
+        else
+          step(coroutine.resume(co, val))
+        end
+      end
+      step(coroutine.resume(co, table.unpack(args)))
+    end)
+  end
+end
+
 function getChat(id, index)
   return json.decode(getChatMain(id, index))
 end
@@ -5031,12 +5565,27 @@ end
 function loadLoreBooks(id)
   return json.decode(loadLoreBooksMain(id))
 end
-function LLM(id, prompt, useMultimodal, options)
-  return { success = false, result = "AIS 브릿지 모드에서는 내부 LLM 호출이 비활성화됩니다." }
-end
-function axLLM(id, prompt, useMultimodal, options)
-  return { success = false, result = "AIS 브릿지 모드에서는 내부 axLLM 호출이 비활성화됩니다." }
-end
+LLM = async(function(id, prompt, useMultimodal, options)
+  if prompt == nil then prompt = id end
+  local raw = LLMMain(id, json.encode(prompt), useMultimodal, options and json.encode(options) or nil):await()
+  local ok, decoded = pcall(json.decode, raw)
+  if ok and type(decoded) == "table" then return decoded end
+  return { success = false, result = tostring(raw or "LLM error") }
+end)
+axLLM = async(function(id, prompt, useMultimodal, options)
+  if prompt == nil then prompt = id end
+  local raw = axLLMMain(id, json.encode(prompt), useMultimodal, options and json.encode(options) or nil):await()
+  local ok, decoded = pcall(json.decode, raw)
+  if ok and type(decoded) == "table" then return decoded end
+  return { success = false, result = tostring(raw or "axLLM error") }
+end)
+simpleLLM = async(function(id, prompt)
+  if prompt == nil then prompt = id end
+  local raw = simpleLLMMain(id, tostring(prompt or "")):await()
+  local ok, decoded = pcall(json.decode, raw)
+  if ok and type(decoded) == "table" then return decoded end
+  return { success = false, result = tostring(raw or "simpleLLM error") }
+end)
 function getCharacterImage(id) return "" end
 function getPersonaImage(id) return "" end
 
@@ -5066,32 +5615,6 @@ end
 
 function setStateChanged(id, name, value)
   return setChatVarChanged(id, "__" .. tostring(name), json.encode(value))
-end
-
-function async(callback)
-  return function(...)
-    local co = coroutine.create(callback)
-    local safe, result = coroutine.resume(co, ...)
-    return Promise.create(function(resolve, reject)
-      local checkresult
-      local step = function()
-        if coroutine.status(co) == "dead" then
-          local send = safe and resolve or reject
-          return send(result)
-        end
-        safe, result = coroutine.resume(co)
-        checkresult()
-      end
-      checkresult = function()
-        if safe and result == Promise.resolve(result) then
-          result:finally(step)
-        else
-          step()
-        end
-      end
-      checkresult()
-    end)
-  end
 end
 
 callListenMain = async(function(eventType, id, value, meta)
@@ -5309,6 +5832,25 @@ async function getOrCreateLuaEntry(cacheKey, code) {
     const ctx = buildContext(123);
     const list = [...(STATE.localLore || []), ...(STATE.charCard.lorebook || [])].filter(b => b.enabled !== false && b.constant);
     return JSON.stringify(list.map(b => ({ role: "system", data: evalCBS(b.content || "", ctx) })));
+  });
+  engine.global.set("axLLMMain", async (_id, promptJson, _useMultimodal, optJson) => {
+    let opts = {};
+    try { if (optJson) opts = JSON.parse(optJson) || {}; } catch {}
+    const res = await callAuxLLM(promptJson, opts);
+    if (res.success) rt().mutated = true;
+    return JSON.stringify(res);
+  });
+  engine.global.set("LLMMain", async (_id, promptJson, _useMultimodal, optJson) => {
+    let opts = {};
+    try { if (optJson) opts = JSON.parse(optJson) || {}; } catch {}
+    const res = await callAuxLLM(promptJson, opts);
+    if (res.success) rt().mutated = true;
+    return JSON.stringify(res);
+  });
+  engine.global.set("simpleLLMMain", async (_id, promptText) => {
+    const res = await callAuxLLM(String(promptText ?? ""));
+    if (res.success) rt().mutated = true;
+    return JSON.stringify(res);
   });
 
   try {
@@ -5596,6 +6138,11 @@ async function runRisuTrigger(mode, opts = {}) {
             if (m.isFirstMes) STATE.scenario.firstMes = m.raw;
             mutatedAny = true;
           }
+        } else if (ef.type === "v2RunLLM" || ef.type === "v2RunAxLLM" || ef.type === "runLLM" || ef.type === "runAxLLM") {
+          const pText = valOf(ef.value ?? ef.prompt ?? "", ef.valueType || "value");
+          const outVar = evalCBS(ef.outputVar || ef.var || "", buildContext(123));
+          const llmRes = await callAuxLLM(pText);
+          if (outVar) sVar(outVar, llmRes.success ? llmRes.result : "");
         } else if (ef.type === "v2ShowAlert") {
           await risuAlertNormal(valOf(ef.value, ef.valueType || "value"));
         } else if (ef.type === "v2GetAlertInput") {
@@ -8796,6 +9343,7 @@ function applyLoadedStateJson(raw) {
     STATE.localLore = Array.isArray(p.localLore) ? p.localLore : [];
     STATE.aisSync = Object.assign(STATE.aisSync, p.aisSync || {});
     STATE.hypa = Object.assign(STATE.hypa, p.hypa || {});
+    STATE.aux = Object.assign(ensureAuxState(), p.aux || {});
     STATE.chatMessages = Array.isArray(p.chatMessages) ? p.chatMessages : [];
     STATE.characters = Array.isArray(p.characters) ? p.characters : [];
     STATE.activeCharId = p.activeCharId || null;
@@ -8926,9 +9474,11 @@ function downloadSystemTxt() {
   const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "soakma_AIS_prompt.txt"; a.click(); URL.revokeObjectURL(a.href);
 }
 function exportAllSettings() {
-  const blob = new Blob([JSON.stringify({ state: STATE, profiles: getSavedProfiles() }, null, 2)], { type: "application/json" });
+  const safeState = JSON.parse(JSON.stringify(STATE));
+  if (safeState.aux) { safeState.aux.geminiKey = ""; safeState.aux.openaiKey = ""; }
+  const blob = new Blob([JSON.stringify({ state: safeState, profiles: getSavedProfiles() }, null, 2)], { type: "application/json" });
   const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "soakma_ais_v2_backup.json"; a.click(); URL.revokeObjectURL(a.href);
-  showToast("📤 백업 JSON 저장됨!");
+  showToast("📤 백업 JSON 저장됨! (보안상 API 키 제외)");
 }
 async function importAllSettings(files) {
   if (!files || !files.length) return;
@@ -8936,7 +9486,7 @@ async function importAllSettings(files) {
     const obj = JSON.parse(await files[0].text());
     if (obj.state) { STATE = Object.assign(STATE, obj.state); saveState(); }
     if (obj.profiles) localStorage.setItem(PROFILES_KEY, JSON.stringify(obj.profiles));
-    syncAisOptCheckboxes(); syncScenarioInputs(); renderCharCardUI(); renderHypaList(); renderToggles(); renderSavedProfiles(); setStartMode(STATE.startMode); compileForAIS();
+    syncAisOptCheckboxes(); syncAuxConfigUI(); syncScenarioInputs(); renderCharCardUI(); renderHypaList(); renderToggles(); renderSavedProfiles(); setStartMode(STATE.startMode); compileForAIS();
     showToast("📥 백업 복원 완료!");
   } catch { showToast("❌ 백업 JSON 오류"); }
 }
@@ -8990,6 +9540,7 @@ function escAttr(s) { return String(s||"").replace(/\\/g,"\\\\").replace(/'/g,"\
   applyTheme();
   applyUiOpts();
   syncAisOptCheckboxes();
+  syncAuxConfigUI();
   syncScenarioInputs();
   updateFileInfo();
   renderCharCardUI();
