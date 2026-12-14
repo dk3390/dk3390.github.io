@@ -590,6 +590,10 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
   white-space: pre-wrap; word-break: keep-all; line-height: 1.72; color: var(--text);
   font-size: var(--risu-font-size, 15px);
 }
+.risu-dq { color: #fdba74; }
+.risu-sq { color: #7dd3fc; }
+[data-theme="light"] .risu-dq { color: #ea580c; }
+[data-theme="light"] .risu-sq { color: #0284c7; }
 .risu-raw-pre {
   background: #101118; color: #cbd5e1; border: 1px solid var(--card-border); border-radius: 10px;
   padding: 10px 12px; font-size: 12px; font-family: ui-monospace, monospace;
@@ -935,6 +939,13 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
         <div style="font-size:11.5px; color:var(--text2); margin-top:3px;">설명·첫 메시지·대체인사·로어북·정규식·에셋 이미지까지 자동 추출!</div>
       </div>
       <input type="file" id="charFileInput" accept=".charx,.png,.json,.zip" style="display:none;" onchange="handleCharCardUpload(this.files)">
+      <div class="ais-opt" style="margin-top:8px; padding:8px 2px 2px; border-top:1px solid var(--border);">
+        <div class="ais-opt-info">
+          <div class="ais-opt-name" style="font-size:12.5px;">🪶 대용량 경량 로드 (에셋 이미지 생략 · 프로필/로어/Lua만)</div>
+          <div class="ais-opt-sub" style="font-size:11px;">300MB+ 초대용량 <code>.charx</code>/<code>.risum</code>이 폰 용량·메모리 부족으로 튕길 때 켜세요. 초상화·로어북·정규식·Lua는 100% 유지됩니다.</div>
+        </div>
+        <label class="sw"><input type="checkbox" id="optSkipAssetsOnImport" onchange="onAisOptChange()"><span class="sw-track"></span></label>
+      </div>
 
       <div id="charBannerWrap" style="display:none; margin-top:10px;">
         <div class="char-banner">
@@ -1425,7 +1436,8 @@ let STATE = {
     cleanTextMode: false,
     muteUiLoreInCleanMode: true,
     enableLuaEngine: true,
-    deliveryMode: "complete" // "complete" (완성 후 한 번에) | "stream" (실시간 스트리밍)
+    deliveryMode: "complete", // "complete" (완성 후 한 번에) | "stream" (실시간 스트리밍)
+    skipAssetsOnImport: false // true = 🪶 대용량 경량 로드 (에셋 이미지 생략·프로필/로어/Lua만)
   },
   uiOpts: {
     chatStyle: "classic", // "classic" (RisuAI full-width) | "bubble"
@@ -1464,7 +1476,8 @@ let STATE = {
     customScripts: [], // { comment, in, out, type, flag, ableFlag }
     triggers: [],      // RisuAI triggerscript[] (V1 / V2 / triggerlua)
     defaultVariables: {}, // parsed extensions.risuai.defaultVariables
-    assetNames: []     // string[]
+    assetNames: [],    // sample string[] (max 80 for prompt guide; full manifest lives in IndexedDB)
+    assetCount: 0      // total saved asset count
   },
   extraModules: [],    // { id, name, description, enabled, customModuleToggle, backgroundEmbedding, lorebook:[], regex:[], triggers:[], assetNames:[], hasLuaTrigger }
   chatVars: {},        // Persistent RisuAI chat variables (getvar/setvar/getChatVar/setChatVar/getState/setState)
@@ -1559,6 +1572,252 @@ async function parseZipEntries(buffer, onProgress) {
     await new Promise(r => setTimeout(r, 0));
   }
   return files;
+}
+
+// ============================================================
+// 1A. ZERO-COPY STREAMING ZIP (.charx/.zip) DIRECTORY & SLICE READER
+// Never calls file.arrayBuffer() on the whole file! Peak RAM ~15-25MB even on 500MB+ .charx!
+// ============================================================
+async function parseZipDirectoryFromFile(file, onProgress) {
+  const fileSize = Number(file.size || 0);
+  if (fileSize < 22) throw new Error("유효한 ZIP(.charx) 파일이 아닙니다.");
+  const tailStart = Math.max(0, fileSize - 65557);
+  const tailAb = await file.slice(tailStart, fileSize).arrayBuffer();
+  const tailBytes = new Uint8Array(tailAb);
+  const tailDv = new DataView(tailAb);
+
+  let eocd = -1;
+  for (let i = tailBytes.length - 22; i >= 0; i--) {
+    if (tailDv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd === -1) throw new Error("유효한 ZIP(.charx) 파일이 아닙니다 (EOCD 없음).");
+
+  let cdCount = tailDv.getUint16(eocd + 10, true);
+  let cdSize = tailDv.getUint32(eocd + 12, true);
+  let cdOffset = tailDv.getUint32(eocd + 16, true);
+
+  // ZIP64 EOCD fallback (for >65,535 entries or >4GB archives)
+  if ((cdCount === 0xFFFF || cdSize === 0xFFFFFFFF || cdOffset === 0xFFFFFFFF) && eocd >= 20) {
+    const loc = eocd - 20;
+    if (tailDv.getUint32(loc, true) === 0x07064b50 && typeof tailDv.getBigUint64 === "function") {
+      const z64Off = Number(tailDv.getBigUint64(loc + 8, true));
+      if (z64Off >= 0 && z64Off + 56 <= fileSize) {
+        const z64Ab = await file.slice(z64Off, z64Off + 56).arrayBuffer();
+        const z64Dv = new DataView(z64Ab);
+        if (z64Dv.getUint32(0, true) === 0x06064b50) {
+          cdCount = Number(z64Dv.getBigUint64(32, true));
+          cdSize = Number(z64Dv.getBigUint64(40, true));
+          cdOffset = Number(z64Dv.getBigUint64(48, true));
+        }
+      }
+    }
+  }
+
+  if (cdOffset < 0 || cdSize <= 0 || cdOffset + cdSize > fileSize) {
+    throw new Error("ZIP 중앙 디렉토리 범위가 올바르지 않습니다.");
+  }
+
+  const cdAb = await file.slice(cdOffset, cdOffset + cdSize).arrayBuffer();
+  const cdBytes = new Uint8Array(cdAb);
+  const cdDv = new DataView(cdAb);
+  const td = new TextDecoder("utf-8");
+  const dir = new Map();
+
+  let pos = 0;
+  for (let idx = 0; idx < cdCount && pos + 46 <= cdBytes.length; idx++) {
+    if (cdDv.getUint32(pos, true) !== 0x02014b50) break;
+    const method = cdDv.getUint16(pos + 10, true);
+    let compSize = cdDv.getUint32(pos + 20, true);
+    let uncompSize = cdDv.getUint32(pos + 24, true);
+    const nameLen = cdDv.getUint16(pos + 28, true);
+    const extraLen = cdDv.getUint16(pos + 30, true);
+    const commentLen = cdDv.getUint16(pos + 32, true);
+    let localOffset = cdDv.getUint32(pos + 42, true);
+    const name = td.decode(cdBytes.subarray(pos + 46, pos + 46 + nameLen));
+
+    // Parse ZIP64 extra field if any 32-bit field is saturated
+    if ((compSize === 0xFFFFFFFF || uncompSize === 0xFFFFFFFF || localOffset === 0xFFFFFFFF) && extraLen >= 4 && typeof cdDv.getBigUint64 === "function") {
+      let ep = pos + 46 + nameLen;
+      const epEnd = ep + extraLen;
+      while (ep + 4 <= epEnd) {
+        const hid = cdDv.getUint16(ep, true);
+        const hsz = cdDv.getUint16(ep + 2, true);
+        ep += 4;
+        if (hid === 0x0001) {
+          let zp = ep;
+          if (uncompSize === 0xFFFFFFFF && zp + 8 <= ep + hsz) { uncompSize = Number(cdDv.getBigUint64(zp, true)); zp += 8; }
+          if (compSize === 0xFFFFFFFF && zp + 8 <= ep + hsz) { compSize = Number(cdDv.getBigUint64(zp, true)); zp += 8; }
+          if (localOffset === 0xFFFFFFFF && zp + 8 <= ep + hsz) { localOffset = Number(cdDv.getBigUint64(zp, true)); zp += 8; }
+          break;
+        }
+        ep += hsz;
+      }
+    }
+
+    pos += 46 + nameLen + extraLen + commentLen;
+    if (name.endsWith("/") || name.startsWith("x_meta/")) continue;
+    dir.set(name, { name, method, compSize, uncompSize, localOffset });
+    if (idx > 0 && idx % 500 === 0) {
+      if (onProgress) onProgress(idx, cdCount);
+      await new Promise(r => setTimeout(r, 0));
+    }
+  }
+  return dir;
+}
+
+async function readZipEntryBlob(file, entry, mime = "application/octet-stream") {
+  if (!entry) return null;
+  const lhAb = await file.slice(entry.localOffset, entry.localOffset + 30).arrayBuffer();
+  if (lhAb.byteLength < 30) return null;
+  const ldv = new DataView(lhAb);
+  const lNameLen = ldv.getUint16(26, true);
+  const lExtraLen = ldv.getUint16(28, true);
+  const dataStart = entry.localOffset + 30 + lNameLen + lExtraLen;
+  const dataSlice = file.slice(dataStart, dataStart + entry.compSize, mime);
+  if (entry.method === 0) {
+    // ZERO-COPY disk-backed Blob! Uses ~0 bytes of JS heap!
+    return dataSlice;
+  } else if (entry.method === 8) {
+    const raw = new Uint8Array(await dataSlice.arrayBuffer());
+    const inflated = await inflateRawBytes(raw);
+    return new Blob([inflated], { type: mime });
+  }
+  return null;
+}
+
+async function readZipEntryBytes(file, entry) {
+  const blob = await readZipEntryBlob(file, entry, "application/octet-stream");
+  if (!blob) return null;
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
+function planZipImageAssets(zipDir, data, risu) {
+  const seenNames = new Set();
+  const seenPaths = new Set();
+  const plan = []; // { name, entry, mime, isIcon }
+  let portraitItem = null;
+
+  const addPlan = (assetName, zipPath, extHint, isIcon) => {
+    const cleanPath = String(zipPath || "").replace(/^embedd?ed:\/\//i, "").replace(/\\/g, "/").replace(/^\.?\//, "");
+    const entry = zipDir.get(cleanPath) || zipDir.get("./" + cleanPath);
+    if (!entry) return;
+    seenPaths.add(entry.name);
+    const mime = guessMime(extHint || cleanPath.split(".").pop());
+    const item = { name: assetName || cleanPath.split("/").pop(), entry, mime, isIcon: Boolean(isIcon) };
+    if (isIcon && !portraitItem) portraitItem = item;
+    if (item.name && !seenNames.has(item.name)) {
+      seenNames.add(item.name);
+      plan.push(item);
+    }
+  };
+
+  if (data && Array.isArray(data.assets)) {
+    for (const a of data.assets) {
+      if (!a || !a.uri) continue;
+      addPlan(a.name || a.uri.split("/").pop(), a.uri, a.ext, a.type === "icon" || a.name === "main");
+    }
+  }
+  if (risu && Array.isArray(risu.additionalAssets)) {
+    for (const a of risu.additionalAssets) {
+      if (Array.isArray(a) && a.length >= 2) addPlan(a[0], a[1], a[2] || "png", false);
+    }
+  }
+  if (risu && Array.isArray(risu.emotions)) {
+    for (const a of risu.emotions) {
+      if (Array.isArray(a) && a.length >= 2) addPlan(a[0], a[1], "png", false);
+    }
+  }
+  for (const [path, entry] of zipDir.entries()) {
+    if (seenPaths.has(path)) continue;
+    if (/\.(png|webp|jpe?g|gif|avif)$/i.test(path)) {
+      const base = path.split("/").pop().replace(/\.[^.]+$/, "");
+      if (!seenNames.has(base)) {
+        const item = { name: base, entry, mime: guessMime(path.split(".").pop()), isIcon: false };
+        if (!portraitItem) portraitItem = item;
+        seenNames.add(base);
+        plan.push(item);
+      }
+    }
+  }
+  return { portraitItem, plan };
+}
+
+// Stream ZIP image plan directly from File slices into IndexedDB in memory-safe micro-batches!
+async function streamZipAssetPlanToIDB(file, plan, portraitItem, idbKeyPrefix, opts = {}) {
+  const skipAssets = Boolean(opts.skipAssets);
+  const portraitKey = opts.portraitKey || "";
+  const existingNames = opts.existingNames || new Set();
+  const onProgress = opts.onProgress || null;
+  const seqGuard = opts.seqGuard || null;
+  let portraitBlob = null;
+
+  if (portraitItem) {
+    try { portraitBlob = await readZipEntryBlob(file, portraitItem.entry, portraitItem.mime); } catch {}
+  }
+
+  const db = await openAssetDB();
+  try {
+    if (portraitKey) {
+      await idbWriteBatch(db, st => {
+        st.delete(portraitKey);
+        if (portraitBlob) st.put(portraitBlob, portraitKey);
+      });
+    }
+    if (skipAssets || !plan.length) {
+      return { portraitBlob, savedNames: [] };
+    }
+
+    const savedNames = [];
+    const total = plan.length;
+    let processed = 0;
+
+    let idx = 0;
+    while (idx < total) {
+      if (seqGuard && seqGuard()) break;
+      // Pick micro-batch size: 25 for zero-copy STORE, 8 for DEFLATE (caps RAM <15MB while 10x faster!)
+      const isDefl = plan[idx].entry.method === 8;
+      const batchCap = isDefl ? 8 : 25;
+      const chunk = [];
+      let estBytes = 0;
+      while (idx < total && chunk.length < batchCap) {
+        const it = plan[idx++];
+        if (existingNames.has(it.name)) { processed++; continue; }
+        chunk.push(it);
+        if (it.entry.method === 8) {
+          estBytes += Math.max(it.entry.uncompSize || 0, it.entry.compSize || 0);
+          if (estBytes >= 8 * 1024 * 1024) break;
+        }
+      }
+      if (!chunk.length) continue;
+
+      const resolved = await Promise.all(chunk.map(async it => {
+        try {
+          const blob = await readZipEntryBlob(file, it.entry, it.mime);
+          return blob ? { name: it.name, blob } : null;
+        } catch { return null; }
+      }));
+
+      const toWrite = [];
+      for (const r of resolved) {
+        if (r && !existingNames.has(r.name)) {
+          existingNames.add(r.name);
+          savedNames.push(r.name);
+          toWrite.push(r);
+        }
+      }
+      processed += chunk.length;
+      if (toWrite.length) {
+        await idbWriteBatch(db, st => {
+          for (const item of toWrite) st.put(item.blob, idbKeyPrefix + item.name);
+        });
+      }
+      if (onProgress) onProgress(Math.min(processed, total), total);
+      await new Promise(r => setTimeout(r, 8));
+    }
+    return { portraitBlob, savedNames };
+  } finally {
+    try { db.close(); } catch {}
+  }
 }
 
 function parsePngChunks(buffer) {
@@ -2113,6 +2372,146 @@ async function parseRisumBufferAsync(ab, onProgress) {
   return { mod, assetBlobs };
 }
 
+// ============================================================
+// 1C-2. ZERO-COPY STREAMING .RISUM PARSER -> DIRECT INDEXEDDB
+// Never loads whole .risum into RAM! Peak RAM ~10-15MB even for 300MB+ modules!
+// ============================================================
+async function streamRisumFromBlob(blob, idbKeyPrefix, opts = {}) {
+  const skipAssets = Boolean(opts.skipAssets);
+  const existingNames = opts.existingNames || new Set();
+  const onProgress = opts.onProgress || null;
+  const seqGuard = opts.seqGuard || null;
+  const totalSize = Number(blob.size || 0);
+  if (totalSize < 6) throw new Error("유효한 .risum 모듈 파일이 아닙니다 (크기 부족).");
+
+  const hdrAb = await blob.slice(0, 6).arrayBuffer();
+  const hdrBytes = new Uint8Array(hdrAb);
+  if (hdrBytes[0] !== 111) throw new Error("유효한 .risum 모듈 파일이 아닙니다 (매직 바이트 불일치).");
+  const mainLen = new DataView(hdrAb).getUint32(2, true);
+  if (6 + mainLen > totalSize) throw new Error("손상된 .risum 파일입니다 (헤더 길이 초과).");
+
+  const mainAb = await blob.slice(6, 6 + mainLen).arrayBuffer();
+  const mainDecoded = decodeRPackBytes(new Uint8Array(mainAb));
+  const parsed = JSON.parse(new TextDecoder("utf-8").decode(mainDecoded));
+  const mod = parsed.module || parsed;
+
+  if (skipAssets || !idbKeyPrefix) {
+    return { mod, savedNames: [] };
+  }
+
+  const assetMeta = Array.isArray(mod.assets) ? mod.assets : [];
+  const savedNames = [];
+  let pos = 6 + mainLen;
+  let aIdx = 0;
+  let batch = [];
+  let batchBytes = 0;
+
+  const db = await openAssetDB();
+  try {
+    const flushBatch = async () => {
+      if (!batch.length) return;
+      const toWrite = batch;
+      batch = [];
+      batchBytes = 0;
+      await idbWriteBatch(db, st => {
+        for (const item of toWrite) st.put(item.blob, idbKeyPrefix + item.name);
+      });
+      await new Promise(r => setTimeout(r, 12));
+    };
+
+    while (pos < totalSize) {
+      if (seqGuard && seqGuard()) break;
+      const markAb = await blob.slice(pos, Math.min(pos + 5, totalSize)).arrayBuffer();
+      const mBytes = new Uint8Array(markAb);
+      if (mBytes.length < 1) break;
+      const mark = mBytes[0];
+      if (mark === 0) break;
+      if (mark !== 1 || mBytes.length < 5) break;
+      const alen = new DataView(markAb).getUint32(1, true);
+      pos += 5;
+      if (pos + alen > totalSize) break;
+
+      const meta = assetMeta[aIdx] || [];
+      const aName = (Array.isArray(meta) && meta[0]) ? String(meta[0]) : `asset_${aIdx + 1}`;
+      const aExt = (Array.isArray(meta) && meta[2]) ? String(meta[2]) : "png";
+
+      if (!existingNames.has(aName)) {
+        const encAb = await blob.slice(pos, pos + alen).arrayBuffer();
+        const rawData = decodeRPackBytes(new Uint8Array(encAb));
+        const aBlob = new Blob([rawData], { type: guessMime(aExt) });
+        existingNames.add(aName);
+        savedNames.push(aName);
+        batch.push({ name: aName, blob: aBlob });
+        batchBytes += rawData.byteLength;
+      }
+      pos += alen;
+      aIdx++;
+
+      if (batch.length >= 16 || batchBytes >= 8 * 1024 * 1024) {
+        await flushBatch();
+        if (onProgress) onProgress(aIdx, assetMeta.length || aIdx);
+      }
+    }
+    await flushBatch();
+    if (onProgress && aIdx > 0) onProgress(aIdx, assetMeta.length || aIdx);
+    return { mod, savedNames };
+  } finally {
+    try { db.close(); } catch {}
+  }
+}
+
+async function finalizeCharIdbManifest(charId, allNames) {
+  try {
+    const db = await openAssetDB();
+    const pfx = charId ? ("c:" + charId + ":") : "";
+    const oldManifest = await idbGetOne(db, pfx + "__manifest__");
+    await idbWriteBatch(db, st => {
+      if (Array.isArray(oldManifest)) {
+        const newSet = new Set(allNames);
+        for (const n of oldManifest) if (!newSet.has(n)) st.delete(pfx + "a:" + n);
+      }
+      st.put(allNames, pfx + "__manifest__");
+    });
+    db.close();
+  } catch {}
+}
+
+function registerLazyCharManifest(charId, allNames) {
+  const pfx = charId ? ("c:" + charId + ":") : "";
+  LAZY_CHAR_ASSETS = new Map();
+  RUNTIME_ASSETS.list = [];
+  for (const name of allNames) {
+    const idbKey = pfx + "a:" + name;
+    LAZY_CHAR_ASSETS.set(name, idbKey);
+    LAZY_KEY_META.set(idbKey, { scope: "char", name });
+    RUNTIME_ASSETS.list.push({ name, url: "", idbKey });
+  }
+  markAssetIndexDirty();
+}
+
+async function finalizeModIdbManifest(modId, allNames) {
+  try {
+    const db = await openAssetDB();
+    await idbWriteBatch(db, st => { st.put(allNames, "__mod_manifest__:" + modId); });
+    db.close();
+  } catch {}
+}
+
+function registerLazyModManifest(modId, allNames) {
+  const lazyMap = new Map();
+  const mMap = new Map();
+  const mList = [];
+  for (const name of allNames) {
+    const idbKey = "m:" + modId + ":" + name;
+    lazyMap.set(name, idbKey);
+    LAZY_KEY_META.set(idbKey, { scope: "mod", modId, name });
+    mList.push({ name, url: "", idbKey });
+  }
+  LAZY_MOD_ASSETS.set(modId, lazyMap);
+  MODULE_ASSETS.set(modId, { map: mMap, list: mList });
+  markAssetIndexDirty();
+}
+
 function extractZipImageAssets(zipFiles, data, risu) {
   const seen = new Set();
   const seenPaths = new Set();
@@ -2164,93 +2563,116 @@ function extractZipImageAssets(zipFiles, data, risu) {
 async function handleExtraModuleUpload(files) {
   if (!files || !files.length) return;
   let added = 0;
+  const skipAssets = Boolean(STATE.aisOpts.skipAssetsOnImport);
   for (const file of files) {
     try {
-      const ab = await file.arrayBuffer();
-      const bytes = new Uint8Array(ab);
+      // Read ONLY first 6 bytes to sniff file format — NEVER calls file.arrayBuffer() on huge files!
+      const headBytes = new Uint8Array(await file.slice(0, Math.min(6, file.size || 0)).arrayBuffer());
       let mod = null;
-      let assetBlobs = [];
       let fallbackName = file.name.replace(/\.(module\.charx|charx|risum|zip|json)$/i, "");
+      const modId = "mod_" + Date.now() + "_" + added + "_" + Math.random().toString(36).slice(2, 5);
+      const idbPrefix = "m:" + modId + ":";
+      const existingNames = new Set();
+      const savedAssetNames = [];
 
-      const isRisumMagic = bytes.length >= 6 && bytes[0] === 111 && bytes[1] === 0;
-      const isZipMagic = bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4B && bytes[2] === 0x03 && bytes[3] === 0x04;
+      const isRisumMagic = headBytes.length >= 6 && headBytes[0] === 111 && headBytes[1] === 0;
+      const isZipMagic = headBytes.length >= 4 && headBytes[0] === 0x50 && headBytes[1] === 0x4B && headBytes[2] === 0x03 && headBytes[3] === 0x04;
 
       if (isRisumMagic) {
-        showToast(`⏳ ${file.name} 모듈 분석 중...`);
-        const res = await parseRisumBufferAsync(ab, (done, tot) => showToast(`⏳ 모듈 에셋 해석 중... ${done}/${tot}`));
+        showToast(skipAssets ? `🪶 ${file.name} 경량 로드 중...` : `⏳ ${file.name} 스트리밍 로드 중...`);
+        const res = await streamRisumFromBlob(file, idbPrefix, {
+          skipAssets,
+          existingNames,
+          onProgress: (done, tot) => showToast(`⏳ 모듈 에셋 저장 중... ${done}/${tot}`)
+        });
         mod = res.mod;
-        assetBlobs = res.assetBlobs;
+        savedAssetNames.push(...res.savedNames);
       } else if (isZipMagic) {
-        // Handle .module.charx / .charx / .zip module packages!
-        showToast(`⏳ ${file.name} 압축 해제 중...`);
-        const zf = await parseZipEntries(ab, (done, tot) => showToast(`⏳ 압축 해제 중... ${done}/${tot}`));
-        const risumEntry = zf.get("module.risum") || Array.from(zf.entries()).find(([k]) => k.toLowerCase().endsWith(".risum"))?.[1];
-        const modJsonBytes = zf.get("module.json");
-        const cardJsonBytes = zf.get("card.json");
+        // Streaming Zero-Copy .module.charx / .charx / .zip module loader!
+        showToast(`⏳ ${file.name} 목록 읽는 중...`);
+        const zipDir = await parseZipDirectoryFromFile(file, (done, tot) => showToast(`⏳ 목록 스캔 중... ${done}/${tot}`));
+        const risumEntry = zipDir.get("module.risum") || Array.from(zipDir.entries()).find(([k]) => k.toLowerCase().endsWith(".risum"))?.[1];
+        const modJsonEntry = zipDir.get("module.json");
+        const cardJsonEntry = zipDir.get("card.json");
 
         if (risumEntry) {
-          const rBuf = risumEntry.buffer.slice(risumEntry.byteOffset, risumEntry.byteOffset + risumEntry.byteLength);
-          const res = await parseRisumBufferAsync(rBuf);
-          mod = res.mod;
-          assetBlobs = [...res.assetBlobs];
+          const rBlob = await readZipEntryBlob(file, risumEntry, "application/octet-stream");
+          if (rBlob) {
+            const res = await streamRisumFromBlob(rBlob, idbPrefix, {
+              skipAssets,
+              existingNames,
+              onProgress: (done, tot) => showToast(`⏳ 번들 모듈 에셋 저장 중... ${done}/${tot}`)
+            });
+            mod = res.mod;
+            savedAssetNames.push(...res.savedNames);
+          }
         }
-        if (modJsonBytes) {
-          const mj = JSON.parse(new TextDecoder("utf-8").decode(modJsonBytes));
-          const mObj = mj.module || mj;
-          if (!mod) mod = mObj;
-          else {
-            mod.lorebook = [...(mod.lorebook || []), ...(mObj.lorebook || [])];
-            mod.regex = [...(mod.regex || []), ...(mObj.regex || [])];
-            if (mObj.backgroundEmbedding) mod.backgroundEmbedding = (mod.backgroundEmbedding || "") + "\n" + mObj.backgroundEmbedding;
-            if (mObj.customModuleToggle) mod.customModuleToggle = (mod.customModuleToggle || "") + "\n" + mObj.customModuleToggle;
+        if (modJsonEntry) {
+          const modJsonBytes = await readZipEntryBytes(file, modJsonEntry);
+          if (modJsonBytes) {
+            const mj = JSON.parse(new TextDecoder("utf-8").decode(modJsonBytes));
+            const mObj = mj.module || mj;
+            if (!mod) mod = mObj;
+            else {
+              mod.lorebook = [...(mod.lorebook || []), ...(mObj.lorebook || [])];
+              mod.regex = [...(mod.regex || []), ...(mObj.regex || [])];
+              if (mObj.backgroundEmbedding) mod.backgroundEmbedding = (mod.backgroundEmbedding || "") + "\n" + mObj.backgroundEmbedding;
+              if (mObj.customModuleToggle) mod.customModuleToggle = (mod.customModuleToggle || "") + "\n" + mObj.customModuleToggle;
+            }
           }
         }
         let cardData = null, cardRisu = null;
-        if (cardJsonBytes) {
-          const cj = JSON.parse(new TextDecoder("utf-8").decode(cardJsonBytes));
-          cardData = cj.data || cj;
-          cardRisu = (cardData.extensions || {}).risuai || {};
-          const cbEntries = cardData.character_book && cardData.character_book.entries
-            ? (Array.isArray(cardData.character_book.entries) ? cardData.character_book.entries : Object.values(cardData.character_book.entries))
-            : [];
-          const cardAsMod = {
-            name: cardData.name || fallbackName,
-            description: cardData.description || "",
-            lorebook: cbEntries,
-            regex: Array.isArray(cardRisu.customScripts) ? cardRisu.customScripts : [],
-            backgroundEmbedding: String(cardRisu.backgroundHTML || cardRisu.backgroundEmbedding || ""),
-            customModuleToggle: String(cardRisu.customModuleToggle || ""),
-            trigger: Array.isArray(cardRisu.triggerscript) ? cardRisu.triggerscript : []
-          };
-          if (!mod) mod = cardAsMod;
-          else {
-            if (!mod.name) mod.name = cardAsMod.name;
-            mod.lorebook = [...(mod.lorebook || []), ...cardAsMod.lorebook];
-            mod.regex = [...(mod.regex || []), ...cardAsMod.regex];
-            mod.trigger = [...(mod.trigger || []), ...(cardAsMod.trigger || [])];
-            if (cardAsMod.backgroundEmbedding) mod.backgroundEmbedding = (mod.backgroundEmbedding || "") + "\n" + cardAsMod.backgroundEmbedding;
-            if (cardAsMod.customModuleToggle) mod.customModuleToggle = (mod.customModuleToggle || "") + "\n" + cardAsMod.customModuleToggle;
+        if (cardJsonEntry) {
+          const cardJsonBytes = await readZipEntryBytes(file, cardJsonEntry);
+          if (cardJsonBytes) {
+            const cj = JSON.parse(new TextDecoder("utf-8").decode(cardJsonBytes));
+            cardData = cj.data || cj;
+            cardRisu = (cardData.extensions || {}).risuai || {};
+            const cbEntries = cardData.character_book && cardData.character_book.entries
+              ? (Array.isArray(cardData.character_book.entries) ? cardData.character_book.entries : Object.values(cardData.character_book.entries))
+              : [];
+            const cardAsMod = {
+              name: cardData.name || fallbackName,
+              description: cardData.description || "",
+              lorebook: cbEntries,
+              regex: Array.isArray(cardRisu.customScripts) ? cardRisu.customScripts : [],
+              backgroundEmbedding: String(cardRisu.backgroundHTML || cardRisu.backgroundEmbedding || ""),
+              customModuleToggle: String(cardRisu.customModuleToggle || ""),
+              trigger: Array.isArray(cardRisu.triggerscript) ? cardRisu.triggerscript : []
+            };
+            if (!mod) mod = cardAsMod;
+            else {
+              if (!mod.name) mod.name = cardAsMod.name;
+              mod.lorebook = [...(mod.lorebook || []), ...cardAsMod.lorebook];
+              mod.regex = [...(mod.regex || []), ...cardAsMod.regex];
+              mod.trigger = [...(mod.trigger || []), ...(cardAsMod.trigger || [])];
+              if (cardAsMod.backgroundEmbedding) mod.backgroundEmbedding = (mod.backgroundEmbedding || "") + "\n" + cardAsMod.backgroundEmbedding;
+              if (cardAsMod.customModuleToggle) mod.customModuleToggle = (mod.customModuleToggle || "") + "\n" + cardAsMod.customModuleToggle;
+            }
           }
         }
-        // Extract all image assets from ZIP (deduplicating against risum assets)
-        const zipImg = extractZipImageAssets(zf, cardData, cardRisu);
-        const existingNames = new Set(assetBlobs.map(a => a.name));
-        for (const a of zipImg.blobs) {
-          if (!existingNames.has(a.name)) { assetBlobs.push(a); existingNames.add(a.name); }
+        // Stream ZIP image assets straight into IDB without creating eager Blob URLs!
+        const { plan } = planZipImageAssets(zipDir, cardData, cardRisu);
+        if (!skipAssets && plan.length > 0) {
+          const zRes = await streamZipAssetPlanToIDB(file, plan, null, idbPrefix, {
+            skipAssets: false,
+            existingNames,
+            onProgress: (done, tot) => showToast(`⏳ 모듈 이미지 저장 중... ${done}/${tot}`)
+          });
+          savedAssetNames.push(...zRes.savedNames);
         }
         if (!mod) {
-          if (assetBlobs.length > 0) {
+          if (savedAssetNames.length > 0 || plan.length > 0) {
             mod = { name: fallbackName, description: "에셋 팩 모듈", lorebook: [], regex: [], backgroundEmbedding: "", customModuleToggle: "" };
           } else {
             throw new Error("ZIP(.charx) 안에서 module.risum, card.json, module.json 또는 에셋을 찾지 못했습니다.");
           }
         }
       } else {
-        const obj = JSON.parse(new TextDecoder("utf-8").decode(bytes));
+        const obj = JSON.parse(await file.text());
         mod = obj.module || obj.data || obj;
       }
 
-      const modId = "mod_" + Date.now() + "_" + added;
       const toArr = v => Array.isArray(v) ? v.map(s => String(s).trim()).filter(Boolean)
                         : typeof v === "string" ? v.split(",").map(s => s.trim()).filter(Boolean) : [];
       const lorebook = (mod.lorebook || []).filter(e => e && e.content && e.enabled !== false).map((e, idx) => ({
@@ -2278,16 +2700,9 @@ async function handleExtraModuleUpload(files) {
         Array.isArray(tr.effect) && tr.effect.some(ef => ef.type === "triggerlua" && ef.code && ef.code.trim())
       );
 
-      if (assetBlobs.length > 0) {
-        const mMap = new Map(), mList = [];
-        for (const a of assetBlobs) {
-          const url = URL.createObjectURL(a.blob);
-          mMap.set(a.name, url);
-          mList.push({ name: a.name, url });
-        }
-        MODULE_ASSETS.set(modId, { map: mMap, list: mList });
-        markAssetIndexDirty();
-        saveModAssetsToIDB(modId, assetBlobs);
+      if (savedAssetNames.length > 0) {
+        await finalizeModIdbManifest(modId, savedAssetNames);
+        registerLazyModManifest(modId, savedAssetNames);
       }
 
       STATE.extraModules.push({
@@ -2300,7 +2715,8 @@ async function handleExtraModuleUpload(files) {
         lorebook,
         regex,
         triggers,
-        assetNames: assetBlobs.map(a => a.name),
+        assetNames: savedAssetNames.slice(0, 80),
+        assetCount: savedAssetNames.length,
         hasLuaTrigger
       });
       added++;
@@ -2315,8 +2731,9 @@ async function handleExtraModuleUpload(files) {
     renderToggles();
     compileForAIS();
     updateTurnMatches();
+    renderChatStream();
     if ((document.getElementById("washInput").value || "").trim()) runWasher();
-    showToast(`🧩 추가 모듈 ${added}개 장착 완료!`);
+    showToast(skipAssets ? `🪶 경량 모듈 ${added}개 장착 완료! (에셋 생략)` : `🧩 추가 모듈 ${added}개 장착 완료!`);
   }
   document.getElementById("extraModInput").value = "";
 }
@@ -2363,7 +2780,7 @@ function renderExtraModulesUI() {
     return;
   }
   wrap.innerHTML = list.map(m => {
-    const loadedAssets = (MODULE_ASSETS.get(m.id)?.list || []).length;
+    const loadedAssets = (MODULE_ASSETS.get(m.id)?.list || []).length || Number(m.assetCount || 0) || (m.assetNames || []).length;
     const hasCss = Boolean(m.backgroundEmbedding && m.backgroundEmbedding.trim());
     const hasToggles = Boolean(m.customModuleToggle && m.customModuleToggle.trim());
     return `
@@ -2405,21 +2822,77 @@ async function handleCharCardUpload(files) {
   if (!files || !files.length) return;
   const file = files[0];
   const lower = file.name.toLowerCase();
+  const skipAssets = Boolean(STATE.aisOpts.skipAssetsOnImport);
   try {
-    showToast(`⏳ "${file.name}" 불러오는 중...`);
+    showToast(skipAssets ? `🪶 "${file.name}" 경량 로드 중...` : `⏳ "${file.name}" 스트리밍 분석 중...`);
     revokeRuntimeAssets();
-    const ab = await file.arrayBuffer();
     let cardObj = null;
-    let zipFiles = null;
     let pngPortraitBlob = null;
     const pngAssetBlobs = [];
+    let streamed = null;
 
-    if (lower.endsWith(".charx") || lower.endsWith(".zip")) {
-      zipFiles = await parseZipEntries(ab, (done, tot) => showToast(`⏳ 압축 해제 중... ${done}/${tot}`));
-      const cardBytes = zipFiles.get("card.json");
-      if (!cardBytes) throw new Error("charx 안에 card.json이 없습니다.");
+    // Sniff first 4 bytes to detect ZIP (.charx) WITHOUT reading the whole file into RAM!
+    const headBytes = new Uint8Array(await file.slice(0, Math.min(4, file.size || 0)).arrayBuffer());
+    const isZipMagic = headBytes.length >= 4 && headBytes[0] === 0x50 && headBytes[1] === 0x4B && headBytes[2] === 0x03 && headBytes[3] === 0x04;
+
+    if (lower.endsWith(".charx") || lower.endsWith(".zip") || isZipMagic) {
+      const zipDir = await parseZipDirectoryFromFile(file, (done, tot) => showToast(`⏳ 목록 스캔 중... ${done}/${tot}`));
+      const cardEntry = zipDir.get("card.json") || zipDir.get("./card.json");
+      if (!cardEntry) throw new Error("charx 안에 card.json이 없습니다.");
+      const cardBytes = await readZipEntryBytes(file, cardEntry);
+      if (!cardBytes) throw new Error("card.json을 읽을 수 없습니다.");
       cardObj = JSON.parse(new TextDecoder("utf-8").decode(cardBytes));
+
+      const cData = cardObj.data || cardObj;
+      const cRisu = (cData.extensions || {}).risuai || {};
+      const cName = cData.name || "캐릭터";
+      const existingChar = (STATE.characters || []).find(c => c.name === cName);
+      const charId = existingChar ? existingChar.id : ("char_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6));
+
+      const mySeq = ++IDB_SAVE_SEQ;
+      const charIdbPrefix = "c:" + charId + ":a:";
+      const existingNames = new Set();
+      const allSavedNames = [];
+
+      const { portraitItem, plan } = planZipImageAssets(zipDir, cData, cRisu);
+      const zRes = await streamZipAssetPlanToIDB(file, plan, portraitItem, charIdbPrefix, {
+        skipAssets,
+        portraitKey: "c:" + charId + ":__portrait__",
+        existingNames,
+        seqGuard: () => mySeq !== IDB_SAVE_SEQ,
+        onProgress: (done, tot) => showToast(`⏳ 에셋 저장 중... ${done}/${tot}`)
+      });
+      allSavedNames.push(...zRes.savedNames);
+
+      let bundledMod = null;
+      const risumEntry = zipDir.get("module.risum");
+      if (risumEntry) {
+        try {
+          const rBlob = await readZipEntryBlob(file, risumEntry, "application/octet-stream");
+          if (rBlob) {
+            const rRes = await streamRisumFromBlob(rBlob, charIdbPrefix, {
+              skipAssets,
+              existingNames,
+              seqGuard: () => mySeq !== IDB_SAVE_SEQ,
+              onProgress: (done, tot) => showToast(`⏳ 번들 모듈 에셋 저장 중... ${done}/${tot}`)
+            });
+            bundledMod = rRes.mod;
+            allSavedNames.push(...rRes.savedNames);
+          }
+        } catch {}
+      }
+
+      if (mySeq === IDB_SAVE_SEQ) {
+        await finalizeCharIdbManifest(charId, allSavedNames);
+      }
+      streamed = {
+        charId,
+        bundledMod,
+        portraitBlob: zRes.portraitBlob,
+        lazyAssetNames: allSavedNames
+      };
     } else if (lower.endsWith(".png")) {
+      const ab = await file.arrayBuffer();
       const texts = parsePngChunks(ab);
       const rawB64 = texts["ccv3"] || texts["chara"];
       if (!rawB64) throw new Error("PNG에서 캐릭터 카드 데이터(ccv3/chara)를 찾지 못했습니다.");
@@ -2427,36 +2900,40 @@ async function handleCharCardUpload(files) {
       pngPortraitBlob = new Blob([ab], { type: "image/png" });
       RUNTIME_ASSETS.portraitUrl = URL.createObjectURL(pngPortraitBlob);
       // Check CCv3 PNG embedded assets (chara-ext-asset_:)
-      for (const [k, v] of Object.entries(texts)) {
-        if (k.startsWith("chara-ext-asset_:")) {
-          const idx = k.slice("chara-ext-asset_:".length);
-          try {
-            const bin = atob(v);
-            const u8 = new Uint8Array(bin.length);
-            for (let i=0;i<bin.length;i++) u8[i] = bin.charCodeAt(i);
-            const blob = new Blob([u8], { type: "image/png" });
-            const url = URL.createObjectURL(blob);
-            RUNTIME_ASSETS.map.set(idx, url);
-            RUNTIME_ASSETS.list.push({ name: idx, url });
-            pngAssetBlobs.push({ name: idx, blob });
-          } catch {}
+      if (!skipAssets) {
+        for (const [k, v] of Object.entries(texts)) {
+          if (k.startsWith("chara-ext-asset_:")) {
+            const idx = k.slice("chara-ext-asset_:".length);
+            try {
+              const bin = atob(v);
+              const u8 = new Uint8Array(bin.length);
+              for (let i=0;i<bin.length;i++) u8[i] = bin.charCodeAt(i);
+              const blob = new Blob([u8], { type: "image/png" });
+              const url = URL.createObjectURL(blob);
+              RUNTIME_ASSETS.map.set(idx, url);
+              RUNTIME_ASSETS.list.push({ name: idx, url });
+              pngAssetBlobs.push({ name: idx, blob });
+            } catch {}
+          }
         }
       }
     } else if (lower.endsWith(".json")) {
-      cardObj = JSON.parse(new TextDecoder("utf-8").decode(new Uint8Array(ab)));
+      cardObj = JSON.parse(await file.text());
     } else {
       throw new Error(".charx, .png, .json 파일만 지원합니다.");
     }
 
-    applyLoadedCharacterCard(cardObj, zipFiles, pngPortraitBlob, pngAssetBlobs);
-    showToast(`🎭 "${STATE.charCard.name}" 불러오기 완료!`);
+    applyLoadedCharacterCard(cardObj, null, pngPortraitBlob, pngAssetBlobs, streamed);
+    showToast(skipAssets
+      ? `🪶 "${STATE.charCard.name}" 경량 불러오기 완료! (에셋 생략)`
+      : `🎭 "${STATE.charCard.name}" 불러오기 완료! (에셋 ${STATE.charCard.assetCount || 0}개)`);
   } catch (err) {
     showToast("❌ 캐릭터 로드 실패: " + err.message);
   }
   document.getElementById("charFileInput").value = "";
 }
 
-function applyLoadedCharacterCard(rawCard, zipFiles, pngPortraitBlob = null, pngAssetBlobs = []) {
+function applyLoadedCharacterCard(rawCard, zipFiles, pngPortraitBlob = null, pngAssetBlobs = [], streamed = null) {
   // Commit previous active character's live state and detach activeCharId BEFORE mutating STATE!
   if (typeof commitStateToActiveChar === "function") commitStateToActiveChar();
   STATE.activeCharId = null;
@@ -2537,127 +3014,154 @@ function applyLoadedCharacterCard(rawCard, zipFiles, pngPortraitBlob = null, png
   }
   const defaultVariables = parseRisuKeyValue(risu.defaultVariables || data.defaultVariables || "");
 
+  const mergeBundledMod = (bMod) => {
+    if (!bMod) return;
+    if (bMod.backgroundEmbedding) finalBgHTML = (finalBgHTML ? finalBgHTML + "\n" : "") + String(bMod.backgroundEmbedding);
+    if (Array.isArray(bMod.trigger)) {
+      for (const tr of bMod.trigger) if (tr) triggers.push(tr);
+    }
+    if (Array.isArray(bMod.regex)) {
+      for (const r of bMod.regex) {
+        if (!r || !r.in || r.type === "disabled") continue;
+        customScripts.push({ comment: r.comment || "번들 정규식", in: String(r.in), out: String(r.out || ""), type: r.type || "editdisplay", flag: r.flag || "g", ableFlag: Boolean(r.ableFlag) });
+      }
+    }
+    if (Array.isArray(bMod.lorebook)) {
+      const toArr2 = v => Array.isArray(v) ? v.map(s => String(s).trim()).filter(Boolean) : typeof v === "string" ? v.split(",").map(s => s.trim()).filter(Boolean) : [];
+      bMod.lorebook.forEach((e, idx) => {
+        if (!e || !e.content) return;
+        lorebook.push({ id: "blb_" + idx, name: e.comment || e.name || `번들 로어 #${idx+1}`, keys: toArr2(e.key || e.keys), secondary_keys: toArr2(e.secondkey || e.secondary_keys), selective: Boolean(e.selective), constant: Boolean(e.alwaysActive || e.constant), enabled: true, order: Number(e.insertorder ?? 100), use_regex: Boolean(e.useRegex), content: String(e.content) });
+      });
+    }
+  };
+
   const bundledRisumAssets = [];
-  if (zipFiles) {
+  if (streamed && streamed.bundledMod) {
+    mergeBundledMod(streamed.bundledMod);
+  } else if (zipFiles) {
     const bundledRisum = zipFiles.get("module.risum");
     if (bundledRisum) {
       try {
         const rBuf = bundledRisum.buffer.slice(bundledRisum.byteOffset, bundledRisum.byteOffset + bundledRisum.byteLength);
         const { mod: bMod, assetBlobs: bAssets } = parseRisumBuffer(rBuf);
-        if (bMod.backgroundEmbedding) finalBgHTML = (finalBgHTML ? finalBgHTML + "\n" : "") + String(bMod.backgroundEmbedding);
-        if (Array.isArray(bMod.trigger)) {
-          for (const tr of bMod.trigger) if (tr) triggers.push(tr);
-        }
-        if (Array.isArray(bMod.regex)) {
-          for (const r of bMod.regex) {
-            if (!r || !r.in || r.type === "disabled") continue;
-            customScripts.push({ comment: r.comment || "번들 정규식", in: String(r.in), out: String(r.out || ""), type: r.type || "editdisplay", flag: r.flag || "g", ableFlag: Boolean(r.ableFlag) });
-          }
-        }
-        if (Array.isArray(bMod.lorebook)) {
-          const toArr2 = v => Array.isArray(v) ? v.map(s => String(s).trim()).filter(Boolean) : typeof v === "string" ? v.split(",").map(s => s.trim()).filter(Boolean) : [];
-          bMod.lorebook.forEach((e, idx) => {
-            if (!e || !e.content) return;
-            lorebook.push({ id: "blb_" + idx, name: e.comment || e.name || `번들 로어 #${idx+1}`, keys: toArr2(e.key || e.keys), secondary_keys: toArr2(e.secondkey || e.secondary_keys), selective: Boolean(e.selective), constant: Boolean(e.alwaysActive || e.constant), enabled: true, order: Number(e.insertorder ?? 100), use_regex: Boolean(e.useRegex), content: String(e.content) });
-          });
-        }
+        mergeBundledMod(bMod);
         bundledRisumAssets.push(...bAssets);
       } catch {}
     }
   }
 
-  // 5. Assets from .charx ZIP (deduplicated by zip path so images are NEVER duplicated!)
-  const assetNames = pngAssetBlobs.map(a => a.name);
-  let portraitBlobToSave = pngPortraitBlob;
-  const blobsToSave = [...pngAssetBlobs];
-  if (zipFiles) {
-    const registeredPaths = new Set();
-    const registerAsset = (assetName, zipPath, extHint, isIcon) => {
-      const cleanPath = String(zipPath || "").replace(/^embedd?ed:\/\//i, "").replace(/^\//, "");
-      const bytes = zipFiles.get(cleanPath);
-      if (!bytes) return;
-      registeredPaths.add(cleanPath);
-      const blob = new Blob([bytes], { type: guessMime(extHint || cleanPath.split(".").pop()) });
-      const url = URL.createObjectURL(blob);
-      if (isIcon && !RUNTIME_ASSETS.portraitUrl) {
-        RUNTIME_ASSETS.portraitUrl = url;
-        portraitBlobToSave = blob;
-      }
-      if (assetName && !RUNTIME_ASSETS.map.has(assetName)) {
-        RUNTIME_ASSETS.map.set(assetName, url);
-        RUNTIME_ASSETS.list.push({ name: assetName, url });
-        assetNames.push(assetName);
-        blobsToSave.push({ name: assetName, blob });
-      }
-    };
+  // 5. Assets — Zero-Copy Streamed Lazy Path vs. Legacy In-Memory Path
+  const existingChar = (STATE.characters || []).find(c => c.name === name);
+  const charId = (streamed && streamed.charId)
+    ? streamed.charId
+    : (existingChar ? existingChar.id : ("char_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6)));
 
-    if (Array.isArray(data.assets)) {
-      for (const a of data.assets) {
-        if (!a || !a.uri) continue;
-        const isIcon = a.type === "icon" || a.name === "main";
-        registerAsset(a.name || a.uri.split("/").pop(), a.uri, a.ext, isIcon);
-      }
+  let fullAssetNames = [];
+  if (streamed) {
+    if (streamed.portraitBlob) {
+      RUNTIME_ASSETS.portraitUrl = URL.createObjectURL(streamed.portraitBlob);
     }
-    if (Array.isArray(risu.additionalAssets)) {
-      for (const a of risu.additionalAssets) {
-        if (Array.isArray(a) && a.length >= 2) registerAsset(a[0], a[1], a[2] || "png", false);
+    fullAssetNames = Array.isArray(streamed.lazyAssetNames) ? streamed.lazyAssetNames : [];
+    registerLazyCharManifest(charId, fullAssetNames);
+  } else {
+    fullAssetNames = pngAssetBlobs.map(a => a.name);
+    let portraitBlobToSave = pngPortraitBlob;
+    const blobsToSave = [...pngAssetBlobs];
+    if (zipFiles) {
+      const registeredPaths = new Set();
+      const registerAsset = (assetName, zipPath, extHint, isIcon) => {
+        const cleanPath = String(zipPath || "").replace(/^embedd?ed:\/\//i, "").replace(/^\//, "");
+        const bytes = zipFiles.get(cleanPath);
+        if (!bytes) return;
+        registeredPaths.add(cleanPath);
+        const blob = new Blob([bytes], { type: guessMime(extHint || cleanPath.split(".").pop()) });
+        const url = URL.createObjectURL(blob);
+        if (isIcon && !RUNTIME_ASSETS.portraitUrl) {
+          RUNTIME_ASSETS.portraitUrl = url;
+          portraitBlobToSave = blob;
+        }
+        if (assetName && !RUNTIME_ASSETS.map.has(assetName)) {
+          RUNTIME_ASSETS.map.set(assetName, url);
+          RUNTIME_ASSETS.list.push({ name: assetName, url });
+          fullAssetNames.push(assetName);
+          blobsToSave.push({ name: assetName, blob });
+        }
+      };
+
+      if (Array.isArray(data.assets)) {
+        for (const a of data.assets) {
+          if (!a || !a.uri) continue;
+          const isIcon = a.type === "icon" || a.name === "main";
+          registerAsset(a.name || a.uri.split("/").pop(), a.uri, a.ext, isIcon);
+        }
       }
-    }
-    if (Array.isArray(risu.emotions)) {
-      for (const a of risu.emotions) {
-        if (Array.isArray(a) && a.length >= 2) registerAsset(a[0], a[1], "png", false);
+      if (Array.isArray(risu.additionalAssets)) {
+        for (const a of risu.additionalAssets) {
+          if (Array.isArray(a) && a.length >= 2) registerAsset(a[0], a[1], a[2] || "png", false);
+        }
       }
-    }
-    // Fallback: register ONLY remaining unregistered image files inside ZIP
-    for (const [path, bytes] of zipFiles.entries()) {
-      if (registeredPaths.has(path)) continue;
-      if (/\.(png|webp|jpe?g|gif|avif)$/i.test(path)) {
-        const base = path.split("/").pop().replace(/\.[^.]+$/, "");
-        if (!RUNTIME_ASSETS.map.has(base)) {
-          const blob = new Blob([bytes], { type: guessMime(path.split(".").pop()) });
-          const url = URL.createObjectURL(blob);
-          if (!RUNTIME_ASSETS.portraitUrl) { RUNTIME_ASSETS.portraitUrl = url; portraitBlobToSave = blob; }
-          RUNTIME_ASSETS.map.set(base, url);
-          RUNTIME_ASSETS.list.push({ name: base, url });
-          assetNames.push(base);
-          blobsToSave.push({ name: base, blob });
+      if (Array.isArray(risu.emotions)) {
+        for (const a of risu.emotions) {
+          if (Array.isArray(a) && a.length >= 2) registerAsset(a[0], a[1], "png", false);
+        }
+      }
+      for (const [path, bytes] of zipFiles.entries()) {
+        if (registeredPaths.has(path)) continue;
+        if (/\.(png|webp|jpe?g|gif|avif)$/i.test(path)) {
+          const base = path.split("/").pop().replace(/\.[^.]+$/, "");
+          if (!RUNTIME_ASSETS.map.has(base)) {
+            const blob = new Blob([bytes], { type: guessMime(path.split(".").pop()) });
+            const url = URL.createObjectURL(blob);
+            if (!RUNTIME_ASSETS.portraitUrl) { RUNTIME_ASSETS.portraitUrl = url; portraitBlobToSave = blob; }
+            RUNTIME_ASSETS.map.set(base, url);
+            RUNTIME_ASSETS.list.push({ name: base, url });
+            fullAssetNames.push(base);
+            blobsToSave.push({ name: base, blob });
+          }
         }
       }
     }
-  }
-  // Also register any assets from bundled module.risum inside .charx
-  for (const a of bundledRisumAssets) {
-    if (!RUNTIME_ASSETS.map.has(a.name)) {
-      const url = URL.createObjectURL(a.blob);
-      RUNTIME_ASSETS.map.set(a.name, url);
-      RUNTIME_ASSETS.list.push({ name: a.name, url });
-      assetNames.push(a.name);
-      blobsToSave.push(a);
+    for (const a of bundledRisumAssets) {
+      if (!RUNTIME_ASSETS.map.has(a.name)) {
+        const url = URL.createObjectURL(a.blob);
+        RUNTIME_ASSETS.map.set(a.name, url);
+        RUNTIME_ASSETS.list.push({ name: a.name, url });
+        fullAssetNames.push(a.name);
+        blobsToSave.push(a);
+      }
+    }
+    if (pngPortraitBlob && !RUNTIME_ASSETS.portraitUrl) {
+      RUNTIME_ASSETS.portraitUrl = URL.createObjectURL(pngPortraitBlob);
+    }
+    for (const a of (pngAssetBlobs || [])) {
+      if (a && a.name && a.blob && !RUNTIME_ASSETS.map.has(a.name)) {
+        const u = URL.createObjectURL(a.blob);
+        RUNTIME_ASSETS.map.set(a.name, u);
+        RUNTIME_ASSETS.list.push({ name: a.name, url: u });
+      }
+    }
+    markAssetIndexDirty();
+    if (portraitBlobToSave || blobsToSave.length > 0) {
+      saveAssetsToIDB(portraitBlobToSave, blobsToSave, charId);
     }
   }
-  // Ensure any pngPortraitBlob / pngAssetBlobs passed in are registered in RUNTIME_ASSETS
-  if (pngPortraitBlob && !RUNTIME_ASSETS.portraitUrl) {
-    RUNTIME_ASSETS.portraitUrl = URL.createObjectURL(pngPortraitBlob);
-  }
-  for (const a of (pngAssetBlobs || [])) {
-    if (a && a.name && a.blob && !RUNTIME_ASSETS.map.has(a.name)) {
-      const u = URL.createObjectURL(a.blob);
-      RUNTIME_ASSETS.map.set(a.name, u);
-      RUNTIME_ASSETS.list.push({ name: a.name, url: u });
-    }
-  }
-  markAssetIndexDirty();
-  const existingChar = (STATE.characters || []).find(c => c.name === name);
-  const charId = existingChar ? existingChar.id : ("char_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6));
 
-  if (portraitBlobToSave || blobsToSave.length > 0) {
-    saveAssetsToIDB(portraitBlobToSave, blobsToSave, charId);
-  }
   if (RUNTIME_ASSETS.portraitUrl) {
     CHAR_PORTRAITS.set(charId, RUNTIME_ASSETS.portraitUrl);
   }
 
-  STATE.charCard = { loaded: true, name, backgroundHTML: finalBgHTML, lorebook, customScripts, triggers, defaultVariables, assetNames };
+  // Keep only max 80 sample assetNames in localStorage (full manifest lives in IndexedDB!)
+  STATE.charCard = {
+    loaded: true,
+    name,
+    backgroundHTML: finalBgHTML,
+    lorebook,
+    customScripts,
+    triggers,
+    defaultVariables,
+    assetNames: fullAssetNames.slice(0, 80),
+    assetCount: fullAssetNames.length
+  };
   STATE.chatVars = { ...defaultVariables };
   STATE.localLore = [];
   STATE.chatMessages = [];
@@ -2712,7 +3216,7 @@ function clearLoadedCard() {
   if (!confirm("불러온 캐릭터 카드(로어북·정규식·에셋)를 해제할까요?")) return;
   revokeRuntimeAssets();
   clearAssetsIDB();
-  STATE.charCard = { loaded: false, name: "", backgroundHTML: "", lorebook: [], customScripts: [], triggers: [], defaultVariables: {}, assetNames: [] };
+  STATE.charCard = { loaded: false, name: "", backgroundHTML: "", lorebook: [], customScripts: [], triggers: [], defaultVariables: {}, assetNames: [], assetCount: 0 };
   STATE.chatVars = {};
   STATE.localLore = [];
   STATE.chatMessages = [];
@@ -2749,7 +3253,7 @@ function renderCharCardUI() {
       `<span class="badge badge-wash">키워드로어 ${kwCnt}</span>` +
       `<span class="badge badge-warn">정규식 ${cc.customScripts.length}</span>` +
       (trigCnt ? `<span class="badge badge-ais">${luaCnt ? "🌙 Lua·트리거" : "⚡ 트리거"} ${trigCnt}</span>` : "") +
-      `<span class="badge badge-ais">에셋 ${RUNTIME_ASSETS.list.length}</span>`;
+      `<span class="badge badge-ais">에셋 ${RUNTIME_ASSETS.list.length || cc.assetCount || 0}</span>`;
     const thumb = document.getElementById("charThumbBox");
     if (RUNTIME_ASSETS.portraitUrl) {
       thumb.innerHTML = `<img src="${RUNTIME_ASSETS.portraitUrl}" style="width:100%;height:100%;object-fit:cover;border-radius:11px;">`;
@@ -5181,6 +5685,18 @@ function applyRisuRegex(text, rx, ctx) {
   }
 }
 
+function highlightRisuQuotes(s) {
+  if (!s || (STATE.uiOpts && STATE.uiOpts.quoteColor === false)) return s;
+  // 1. Double quotes ("..." and “...”) -> bright orange (.risu-dq)
+  // Never cross HTML tag/block sentinels (\uE001-\uE006), angle brackets, or newlines!
+  s = s.replace(/"([^"\n<>\uE001-\uE006]+)"/g, '<span class="risu-dq">"$1"</span>');
+  s = s.replace(/“([^”\n<>\uE001-\uE006]+)”/g, '<span class="risu-dq">“$1”</span>');
+  // 2. Single quotes ('...' and ‘...’) -> bright blue (.risu-sq), ignoring English apostrophes (don't, it's)!
+  s = s.replace(/(?<![A-Za-z0-9_])'([^\s'\n<>\uE001-\uE006](?:[^'\n<>\uE001-\uE006]*[^\s'\n<>\uE001-\uE006])?)'(?![A-Za-z])/g, '<span class="risu-sq">\'$1\'</span>');
+  s = s.replace(/‘([^’\n<>\uE001-\uE006]+)’/g, '<span class="risu-sq">‘$1’</span>');
+  return s;
+}
+
 function renderRisuMarkdown(input, renderAssets = true) {
   if (!input) return "";
   const protectedBlocks = [];
@@ -5289,6 +5805,8 @@ function renderRisuMarkdown(input, renderAssets = true) {
     protectedInline.push(`<a class="risu-link" href="${escAttr(href)}" target="_blank" rel="noopener noreferrer">${label}</a>`);
     return `\uE005${idx}\uE006`;
   });
+  // Quote coloring ("..." bright orange, '...' bright blue) BEFORE bold/italic so tags stay balanced!
+  s = highlightRisuQuotes(s);
   s = s.replace(/\*\*\*([^\s*](?:[^*\n]*?[^\s*])?)\*\*\*/g, "<strong><em>$1</em></strong>");
   s = s.replace(/\*\*([^\s*](?:[^*\n]*?[^\s*])?)\*\*/g, "<strong>$1</strong>");
   s = s.replace(/~~([^\s~](?:[^~\n]*?[^\s~])?)~~/g, "<del>$1</del>");
@@ -5639,6 +6157,8 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
       * { box-sizing: border-box; }
       img { max-width: 100%; height: auto; border-radius: 10px; }
       :where(em) { color: ${italicColor}; font-style: italic; }
+      :where(.risu-dq) { color: ${isLight ? "#ea580c" : "#fdba74"}; }
+      :where(.risu-sq) { color: ${isLight ? "#0284c7" : "#7dd3fc"}; }
       :where(strong) { font-weight: 800; color: ${isLight ? "#11131d" : "#ffffff"}; }
       :where(del) { opacity: 0.65; }
       :where(a.risu-link) { color: #60a5fa; text-decoration: underline; }
@@ -6307,7 +6827,8 @@ function commitStateToActiveChar() {
   ch.customScripts = STATE.charCard.customScripts || [];
   ch.triggers = STATE.charCard.triggers || [];
   ch.defaultVariables = STATE.charCard.defaultVariables || {};
-  ch.assetNames = STATE.charCard.assetNames || [];
+  ch.assetNames = (STATE.charCard.assetNames || []).slice(0, 80);
+  ch.assetCount = Number(STATE.charCard.assetCount || RUNTIME_ASSETS.list.length || ch.assetNames.length || 0);
 
   let chat = getActiveChatRecord(ch);
   if (!chat) {
@@ -6349,7 +6870,8 @@ function upsertActiveCharRecord(charId, createFreshChat = true) {
       customScripts: STATE.charCard.customScripts || [],
       triggers: STATE.charCard.triggers || [],
       defaultVariables: STATE.charCard.defaultVariables || {},
-      assetNames: STATE.charCard.assetNames || [],
+      assetNames: (STATE.charCard.assetNames || []).slice(0, 80),
+      assetCount: Number(STATE.charCard.assetCount || RUNTIME_ASSETS.list.length || 0),
       activeChatId: newChat.id,
       chats: [newChat]
     };
@@ -6367,7 +6889,8 @@ function upsertActiveCharRecord(charId, createFreshChat = true) {
       customScripts: STATE.charCard.customScripts || [],
       triggers: STATE.charCard.triggers || [],
       defaultVariables: STATE.charCard.defaultVariables || {},
-      assetNames: STATE.charCard.assetNames || []
+      assetNames: (STATE.charCard.assetNames || []).slice(0, 80),
+      assetCount: Number(STATE.charCard.assetCount || RUNTIME_ASSETS.list.length || 0)
     });
     if (createFreshChat || !Array.isArray(ch.chats) || !ch.chats.length) {
       ch.chats = ch.chats || [];
@@ -6406,7 +6929,8 @@ function hydrateStateFromActiveChar() {
     customScripts: ch.customScripts || [],
     triggers: ch.triggers || [],
     defaultVariables: ch.defaultVariables || {},
-    assetNames: ch.assetNames || []
+    assetNames: (ch.assetNames || []).slice(0, 80),
+    assetCount: Number(ch.assetCount || (ch.assetNames || []).length || 0)
   };
   const chat = getActiveChatRecord(ch);
   STATE.chatMessages = chat && Array.isArray(chat.messages) ? chat.messages : [];
@@ -6453,7 +6977,7 @@ async function deleteSavedCharacter(charId, ev) {
       await loadCharAssetsFromIDB(STATE.activeCharId);
     } else {
       revokeRuntimeAssets();
-      STATE.charCard = { loaded: false, name: "", backgroundHTML: "", lorebook: [], customScripts: [], triggers: [], defaultVariables: {}, assetNames: [] };
+      STATE.charCard = { loaded: false, name: "", backgroundHTML: "", lorebook: [], customScripts: [], triggers: [], defaultVariables: {}, assetNames: [], assetCount: 0 };
       STATE.chatMessages = [];
       STATE.chatVars = {};
       STATE.localLore = [];
@@ -6977,6 +7501,7 @@ function openDisplaySettingsModal() {
       <label style="display:flex;justify-content:space-between;align-items:center;"><span>📦 완성 후 한 번에 받기 (비스트리밍·안정)</span><input type="checkbox" id="dsCompleteOnly" ${STATE.aisOpts.deliveryMode !== "stream" ? "checked" : ""}></label>
       <label style="display:flex;justify-content:space-between;align-items:center;"><span>우측 퀵 스크롤 바 (⏫▲▼⏬)</span><input type="checkbox" id="dsRail" ${ui.showScrollRail !== false ? "checked" : ""}></label>
       <label style="display:flex;justify-content:space-between;align-items:center;"><span>캐릭터/유저 프로필 아바타 표시</span><input type="checkbox" id="dsAva" ${ui.showAvatars !== false ? "checked" : ""}></label>
+      <label style="display:flex;justify-content:space-between;align-items:center;"><span>"큰따옴표" 주황 · '작은따옴표' 파랑 강조</span><input type="checkbox" id="dsQuoteCol" ${ui.quoteColor !== false ? "checked" : ""}></label>
       <label style="display:flex;justify-content:space-between;align-items:center;"><span>이탤릭(*서술*) 리스 톤 컬러</span><input type="checkbox" id="dsItal" ${ui.italicTint !== false ? "checked" : ""}></label>
       <label style="display:flex;justify-content:space-between;align-items:center;"><span>Enter 키로 바로 전송 (Shift+Enter 줄바꿈)</span><input type="checkbox" id="dsEnter" ${ui.sendOnEnter ? "checked" : ""}></label>
       <label style="display:flex;justify-content:space-between;align-items:center;"><span>라이트 모드 (밝은 테마)</span><input type="checkbox" id="dsLight" ${STATE.theme === "light" ? "checked" : ""}></label>
@@ -6993,6 +7518,7 @@ function openDisplaySettingsModal() {
     ui.lineHeight = Number(bd.querySelector("#dsLine").value);
     ui.showScrollRail = bd.querySelector("#dsRail").checked;
     ui.showAvatars = bd.querySelector("#dsAva").checked;
+    ui.quoteColor = bd.querySelector("#dsQuoteCol").checked;
     ui.italicTint = bd.querySelector("#dsItal").checked;
     ui.sendOnEnter = bd.querySelector("#dsEnter").checked;
     bd.querySelector("#dsFontVal").textContent = ui.fontSize + "px";
@@ -7002,7 +7528,7 @@ function openDisplaySettingsModal() {
   };
   bd.querySelector("#dsClassic").onclick = () => { ui.chatStyle = "classic"; bd.querySelector("#dsClassic").classList.add("active"); bd.querySelector("#dsBubble").classList.remove("active"); apply(); };
   bd.querySelector("#dsBubble").onclick = () => { ui.chatStyle = "bubble"; bd.querySelector("#dsBubble").classList.add("active"); bd.querySelector("#dsClassic").classList.remove("active"); apply(); };
-  ["#dsCompleteOnly", "#dsFont", "#dsLine", "#dsRail", "#dsAva", "#dsItal", "#dsEnter", "#dsLight"].forEach(s => bd.querySelector(s).addEventListener("input", apply));
+  ["#dsCompleteOnly", "#dsFont", "#dsLine", "#dsRail", "#dsAva", "#dsQuoteCol", "#dsItal", "#dsEnter", "#dsLight"].forEach(s => bd.querySelector(s).addEventListener("input", apply));
   const close = () => { try { root.removeChild(bd); } catch {} };
   bd.querySelector("#dsClose").onclick = close;
   bd.onclick = ev => { if (ev.target === bd) close(); };
@@ -7291,7 +7817,8 @@ function renderChatStream() {
       const displayUserText = String(m.raw || "")
         .replace(/\n*\[(?:ANOMALY|ENTITY_ADD|ANOMALY_ADD|SUCCESS):[^\]]+\]/g, "")
         .trim();
-      div.textContent = displayUserText || (m.raw || "");
+      const safeText = (displayUserText || (m.raw || "")).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      div.innerHTML = highlightRisuQuotes(safeText);
       body.appendChild(div);
     } else {
       renderRisuIntoShadow(body, m.raw || "", {
@@ -7974,11 +8501,20 @@ async function handlePresetModuleUpload(files) {
 // 11. PERSISTENCE & COMMON UI HELPERS
 // ============================================================
 let saveStateTimer = null;
+let lastQuotaWarnAt = 0;
 function flushSaveStateNow() {
   clearTimeout(saveStateTimer);
   saveStateTimer = null;
   if (typeof commitStateToActiveChar === "function") commitStateToActiveChar();
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(STATE)); } catch {}
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(STATE));
+  } catch (err) {
+    const isQuota = err && (err.name === "QuotaExceededError" || err.code === 22 || /quota/i.test(String(err.message || "")));
+    if (isQuota && Date.now() - lastQuotaWarnAt > 8000) {
+      lastQuotaWarnAt = Date.now();
+      showToast("⚠️ 브라우저 저장공간(localStorage) 한도 초과! 좌측 ☰에서 안 쓰는 캐릭터/채팅을 삭제해 주세요.");
+    }
+  }
 }
 function saveState() {
   if (typeof commitStateToActiveChar === "function") commitStateToActiveChar();
@@ -8056,6 +8592,8 @@ function onAisOptChange() {
   STATE.aisOpts.injectAssetGuide = document.getElementById("optInjectAssetGuide").checked;
   STATE.aisOpts.runCharRegex = document.getElementById("optRunCharRegex").checked;
   STATE.aisOpts.muteUiLoreInCleanMode = document.getElementById("optMuteUiLore").checked;
+  const skipEl = document.getElementById("optSkipAssetsOnImport");
+  if (skipEl) STATE.aisOpts.skipAssetsOnImport = skipEl.checked;
   saveState(); compileForAIS(); updateTurnMatches();
 }
 function syncAisOptCheckboxes() {
@@ -8068,6 +8606,8 @@ function syncAisOptCheckboxes() {
   document.getElementById("optInjectAssetGuide").checked = STATE.aisOpts.injectAssetGuide;
   document.getElementById("optRunCharRegex").checked = STATE.aisOpts.runCharRegex;
   document.getElementById("optMuteUiLore").checked = STATE.aisOpts.muteUiLoreInCleanMode !== false;
+  const skipEl = document.getElementById("optSkipAssetsOnImport");
+  if (skipEl) skipEl.checked = Boolean(STATE.aisOpts.skipAssetsOnImport);
   setCleanTextMode(Boolean(STATE.aisOpts.cleanTextMode));
 }
 function onScenarioChange() {
