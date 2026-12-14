@@ -941,10 +941,10 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       <input type="file" id="charFileInput" accept=".charx,.png,.json,.zip" style="display:none;" onchange="handleCharCardUpload(this.files)">
       <div class="ais-opt" style="margin-top:8px; padding:8px 2px 4px; border-top:1px solid var(--border);">
         <div class="ais-opt-info">
-          <div class="ais-opt-name" style="font-size:12.5px;">🗜️ 에셋 자동 WebP 경량화 <span class="badge badge-ais">모바일 권장</span></div>
-          <div class="ais-opt-sub" style="font-size:11px;">160KB 이상 정적 PNG/JPG를 폰 화면에 맞게(최대 1024px WebP) 스트리밍 압축 저장해 <strong>용량·RAM을 5~10배 절감</strong>합니다. (움짤 GIF/WebP/APNG 원본 유지)</div>
+          <div class="ais-opt-name" style="font-size:12.5px;">🗜️ 용량 절감 WebP 압축 저장 <span class="badge badge-warn">느림 · 용량부족시</span></div>
+          <div class="ais-opt-sub" style="font-size:11px;"><strong>끄면 초고속 원본 스트리밍 저장(권장)</strong>. 폰 저장공간이 부족할 때만 켜세요(160KB+ PNG/JPG를 WebP로 5~8배 압축하지만 시간이 오래 걸립니다).</div>
         </div>
-        <label class="sw"><input type="checkbox" id="optCompressAssetsOnImport" checked onchange="onAisOptChange()"><span class="sw-track"></span></label>
+        <label class="sw"><input type="checkbox" id="optCompressAssetsOnImport" onchange="onAisOptChange()"><span class="sw-track"></span></label>
       </div>
       <div class="ais-opt" style="padding:6px 2px 2px;">
         <div class="ais-opt-info">
@@ -1445,7 +1445,7 @@ let STATE = {
     enableLuaEngine: true,
     deliveryMode: "complete", // "complete" (완성 후 한 번에) | "stream" (실시간 스트리밍)
     skipAssetsOnImport: false, // true = 🪶 대용량 경량 로드 (에셋 이미지 생략·프로필/로어/Lua만)
-    compressAssetsOnImport: true // true = 🗜️ 160KB+ 정적 PNG/JPG 자동 WebP 경량화 (용량/RAM 5~10배 절감)
+    compressAssetsOptIn: false // false(기본)=초고속 원본 스트리밍 | true=용량 절감 WebP 압축(느림)
   },
   uiOpts: {
     chatStyle: "classic", // "classic" (RisuAI full-width) | "bubble"
@@ -1795,7 +1795,17 @@ async function maybeCompressImageBlob(blob, enabled) {
   }
 }
 
-// Stream ZIP image plan directly from File slices into IndexedDB in memory-safe micro-batches!
+function fmtImportSpeed(doneBytes, totalBytes, startedAt) {
+  const elapsedSec = Math.max(0.2, (performance.now() - startedAt) / 1000);
+  const mbDone = doneBytes / (1024 * 1024);
+  const mbTot = totalBytes / (1024 * 1024);
+  const speed = mbDone / elapsedSec;
+  const totStr = mbTot >= 1024 ? (mbTot / 1024).toFixed(2) + "GB" : Math.round(mbTot) + "MB";
+  const doneStr = mbDone >= 1024 ? (mbDone / 1024).toFixed(2) + "GB" : Math.round(mbDone) + "MB";
+  return `${doneStr}/${totStr} · ${speed.toFixed(1)}MB/s`;
+}
+
+// Stream ZIP image plan directly from File slices into IndexedDB with pipelined relaxed 16MB batches!
 async function streamZipAssetPlanToIDB(file, plan, portraitItem, idbKeyPrefix, opts = {}) {
   const skipAssets = Boolean(opts.skipAssets);
   const compressAssets = Boolean(opts.compressAssets);
@@ -1823,33 +1833,39 @@ async function streamZipAssetPlanToIDB(file, plan, portraitItem, idbKeyPrefix, o
 
     const savedNames = [];
     const total = plan.length;
+    const totalEstBytes = plan.reduce((s, it) => s + Math.max(it.entry.compSize || 0, it.entry.uncompSize || 0), 0) || (file.size || 1);
+    const startedAt = performance.now();
     let processed = 0;
+    let doneBytes = 0;
+    let lastProgressAt = 0;
+    let prevWrite = null;
 
     let idx = 0;
     while (idx < total) {
       if (seqGuard && seqGuard()) break;
-      // Cap EVERY IDB transaction at <=4MB (both STORE & DEFLATE!) so Mojo IPC never spikes on huge PNG/GIFs!
+      // High-throughput pipelined batches: 64 items / 16MB for zero-copy STORE, 16 items / 12MB for DEFLATE!
       const isDefl = plan[idx].entry.method === 8;
-      const batchCap = isDefl ? 6 : 16;
+      const batchCap = compressAssets ? 8 : (isDefl ? 16 : 64);
+      const byteCap = compressAssets ? (4 * 1024 * 1024) : (isDefl ? (12 * 1024 * 1024) : (16 * 1024 * 1024));
       const chunk = [];
       let estBytes = 0;
       while (idx < total && chunk.length < batchCap) {
         const it = plan[idx++];
         if (existingNames.has(it.name)) { processed++; continue; }
         const itemBytes = Math.max(it.entry.uncompSize || 0, it.entry.compSize || 0);
-        if (chunk.length > 0 && estBytes + itemBytes > 4 * 1024 * 1024) {
+        if (chunk.length > 0 && estBytes + itemBytes > byteCap) {
           idx--;
           break;
         }
         chunk.push(it);
         estBytes += itemBytes;
-        if (estBytes >= 4 * 1024 * 1024) break;
+        if (estBytes >= byteCap) break;
       }
       if (!chunk.length) continue;
 
       const resolved = [];
       if (compressAssets) {
-        // Compress one-by-one to keep bitmap GPU/RAM flat (~4MB) on smartphones!
+        // Compress one-by-one to keep bitmap GPU/RAM flat (~4MB) on smartphones
         for (const it of chunk) {
           try {
             let blob = await readZipEntryBlob(file, it.entry, it.mime);
@@ -1876,14 +1892,27 @@ async function streamZipAssetPlanToIDB(file, plan, portraitItem, idbKeyPrefix, o
         }
       }
       processed += chunk.length;
+      doneBytes += estBytes;
+
+      // Double-buffered pipelining: wait for previous relaxed IDB write, then fire next write without blocking next read!
+      if (prevWrite) await prevWrite;
       if (toWrite.length) {
-        await idbWriteBatch(db, st => {
+        prevWrite = idbWriteBatch(db, st => {
           for (const item of toWrite) st.put(item.blob, idbKeyPrefix + item.name);
-        });
+        }, { relaxed: true });
+      } else {
+        prevWrite = null;
       }
-      if (onProgress) onProgress(Math.min(processed, total), total);
-      await new Promise(r => setTimeout(r, 8));
+
+      const now = performance.now();
+      if (onProgress && (now - lastProgressAt >= 280 || processed >= total)) {
+        lastProgressAt = now;
+        onProgress(Math.min(processed, total), total, fmtImportSpeed(doneBytes, totalEstBytes, startedAt));
+        await new Promise(r => setTimeout(r, 0));
+      }
     }
+    if (prevWrite) await prevWrite;
+    if (onProgress) onProgress(total, total, fmtImportSpeed(totalEstBytes, totalEstBytes, startedAt));
     return { portraitBlob, savedNames };
   } finally {
     try { db.close(); } catch {}
@@ -1993,10 +2022,16 @@ function idbGetOne(db, key) {
   });
 }
 
-function idbWriteBatch(db, opsFn) {
+function idbWriteBatch(db, opsFn, opts = null) {
   return new Promise((res, rej) => {
     try {
-      const tx = db.transaction(IDB_STORE, "readwrite");
+      let tx;
+      if (opts && opts.relaxed) {
+        try { tx = db.transaction(IDB_STORE, "readwrite", { durability: "relaxed" }); }
+        catch { tx = db.transaction(IDB_STORE, "readwrite"); }
+      } else {
+        tx = db.transaction(IDB_STORE, "readwrite");
+      }
       tx.oncomplete = () => res();
       tx.onerror = () => rej(tx.error || new Error("idb tx error"));
       tx.onabort = () => rej(tx.error || new Error("idb tx abort"));
@@ -2443,8 +2478,9 @@ async function parseRisumBufferAsync(ab, onProgress) {
 }
 
 // ============================================================
-// 1C-2. ZERO-COPY STREAMING .RISUM PARSER -> DIRECT INDEXEDDB
-// Never loads whole .risum into RAM! Peak RAM ~10-15MB even for 300MB+ modules!
+// 1C-2. HIGH-SPEED 16MB BUFFERED + PIPELINED .RISUM STREAMING -> INDEXEDDB
+// Reads 1.8GB+ .risum in 16MB sequential windows (~112 reads instead of 10,000 IPC calls!)
+// Overlaps CPU RPack decode with { durability: "relaxed" } IndexedDB writes! Peak RAM ~32MB!
 // ============================================================
 async function streamRisumFromBlob(blob, idbKeyPrefix, opts = {}) {
   const skipAssets = Boolean(opts.skipAssets);
@@ -2462,7 +2498,7 @@ async function streamRisumFromBlob(blob, idbKeyPrefix, opts = {}) {
   if (6 + mainLen > totalSize) throw new Error("손상된 .risum 파일입니다 (헤더 길이 초과).");
 
   const mainAb = await blob.slice(6, 6 + mainLen).arrayBuffer();
-  const mainDecoded = decodeRPackBytes(new Uint8Array(mainAb));
+  const mainDecoded = decodeRPackInPlace(new Uint8Array(mainAb));
   const parsed = JSON.parse(new TextDecoder("utf-8").decode(mainDecoded));
   const mod = parsed.module || parsed;
 
@@ -2472,33 +2508,66 @@ async function streamRisumFromBlob(blob, idbKeyPrefix, opts = {}) {
 
   const assetMeta = Array.isArray(mod.assets) ? mod.assets : [];
   const savedNames = [];
+  const WIN_SIZE = 16 * 1024 * 1024; // 16MB sequential read window
+  const BATCH_ITEMS = compressAssets ? 10 : 60;
+  const BATCH_BYTES = compressAssets ? (4 * 1024 * 1024) : (16 * 1024 * 1024);
+
   let pos = 6 + mainLen;
   let aIdx = 0;
   let batch = [];
   let batchBytes = 0;
+  let bufStart = 0;
+  let bufEnd = 0;
+  let bufBytes = null;
+  let bufDv = null;
+  let prevWrite = null;
+  const startedAt = performance.now();
+  let lastProgressAt = 0;
+
+  const ensureWindow = async (needPos, minBytes) => {
+    if (bufBytes && needPos >= bufStart && needPos + minBytes <= bufEnd) return true;
+    if (needPos >= totalSize) return false;
+    const end = Math.min(totalSize, needPos + Math.max(WIN_SIZE, minBytes));
+    const ab = await blob.slice(needPos, end).arrayBuffer();
+    bufStart = needPos;
+    bufEnd = needPos + ab.byteLength;
+    bufBytes = new Uint8Array(ab);
+    bufDv = new DataView(ab);
+    return (needPos + minBytes <= bufEnd);
+  };
 
   const db = await openAssetDB();
   try {
-    const flushBatch = async () => {
-      if (!batch.length) return;
+    const flushBatchPipelined = async (waitNow = false) => {
+      if (!batch.length) {
+        if (waitNow && prevWrite) { await prevWrite; prevWrite = null; }
+        return;
+      }
       const toWrite = batch;
       batch = [];
       batchBytes = 0;
-      await idbWriteBatch(db, st => {
+      if (prevWrite) await prevWrite;
+      prevWrite = idbWriteBatch(db, st => {
         for (const item of toWrite) st.put(item.blob, idbKeyPrefix + item.name);
-      });
-      await new Promise(r => setTimeout(r, 12));
+      }, { relaxed: true });
+      if (waitNow) { await prevWrite; prevWrite = null; }
+      const now = performance.now();
+      if (onProgress && (waitNow || now - lastProgressAt >= 280)) {
+        lastProgressAt = now;
+        onProgress(aIdx, assetMeta.length || aIdx, fmtImportSpeed(pos, totalSize, startedAt));
+        await new Promise(r => setTimeout(r, 0));
+      }
     };
 
     while (pos < totalSize) {
       if (seqGuard && seqGuard()) break;
-      const markAb = await blob.slice(pos, Math.min(pos + 5, totalSize)).arrayBuffer();
-      const mBytes = new Uint8Array(markAb);
-      if (mBytes.length < 1) break;
-      const mark = mBytes[0];
+      const hasMark = await ensureWindow(pos, 1);
+      if (!hasMark) break;
+      const mark = bufBytes[pos - bufStart];
       if (mark === 0) break;
-      if (mark !== 1 || mBytes.length < 5) break;
-      const alen = new DataView(markAb).getUint32(1, true);
+      if (mark !== 1) break;
+      if (!(await ensureWindow(pos, 5))) break;
+      const alen = bufDv.getUint32((pos - bufStart) + 1, true);
       pos += 5;
       if (pos + alen > totalSize) break;
 
@@ -2507,9 +2576,20 @@ async function streamRisumFromBlob(blob, idbKeyPrefix, opts = {}) {
       const aExt = (Array.isArray(meta) && meta[2]) ? String(meta[2]) : "png";
 
       if (!existingNames.has(aName)) {
-        const encAb = await blob.slice(pos, pos + alen).arrayBuffer();
-        const rawData = decodeRPackInPlace(new Uint8Array(encAb));
-        let aBlob = new Blob([rawData], { type: guessMime(aExt) });
+        let rawSlice;
+        if (bufBytes && pos >= bufStart && pos + alen <= bufEnd) {
+          // FAST PATH: zero IPC! Decode in-place right inside our 16MB window!
+          rawSlice = decodeRPackInPlace(bufBytes.subarray(pos - bufStart, pos - bufStart + alen));
+        } else if (alen <= WIN_SIZE) {
+          // Refill 16MB window starting at this asset
+          if (!(await ensureWindow(pos, alen))) break;
+          rawSlice = decodeRPackInPlace(bufBytes.subarray(pos - bufStart, pos - bufStart + alen));
+        } else {
+          // Giant single asset (>16MB): read directly so window doesn't bloat
+          const encAb = await blob.slice(pos, pos + alen).arrayBuffer();
+          rawSlice = decodeRPackInPlace(new Uint8Array(encAb));
+        }
+        let aBlob = new Blob([rawSlice], { type: guessMime(aExt) });
         if (compressAssets) aBlob = await maybeCompressImageBlob(aBlob, true);
         existingNames.add(aName);
         savedNames.push(aName);
@@ -2519,13 +2599,13 @@ async function streamRisumFromBlob(blob, idbKeyPrefix, opts = {}) {
       pos += alen;
       aIdx++;
 
-      if (batch.length >= 10 || batchBytes >= 4 * 1024 * 1024) {
-        await flushBatch();
-        if (onProgress) onProgress(aIdx, assetMeta.length || aIdx);
+      if (batch.length >= BATCH_ITEMS || batchBytes >= BATCH_BYTES) {
+        await flushBatchPipelined(false);
       }
     }
-    await flushBatch();
-    if (onProgress && aIdx > 0) onProgress(aIdx, assetMeta.length || aIdx);
+    await flushBatchPipelined(true);
+    bufBytes = null; bufDv = null;
+    if (onProgress && aIdx > 0) onProgress(aIdx, assetMeta.length || aIdx, fmtImportSpeed(totalSize, totalSize, startedAt));
     return { mod, savedNames };
   } finally {
     try { db.close(); } catch {}
@@ -2636,7 +2716,7 @@ async function handleExtraModuleUpload(files) {
   if (!files || !files.length) return;
   let added = 0;
   const skipAssets = Boolean(STATE.aisOpts.skipAssetsOnImport);
-  const compressAssets = STATE.aisOpts.compressAssetsOnImport !== false;
+  const compressAssets = Boolean(STATE.aisOpts.compressAssetsOptIn);
   for (const file of files) {
     try {
       // Read ONLY first 6 bytes to sniff file format — NEVER calls file.arrayBuffer() on huge files!
@@ -2657,7 +2737,7 @@ async function handleExtraModuleUpload(files) {
           skipAssets,
           compressAssets,
           existingNames,
-          onProgress: (done, tot) => showToast(`⏳ 모듈 에셋 저장 중... ${done}/${tot}`)
+          onProgress: (done, tot, spd) => showToast(`⚡ 모듈 에셋 저장 중... ${done}/${tot}${spd ? " (" + spd + ")" : ""}`)
         });
         mod = res.mod;
         savedAssetNames.push(...res.savedNames);
@@ -2676,7 +2756,7 @@ async function handleExtraModuleUpload(files) {
               skipAssets,
               compressAssets,
               existingNames,
-              onProgress: (done, tot) => showToast(`⏳ 번들 모듈 에셋 저장 중... ${done}/${tot}`)
+              onProgress: (done, tot, spd) => showToast(`⚡ 번들 모듈 저장 중... ${done}/${tot}${spd ? " (" + spd + ")" : ""}`)
             });
             mod = res.mod;
             savedAssetNames.push(...res.savedNames);
@@ -2733,7 +2813,7 @@ async function handleExtraModuleUpload(files) {
             skipAssets: false,
             compressAssets,
             existingNames,
-            onProgress: (done, tot) => showToast(`⏳ 모듈 이미지 저장 중... ${done}/${tot}`)
+            onProgress: (done, tot, spd) => showToast(`⚡ 모듈 이미지 저장 중... ${done}/${tot}${spd ? " (" + spd + ")" : ""}`)
           });
           savedAssetNames.push(...zRes.savedNames);
         }
@@ -2899,7 +2979,7 @@ async function handleCharCardUpload(files) {
   const file = files[0];
   const lower = file.name.toLowerCase();
   const skipAssets = Boolean(STATE.aisOpts.skipAssetsOnImport);
-  const compressAssets = STATE.aisOpts.compressAssetsOnImport !== false;
+  const compressAssets = Boolean(STATE.aisOpts.compressAssetsOptIn);
   try {
     showToast(skipAssets ? `🪶 "${file.name}" 경량 로드 중...` : `⏳ "${file.name}" 스트리밍 분석 중...`);
     revokeRuntimeAssets();
@@ -2938,7 +3018,7 @@ async function handleCharCardUpload(files) {
         portraitKey: "c:" + charId + ":__portrait__",
         existingNames,
         seqGuard: () => mySeq !== IDB_SAVE_SEQ,
-        onProgress: (done, tot) => showToast(`⏳ 에셋 저장 중... ${done}/${tot}`)
+        onProgress: (done, tot, spd) => showToast(`⚡ 에셋 저장 중... ${done}/${tot}${spd ? " (" + spd + ")" : ""}`)
       });
       allSavedNames.push(...zRes.savedNames);
 
@@ -2953,7 +3033,7 @@ async function handleCharCardUpload(files) {
               compressAssets,
               existingNames,
               seqGuard: () => mySeq !== IDB_SAVE_SEQ,
-              onProgress: (done, tot) => showToast(`⏳ 번들 모듈 에셋 저장 중... ${done}/${tot}`)
+              onProgress: (done, tot, spd) => showToast(`⚡ 번들 모듈 저장 중... ${done}/${tot}${spd ? " (" + spd + ")" : ""}`)
             });
             bundledMod = rRes.mod;
             allSavedNames.push(...rRes.savedNames);
@@ -8518,7 +8598,16 @@ function getRPackDecodeTable() {
 }
 function decodeRPackInPlace(bytes) {
   const dec = getRPackDecodeTable();
-  for (let i = 0; i < bytes.length; i++) bytes[i] = dec[bytes[i]];
+  const len = bytes.length;
+  let i = 0;
+  const len4 = len - 3;
+  for (; i < len4; i += 4) {
+    bytes[i] = dec[bytes[i]];
+    bytes[i + 1] = dec[bytes[i + 1]];
+    bytes[i + 2] = dec[bytes[i + 2]];
+    bytes[i + 3] = dec[bytes[i + 3]];
+  }
+  for (; i < len; i++) bytes[i] = dec[bytes[i]];
   return bytes;
 }
 function decodeRPackBytes(bytes) {
@@ -8760,7 +8849,7 @@ function onAisOptChange() {
   const skipEl = document.getElementById("optSkipAssetsOnImport");
   if (skipEl) STATE.aisOpts.skipAssetsOnImport = skipEl.checked;
   const compEl = document.getElementById("optCompressAssetsOnImport");
-  if (compEl) STATE.aisOpts.compressAssetsOnImport = compEl.checked;
+  if (compEl) STATE.aisOpts.compressAssetsOptIn = compEl.checked;
   saveState(); compileForAIS(); updateTurnMatches();
 }
 function syncAisOptCheckboxes() {
@@ -8776,7 +8865,7 @@ function syncAisOptCheckboxes() {
   const skipEl = document.getElementById("optSkipAssetsOnImport");
   if (skipEl) skipEl.checked = Boolean(STATE.aisOpts.skipAssetsOnImport);
   const compEl = document.getElementById("optCompressAssetsOnImport");
-  if (compEl) compEl.checked = STATE.aisOpts.compressAssetsOnImport !== false;
+  if (compEl) compEl.checked = Boolean(STATE.aisOpts.compressAssetsOptIn);
   setCleanTextMode(Boolean(STATE.aisOpts.cleanTextMode));
 }
 function onScenarioChange() {
