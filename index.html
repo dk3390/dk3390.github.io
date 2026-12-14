@@ -372,7 +372,7 @@ textarea.ctrl.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas,
   background: #1f2336; color: #fff; border: 1px solid var(--accent);
   padding: 10px 16px; border-radius: 999px; font-size: 13px; font-weight: 700;
   box-shadow: 0 8px 28px rgba(0,0,0,0.45);
-  opacity: 0; pointer-events: none; transition: all 0.25s; z-index: 100;
+  opacity: 0; pointer-events: none; transition: all 0.25s; z-index: 200090;
   max-width: 92vw; text-align: center;
 }
 .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
@@ -463,7 +463,7 @@ textarea.ctrl.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas,
   padding: 7px 10px; margin-bottom: 6px; font-size: 12px;
 }
 .risu-modal-backdrop {
-  position: fixed; inset: 0; z-index: 200; background: rgba(6,8,15,0.72);
+  position: fixed; inset: 0; z-index: 200080; background: rgba(6,8,15,0.72);
   backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
   display: flex; align-items: center; justify-content: center; padding: 16px;
 }
@@ -684,12 +684,12 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
 
 /* Slide-Out Drawers (Left: Characters/Chats/Personas/Bookmarks · Right: Full RisuAI Studio) */
 .drawer-backdrop {
-  display: none; position: fixed; inset: 0; z-index: 120;
+  display: none; position: fixed; inset: 0; z-index: 200020;
   background: rgba(8, 9, 14, 0.68); backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px);
 }
 .drawer-backdrop.open { display: block; }
 .risu-left-drawer {
-  position: fixed; top: 0; bottom: 0; left: 0; z-index: 130;
+  position: fixed; top: 0; bottom: 0; left: 0; z-index: 200030;
   width: min(86vw, 340px); background: var(--bg2); border-right: 1px solid var(--card-border);
   transform: translateX(-102%); transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
   display: flex; flex-direction: column; padding-top: var(--safe-top); padding-bottom: var(--safe-bottom);
@@ -727,7 +727,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
 
 /* Right Full-Screen Studio Drawer (Character/Toggles/Hypa/AIS Tools) */
 .risu-studio-drawer {
-  position: fixed; inset: 0; z-index: 140; background: var(--bg);
+  position: fixed; inset: 0; z-index: 200040; background: var(--bg);
   transform: translateX(102%); transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
   display: flex; flex-direction: column;
 }
@@ -3219,7 +3219,7 @@ function applyLoadedCharacterCard(rawCard, zipFiles, pngPortraitBlob = null, png
         constant: Boolean(e.constant || e.alwaysActive),
         enabled: e.enabled !== false,
         order: Number(e.insertion_order ?? e.insertorder ?? 100),
-        use_regex: Boolean(e.use_regex),
+        use_regex: Boolean(e.use_regex || e.useRegex || (e.extensions && e.extensions.risu_use_regex)),
         content: String(e.content)
       });
     });
@@ -3263,9 +3263,16 @@ function applyLoadedCharacterCard(rawCard, zipFiles, pngPortraitBlob = null, png
     }
     if (Array.isArray(bMod.lorebook)) {
       const toArr2 = v => Array.isArray(v) ? v.map(s => String(s).trim()).filter(Boolean) : typeof v === "string" ? v.split(",").map(s => s.trim()).filter(Boolean) : [];
+      // Deduplicate against card.json lorebooks (many .charx cards bundle identical lorebooks in module.risum!)
+      const seenLore = new Set(lorebook.map(l => `${l.name}\0${l.content}`));
       bMod.lorebook.forEach((e, idx) => {
         if (!e || !e.content) return;
-        lorebook.push({ id: "blb_" + idx, name: e.comment || e.name || `번들 로어 #${idx+1}`, keys: toArr2(e.key || e.keys), secondary_keys: toArr2(e.secondkey || e.secondary_keys), selective: Boolean(e.selective), constant: Boolean(e.alwaysActive || e.constant), enabled: true, order: Number(e.insertorder ?? 100), use_regex: Boolean(e.useRegex), content: String(e.content) });
+        const lName = e.comment || e.name || `번들 로어 #${idx+1}`;
+        const lContent = String(e.content);
+        const sig = `${lName}\0${lContent}`;
+        if (seenLore.has(sig)) return;
+        seenLore.add(sig);
+        lorebook.push({ id: "blb_" + idx, name: lName, keys: toArr2(e.key || e.keys), secondary_keys: toArr2(e.secondkey || e.secondary_keys), selective: Boolean(e.selective), constant: Boolean(e.alwaysActive || e.constant), enabled: e.enabled !== false, order: Number(e.insertorder ?? 100), use_regex: Boolean(e.useRegex), content: lContent });
       });
     }
   };
@@ -3894,10 +3901,18 @@ function scanTriggeredLorebooks(scanText, opts = {}) {
     if (!lb.keys || !lb.keys.length) return false;
     const testKey = (k) => {
       if (!k) return false;
-      if (lb.use_regex) {
-        try { return new RegExp(k, "i").test(haystack); } catch { return hayLower.includes(k.toLowerCase()); }
+      const ks = String(k).trim();
+      if (!ks) return false;
+      // RisuAI & CCv3 regex literal syntax: /pattern/ or /pattern/i (works even if use_regex flag is omitted!)
+      const lit = ks.match(/^\/([\s\S]+)\/([dgimsuvy]*)$/);
+      if (lit) {
+        try { return new RegExp(lit[1], lit[2].replace(/[gy]/g, "")).test(haystack); }
+        catch { return hayLower.includes(lit[1].toLowerCase()); }
       }
-      return hayLower.includes(k.toLowerCase());
+      if (lb.use_regex) {
+        try { return new RegExp(ks, "i").test(haystack); } catch { return hayLower.includes(ks.toLowerCase()); }
+      }
+      return hayLower.includes(ks.toLowerCase());
     };
     if (!lb.keys.some(testKey)) return false;
     if (lb.selective && lb.secondary_keys && lb.secondary_keys.length) {
@@ -4263,8 +4278,10 @@ function evalCBS(text, ctx) {
       else if (btype === "if" || btype === "if_pure" || btype === "when") {
         const [thenPart, elsePart] = splitTopLevelElse(body);
         const condOk = btype === "when" ? evalWhenExpr(barg, ctx) : isTruthy(evalCBS(barg.trim(), ctx));
-        if (condOk) out += evalCBS(thenPart, ctx);
-        else if (elsePart !== null) out += evalCBS(elsePart, ctx);
+        let branchOut = condOk ? evalCBS(thenPart, ctx) : (elsePart !== null ? evalCBS(elsePart, ctx) : "");
+        // RisuAI cbs.ts parity: {{#when}} trims leading/trailing whitespace unless ::keep is specified!
+        if (btype === "when" && !/::keep\b/i.test(barg)) branchOut = branchOut.trim();
+        out += branchOut;
       }
       else if (btype === "each") {
         const bargTrim = barg.trim();
@@ -4994,21 +5011,30 @@ function pickDiscoveredAuxModel(val) {
   showToast(`🤖 보조 모델 선택됨: ${val}`);
 }
 
+async function fetchRankedGeminiAuxModels(key) {
+  const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`);
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  const data = await resp.json();
+  const models = (data.models || [])
+    .filter(m => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
+    .map(m => String(m.name || "").replace(/^models\//, ""))
+    .filter(n => /gemini|gemma/i.test(n) && !/embedding|imagen|veo|tts|audio|robotics|computer-use|deep-research/i.test(n));
+  const verScore = n => {
+    const m = n.match(/gemini-(\d+)(?:\.(\d+))?/i);
+    return m ? (parseInt(m[1], 10) * 100 + parseInt(m[2] || "0", 10)) : 0;
+  };
+  const rank = n => /flash-lite/i.test(n) ? 0 : (/flash/i.test(n) ? 1 : (/gemma/i.test(n) ? 2 : 3));
+  models.sort((a, b) => rank(a) - rank(b) || verScore(b) - verScore(a) || b.localeCompare(a));
+  return models;
+}
+
 async function discoverGeminiAuxModels() {
   const aux = ensureAuxState();
   const key = (aux.geminiKey || "").trim();
   if (!key) { showToast("⚠️ 먼저 Google AI Studio 무료 API 키를 입력해 주세요."); return; }
   showToast("🔍 사용 가능한 Gemini 무료 모델 조회 중...");
   try {
-    const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`);
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const data = await resp.json();
-    const models = (data.models || [])
-      .filter(m => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
-      .map(m => String(m.name || "").replace(/^models\//, ""))
-      .filter(n => /gemini|gemma/i.test(n) && !/embedding|imagen|veo|tts|audio/i.test(n));
-    const rank = n => /flash-lite/i.test(n) ? 0 : (/flash/i.test(n) ? 1 : (/gemma/i.test(n) ? 2 : 3));
-    models.sort((a, b) => rank(a) - rank(b) || b.localeCompare(a));
+    const models = await fetchRankedGeminiAuxModels(key);
     if (!models.length) { showToast("⚠️ 조회된 텍스트 생성 모델이 없습니다."); return; }
     const wrap = document.getElementById("auxDiscoveredWrap");
     const sel = document.getElementById("auxGeminiModelPicker");
@@ -5122,10 +5148,32 @@ function showAuxManualModal(systemText, turns) {
   });
 }
 
+function parseApiErrMessage(errText, status) {
+  try {
+    const j = JSON.parse(errText);
+    const m = j?.error?.message || j?.message;
+    if (m) return `HTTP ${status}: ${String(m).slice(0, 140)}`;
+  } catch {}
+  return `HTTP ${status}: ${String(errText || "").replace(/\s+/g, " ").trim().slice(0, 140)}`;
+}
+
+async function fetchWithTimeout(url, init, timeoutMs = 40000) {
+  if (typeof AbortController === "undefined") return fetch(url, init);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal });
+  } catch (err) {
+    if (err && err.name === "AbortError") throw new Error(`응답 시간 초과 (${Math.round(timeoutMs / 1000)}초) — 추론 끄기 옵션을 켜보세요`);
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function callAuxGeminiDirect(systemText, turns, aux, opts = {}) {
   const key = (aux.geminiKey || "").trim();
-  const model = (aux.geminiModel || "gemini-2.5-flash-lite").trim();
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
+  let model = (aux.geminiModel || "gemini-2.5-flash-lite").trim();
 
   // Merge consecutive same-role turns so Gemini never rejects alternating-turn rules
   const contents = [];
@@ -5142,7 +5190,7 @@ async function callAuxGeminiDirect(systemText, turns, aux, opts = {}) {
   const makePayload = (includeThinkCfg) => {
     const genCfg = {
       temperature: Number(opts.temperature ?? aux.temperature ?? 0.35),
-      maxOutputTokens: Number(opts.maxTokens ?? aux.maxTokens ?? 2048)
+      maxOutputTokens: Number(opts.maxTokens ?? aux.maxTokens ?? 4096)
     };
     if (includeThinkCfg && aux.disableThinking !== false) {
       genCfg.thinkingConfig = { thinkingBudget: 0 };
@@ -5162,12 +5210,14 @@ async function callAuxGeminiDirect(systemText, turns, aux, opts = {}) {
   };
 
   let useThink = aux.disableThinking !== false;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const resp = await fetch(url, {
+  let tried404Fallback = false;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
+    const resp = await fetchWithTimeout(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(makePayload(useThink))
-    });
+    }, aux.disableThinking === false ? 90000 : 40000);
     if (resp.ok) {
       const data = await resp.json();
       const cand = data && data.candidates && data.candidates[0];
@@ -5186,12 +5236,29 @@ async function callAuxGeminiDirect(systemText, turns, aux, opts = {}) {
       useThink = false;
       continue;
     }
+    // Auto-recover from 404 deprecated/unavailable model by discovering an active Flash model!
+    if (resp.status === 404 && !tried404Fallback) {
+      tried404Fallback = true;
+      try {
+        const discovered = await fetchRankedGeminiAuxModels(key);
+        const alt = discovered.find(m => m !== model && /flash/i.test(m)) || discovered.find(m => m !== model);
+        if (alt) {
+          model = alt;
+          aux.geminiModel = alt;
+          const gm = document.getElementById("auxGeminiModel");
+          if (gm) gm.value = alt;
+          saveState();
+          showToast(`🔄 만료 모델(404) 감지 → ${alt}로 자동 전환하여 재시도합니다!`);
+          continue;
+        }
+      } catch {}
+    }
     // Single polite retry on 429 rate limit
     if (resp.status === 429 && attempt === 0) {
       await new Promise(r => setTimeout(r, 2200));
       continue;
     }
-    return { success: false, result: `Gemini HTTP ${resp.status}: ${errText.slice(0, 180)}` };
+    return { success: false, result: "Gemini " + parseApiErrMessage(errText, resp.status) };
   }
   return { success: false, result: "Gemini 보조모델 요청 실패" };
 }
@@ -5565,27 +5632,28 @@ end
 function loadLoreBooks(id)
   return json.decode(loadLoreBooksMain(id))
 end
-LLM = async(function(id, prompt, useMultimodal, options)
+local __auxResMt = { __index = { await = function(self) return self end } }
+function LLM(id, prompt, useMultimodal, options)
   if prompt == nil then prompt = id end
   local raw = LLMMain(id, json.encode(prompt), useMultimodal, options and json.encode(options) or nil):await()
   local ok, decoded = pcall(json.decode, raw)
-  if ok and type(decoded) == "table" then return decoded end
-  return { success = false, result = tostring(raw or "LLM error") }
-end)
-axLLM = async(function(id, prompt, useMultimodal, options)
+  local tbl = (ok and type(decoded) == "table") and decoded or { success = false, result = tostring(raw or "LLM error") }
+  return setmetatable(tbl, __auxResMt)
+end
+function axLLM(id, prompt, useMultimodal, options)
   if prompt == nil then prompt = id end
   local raw = axLLMMain(id, json.encode(prompt), useMultimodal, options and json.encode(options) or nil):await()
   local ok, decoded = pcall(json.decode, raw)
-  if ok and type(decoded) == "table" then return decoded end
-  return { success = false, result = tostring(raw or "axLLM error") }
-end)
-simpleLLM = async(function(id, prompt)
+  local tbl = (ok and type(decoded) == "table") and decoded or { success = false, result = tostring(raw or "axLLM error") }
+  return setmetatable(tbl, __auxResMt)
+end
+function simpleLLM(id, prompt)
   if prompt == nil then prompt = id end
   local raw = simpleLLMMain(id, tostring(prompt or "")):await()
   local ok, decoded = pcall(json.decode, raw)
-  if ok and type(decoded) == "table" then return decoded end
-  return { success = false, result = tostring(raw or "simpleLLM error") }
-end)
+  local tbl = (ok and type(decoded) == "table") and decoded or { success = false, result = tostring(raw or "simpleLLM error") }
+  return setmetatable(tbl, __auxResMt)
+end
 function getCharacterImage(id) return "" end
 function getPersonaImage(id) return "" end
 
@@ -5764,8 +5832,16 @@ async function getOrCreateLuaEntry(cacheKey, code) {
       rt().mutated = true;
     } catch {}
   });
-  engine.global.set("reloadDisplay", () => { rt().reloadDisplay = true; rt().mutated = true; });
-  engine.global.set("reloadChat", () => { rt().reloadDisplay = true; rt().mutated = true; });
+  let luaMidRefreshTimer = null;
+  const scheduleLuaMidRefresh = () => {
+    if (luaMidRefreshTimer) return;
+    luaMidRefreshTimer = setTimeout(() => {
+      luaMidRefreshTimer = null;
+      try { renderChatStream(); } catch {}
+    }, 50);
+  };
+  engine.global.set("reloadDisplay", () => { rt().reloadDisplay = true; rt().mutated = true; scheduleLuaMidRefresh(); });
+  engine.global.set("reloadChat", () => { rt().reloadDisplay = true; rt().mutated = true; scheduleLuaMidRefresh(); });
   engine.global.set("getCharacterLastMessage", () => {
     const arr = STATE.chatMessages || [];
     for (let i = arr.length - 1; i >= 0; i--) if (arr[i].role !== "user") return arr[i].raw || "";
@@ -6220,6 +6296,34 @@ async function runLuaEditDisplay(text, meta = {}) {
   return cur;
 }
 
+async function runLuaEditOutput(text, meta = {}) {
+  if (!STATE.aisOpts.enableLuaEngine || !hasAnyLuaTrigger()) return text;
+  const triggers = getAllActiveTriggers();
+  let cur = text;
+  for (let ti = 0; ti < triggers.length; ti++) {
+    const tr = triggers[ti];
+    const ef = tr.effect && tr.effect[0];
+    if (!ef || ef.type !== "triggerlua" || !ef.code || !ef.code.trim()) continue;
+    const r = await runLuaScripted(`${tr._src}_${ti}`, ef.code, { mode: "editOutput", data: cur, meta });
+    if (typeof r.res === "string") cur = r.res;
+  }
+  return cur;
+}
+
+async function runLuaEditRequest(messages, meta = {}) {
+  if (!STATE.aisOpts.enableLuaEngine || !hasAnyLuaTrigger()) return messages;
+  const triggers = getAllActiveTriggers();
+  let cur = messages;
+  for (let ti = 0; ti < triggers.length; ti++) {
+    const tr = triggers[ti];
+    const ef = tr.effect && tr.effect[0];
+    if (!ef || ef.type !== "triggerlua" || !ef.code || !ef.code.trim()) continue;
+    const r = await runLuaScripted(`${tr._src}_${ti}`, ef.code, { mode: "editRequest", data: cur, meta });
+    if (Array.isArray(r.res)) cur = r.res;
+  }
+  return cur;
+}
+
 function showPendingLuaUserMsg(text) {
   pendingLuaUserMsg = text;
   const bar = document.getElementById("pendingChoiceBar");
@@ -6276,9 +6380,11 @@ async function handleRisuInteractiveClick(origin, msgIdx) {
     renderChatStream();
     updateFirstMesSyncUI();
     if (res.addedUserMsgs && res.addedUserMsgs.length > 0) {
-      const lastAdded = res.addedUserMsgs[res.addedUserMsgs.length - 1];
-      showPendingLuaUserMsg(lastAdded);
-      showToast("✨ 선택/판정이 채팅에 추가되었습니다! [🚀 AIS로 전송]을 눌러 이어가세요.");
+      const visibleAdded = res.addedUserMsgs.filter(t => !/^\[PMS_HS_SETUP_V\d+\]/.test(String(t || "").trim()));
+      if (visibleAdded.length > 0) {
+        showPendingLuaUserMsg(visibleAdded[visibleAdded.length - 1]);
+        showToast("✨ 선택/판정이 채팅에 추가되었습니다! [🚀 AIS로 전송]을 눌러 이어가세요.");
+      }
     }
   } else if (!STATE.charCard.triggers || !STATE.charCard.triggers.length) {
     showToast("ℹ️ 카드 트리거/Lua를 적용하려면 [🎭 캐릭터]에서 .charx를 1회 다시 선택해주세요!");
@@ -8518,14 +8624,35 @@ function renderChatStream() {
       pre.textContent = m.raw || "";
       body.appendChild(pre);
     } else if (m.role === "user") {
+      const rawUser = String(m.raw || "");
       const div = document.createElement("div");
       div.className = "risu-user-text";
-      const displayUserText = String(m.raw || "")
+      const displayUserText = rawUser
         .replace(/\n*\[(?:ANOMALY|ENTITY_ADD|ANOMALY_ADD|SUCCESS):[^\]]+\]/g, "")
         .trim();
-      const safeText = (displayUserText || (m.raw || "")).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      const safeText = (displayUserText || rawUser).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
       div.innerHTML = highlightRisuQuotes(safeText);
       body.appendChild(div);
+      // RisuAI parity: Lua listenEdit('editDisplay') ALSO runs on user messages (e.g. Bishoujo [PMS_HS_SETUP_V2] -> compact pill)!
+      if (STATE.aisOpts.enableLuaEngine && hasAnyLuaTrigger() && rawUser.trim()) {
+        const rev = (body.__luaUserRev = (body.__luaUserRev || 0) + 1);
+        runLuaEditDisplay(rawUser, { index: idx, isFirstMes: false }).then(luaOut => {
+          if (body.__luaUserRev !== rev) return;
+          if (typeof luaOut === "string" && luaOut !== rawUser) {
+            body.innerHTML = "";
+            renderRisuIntoShadow(body, luaOut, {
+              isFirstMes: false,
+              msgIdx: idx,
+              msgId: m.id,
+              skipLuaDisplay: true,
+              stripThoughts: false,
+              fixCliche: false,
+              renderAssets: true,
+              webNovel: false
+            });
+          }
+        }).catch(() => {});
+      }
     } else {
       renderRisuIntoShadow(body, m.raw || "", {
         externalThought: m.thought || "",
@@ -8735,13 +8862,13 @@ function buildLiveTurnPayload(userText, opts = {}) {
   let carriedFirstMes = false;
 
   // Smart Turn-1 First Message Auto-Sync (ZERO extra turns, ZERO manual copy-paste!)
-  const shouldCarryFirstMes =
+  const isTurn1Sync =
     opts.forceFirstMes ||
     (STATE.aisSync.autoFirstMes !== false &&
      !STATE.aisSync.syncedFirstMes &&
      (!bridgeHb || Number(bridgeHb.turns || 0) === 0));
 
-  if (shouldCarryFirstMes) {
+  if (isTurn1Sync && !opts.suppressFirstMes) {
     const cleanFm = extractCleanFirstMesForAIS();
     if (cleanFm) {
       carriedFirstMes = true;
@@ -8753,8 +8880,18 @@ ${cleanFm}
 (OOC Note: Treat <opening_scene> above as your opening turn that the user has already read. Do NOT repeat or rewrite it—continue the story seamlessly from right after it in direct response to the user's message below.)`
       );
     }
+  }
+  if (isTurn1Sync) {
     const deltaBlock = buildScenarioDeltaForTurn1();
     if (deltaBlock) preBlocks.push(deltaBlock);
+  }
+
+  // Inject dynamic system directives produced by Lua listenEdit('editRequest') (e.g. Bishoujo Setup JSON, Custom School Roster, LINK/Calendar state, Aux Image routing!)
+  if (Array.isArray(opts.editRequestSystemNotes) && opts.editRequestSystemNotes.length > 0) {
+    preBlocks.push(
+`[Card System Directive (Dynamic Session Setup — Follow Strictly)]
+${opts.editRequestSystemNotes.join("\n\n")}`
+    );
   }
 
   if (document.getElementById("cAutoLore")?.checked && !STATE.aisOpts.includeAllLore) {
@@ -8809,9 +8946,57 @@ async function sendUserTextToAIS(userText, opts = {}) {
     }
   }
 
-  const effectiveUserText = pushedUserMsg ? String(pushedUserMsg.raw || cleanText) : cleanText;
+  let effectiveUserText = pushedUserMsg ? String(pushedUserMsg.raw || cleanText) : cleanText;
   compileForAIS();
-  const { payload, carriedFirstMes } = buildLiveTurnPayload(effectiveUserText);
+
+  // 2B. Run RisuAI Lua listenEdit('editRequest') BEFORE building AIS turn payload!
+  // Captures dynamic setup JSON, custom rosters, LINK/Calendar context, rewritten /시작 commands, and stripped UI greetings!
+  let editRequestSystemNotes = [];
+  let suppressFirstMes = false;
+  if (STATE.aisOpts.enableLuaEngine && hasAnyLuaTrigger()) {
+    try {
+      const baseSysContent = lastCompiledSystem || "";
+      const rawMsgs = STATE.chatMessages || [];
+      const reqIn = [
+        { role: "system", content: baseSysContent },
+        ...rawMsgs.map(m => ({ role: m.role === "user" ? "user" : "assistant", content: String(m.raw || "") }))
+      ];
+      const reqOut = await runLuaEditRequest(reqIn, {});
+      if (Array.isArray(reqOut) && reqOut.length > 0) {
+        // 1. Collect newly inserted system instructions (excluding our original baseSysContent)
+        for (const msg of reqOut) {
+          if (!msg || msg.role !== "system" || typeof msg.content !== "string") continue;
+          const c = msg.content.trim();
+          if (!c) continue;
+          if (c === baseSysContent.trim()) continue;
+          if (baseSysContent.trim() && c.startsWith(baseSysContent.trim())) {
+            const diff = c.slice(baseSysContent.trim().length).trim();
+            if (diff) editRequestSystemNotes.push(diff);
+          } else {
+            editRequestSystemNotes.push(c);
+          }
+        }
+        // 2. Check if editRequest rewrote the latest user message (e.g. "/시작" -> "Begin the roleplay using the confirmed session setup.")
+        const lastUserOut = [...reqOut].reverse().find(m => m && m.role === "user" && typeof m.content === "string");
+        if (lastUserOut && lastUserOut.content.trim() && lastUserOut.content.trim() !== effectiveUserText.trim()) {
+          effectiveUserText = lastUserOut.content.trim();
+        }
+        // 3. Check if editRequest stripped the first UI greeting message (e.g. Bishoujo '✳️' starter screen!)
+        const firstRaw = rawMsgs[0] && rawMsgs[0].isFirstMes ? String(rawMsgs[0].raw || "") : "";
+        if (firstRaw) {
+          const stillHasFirst = reqOut.some(m => m && m.role === "assistant" && m.content === firstRaw);
+          if (!stillHasFirst) suppressFirstMes = true;
+        }
+      }
+    } catch (e) {
+      console.warn("[RisuLua] editRequest bridge error:", e);
+    }
+  }
+
+  const { payload, carriedFirstMes } = buildLiveTurnPayload(effectiveUserText, {
+    editRequestSystemNotes,
+    suppressFirstMes
+  });
 
   if (!canSendToBridge()) {
     if (pushedUserMsg) {
@@ -8974,14 +9159,27 @@ function handleIncomingBridgeStream(data) {
     saveState();
     if (data.status === "done") {
       renderBackgroundDom();
+      const doneIdx = (STATE.chatMessages || []).indexOf(msg);
       if (getAllActiveTriggers().length > 0) {
-        runRisuTrigger("output", { data: msg.raw }).then(outRes => {
-          if (outRes && outRes.mutated) {
-            saveState();
-            compileForAIS();
-            renderChatStream();
-          }
-        }).catch(() => {});
+        (async () => {
+          try {
+            if (STATE.aisOpts.enableLuaEngine && hasAnyLuaTrigger()) {
+              const editedOut = await runLuaEditOutput(msg.raw, { index: doneIdx });
+              if (typeof editedOut === "string" && editedOut !== msg.raw) {
+                msg.raw = editedOut;
+                if (Array.isArray(msg.swipes) && msg.swipes[msg.swipeIdx || 0]) msg.swipes[msg.swipeIdx || 0].raw = msg.raw;
+                saveState();
+                updateSingleChatBubble(msg);
+              }
+            }
+            const outRes = await runRisuTrigger("output", { data: msg.raw });
+            if (outRes && outRes.mutated) {
+              saveState();
+              compileForAIS();
+              renderChatStream();
+            }
+          } catch {}
+        })();
       }
     }
   }
