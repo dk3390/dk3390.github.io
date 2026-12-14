@@ -8593,19 +8593,69 @@ async function handlePresetModuleUpload(files) {
 // ============================================================
 let saveStateTimer = null;
 let lastQuotaWarnAt = 0;
+// ===== State persistence moved from localStorage (5MB hard cap) -> IndexedDB (uses free phone disk, hundreds of MB+) =====
+const IDB_STATE_KEY = "__app_state_v1__";
+let STATE_IDB_OK = true;          // flips false only if IndexedDB is unavailable -> localStorage fallback
+let pendingStateJson = null;
+let stateWriterBusy = false;
+
+function warnQuota(msg) {
+  if (Date.now() - lastQuotaWarnAt > 8000) {
+    lastQuotaWarnAt = Date.now();
+    showToast(msg);
+  }
+}
+
+function writeStateToLocalStorageFallback(json) {
+  try {
+    localStorage.setItem(STORAGE_KEY, json);
+  } catch (err) {
+    const isQuota = err && (err.name === "QuotaExceededError" || err.code === 22 || /quota/i.test(String(err.message || "")));
+    if (isQuota) warnQuota("⚠️ 저장 실패: 이 브라우저는 IndexedDB를 못 쓰고 localStorage(5MB)도 가득 찼습니다. 시크릿 모드를 끄고 다시 열어주세요.");
+  }
+}
+
+async function drainStateWriter() {
+  if (stateWriterBusy) return;
+  stateWriterBusy = true;
+  try {
+    while (pendingStateJson !== null) {
+      const json = pendingStateJson;
+      pendingStateJson = null;
+      if (!STATE_IDB_OK) { writeStateToLocalStorageFallback(json); continue; }
+      try {
+        const db = await openAssetDB();
+        try {
+          await idbWriteBatch(db, st => { st.put(json, IDB_STATE_KEY); });
+        } finally { try { db.close(); } catch {} }
+        // Success: free the 5MB localStorage slot completely (keep only a tiny marker)
+        try {
+          if (localStorage.getItem(STORAGE_KEY) !== null) localStorage.removeItem(STORAGE_KEY);
+          localStorage.setItem(STORAGE_KEY + "_in_idb", String(Date.now()));
+        } catch {}
+      } catch (err) {
+        const isQuota = err && (err.name === "QuotaExceededError" || /quota/i.test(String(err.message || "")));
+        if (isQuota) {
+          warnQuota("⚠️ 폰 저장공간(디스크) 자체가 부족합니다. 사진/앱 정리 후 다시 시도하거나 ☰에서 에셋 큰 봇을 삭제하세요.");
+        } else {
+          STATE_IDB_OK = false;
+          writeStateToLocalStorageFallback(json);
+        }
+      }
+    }
+  } finally {
+    stateWriterBusy = false;
+  }
+}
+
 function flushSaveStateNow() {
   clearTimeout(saveStateTimer);
   saveStateTimer = null;
   if (typeof commitStateToActiveChar === "function") commitStateToActiveChar();
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(STATE));
-  } catch (err) {
-    const isQuota = err && (err.name === "QuotaExceededError" || err.code === 22 || /quota/i.test(String(err.message || "")));
-    if (isQuota && Date.now() - lastQuotaWarnAt > 8000) {
-      lastQuotaWarnAt = Date.now();
-      showToast("⚠️ 브라우저 저장공간(localStorage) 한도 초과! 좌측 ☰에서 안 쓰는 캐릭터/채팅을 삭제해 주세요.");
-    }
-  }
+  let json;
+  try { json = JSON.stringify(STATE); } catch { return; }
+  pendingStateJson = json;
+  drainStateWriter();
 }
 function saveState() {
   if (typeof commitStateToActiveChar === "function") commitStateToActiveChar();
@@ -8615,10 +8665,34 @@ function saveState() {
 window.addEventListener("pagehide", flushSaveStateNow);
 window.addEventListener("beforeunload", flushSaveStateNow);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushSaveStateNow(); });
+async function loadStateAsync() {
+  // 1) Legacy / fallback full state still sitting in localStorage -> use it (and migrate to IDB on next save)
+  let raw = null;
+  try { raw = localStorage.getItem(STORAGE_KEY); } catch {}
+  // 2) Otherwise read the primary IndexedDB copy
+  if (!raw) {
+    try {
+      const db = await openAssetDB();
+      try { raw = await idbGetOne(db, IDB_STATE_KEY); } finally { try { db.close(); } catch {} }
+    } catch { STATE_IDB_OK = false; }
+  }
+  if (!raw || typeof raw !== "string") return false;
+  const ok = applyLoadedStateJson(raw);
+  // Migrate legacy localStorage blob -> IndexedDB immediately, freeing the 5MB slot
+  try { if (ok && localStorage.getItem(STORAGE_KEY) !== null && STATE_IDB_OK) flushSaveStateNow(); } catch {}
+  return ok;
+}
+
 function loadState() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return false;
+    return applyLoadedStateJson(raw);
+  } catch { return false; }
+}
+
+function applyLoadedStateJson(raw) {
+  try {
     const p = JSON.parse(raw);
     STATE.toggles = p.toggles || {};
     STATE.startMode = p.startMode || "system";
@@ -8779,7 +8853,17 @@ async function importAllSettings(files) {
 }
 function factoryReset() {
   if (!confirm("모든 설정과 캐릭터·하이파 기억을 초기화할까요?")) return;
-  localStorage.removeItem(STORAGE_KEY); location.reload();
+  clearTimeout(saveStateTimer);
+  pendingStateJson = null;
+  try { localStorage.removeItem(STORAGE_KEY); localStorage.removeItem(STORAGE_KEY + "_in_idb"); } catch {}
+  (async () => {
+    try {
+      const db = await openAssetDB();
+      await idbWriteBatch(db, st => { st.clear(); });
+      db.close();
+    } catch {}
+    location.reload();
+  })();
 }
 function switchTab(tabId, btn) {
   if (tabId === "tab-chat") {
@@ -8809,7 +8893,9 @@ function escAttr(s) { return String(s||"").replace(/\\/g,"\\\\").replace(/'/g,"\
 // 12. INIT
 // ============================================================
 (async function init() {
-  const hadSaved = loadState();
+  // Ask browser to keep our IndexedDB data persistent (not auto-evicted under storage pressure)
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch {}
+  const hadSaved = await loadStateAsync();
   rebuildToggleGroups();
   if (!hadSaved) applyProfile("gem4");
   applyTheme();
