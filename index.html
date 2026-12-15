@@ -1285,15 +1285,27 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
         <span class="badge badge-ais" id="auxStatusBadge">미설정</span>
       </div>
       <p class="card-desc" style="margin-bottom:8px;">
-        메인 채팅은 <strong>AIS 웹 무료 한도</strong> 그대로 쓰고, 에셋·상태창 Lua(<code>axLLM</code>)와 하이파 요약만 <strong>초고속 무료 경량 API</strong>로 분리 실행합니다. (메인 한도 0% 소모 · 문맥 오염 0%)
+        메인 대화는 기존 AIS 탭에서 계속합니다. Lua·플러그인·하이파 요약에 사용할 보조모델을 선택하세요.
       </p>
       <select class="ctrl" id="auxModeSelect" onchange="onAuxConfigChange()" style="margin-bottom:8px;">
-        <option value="gemini">🏆 Google AI Studio 무료 키 직통 (Flash-Lite · 0원 권장)</option>
+        <option value="ais_tab">🟣 AIS 보조 전용 탭 (API 키 없이)</option>
+        <option value="gemini">Google AI Studio API 키 직통</option>
         <option value="openai">⚡ OpenAI 호환 무료 API (Groq · OpenRouter · 로컬)</option>
         <option value="manual">📋 API 키 없이 수동 팝업 (호출 시 복사/붙여넣기)</option>
         <option value="off">⛔ 보조모델 끄기</option>
       </select>
 
+      <div id="auxTabPanel" hidden>
+        <div class="card-desc">별도 AIS 탭에서 한 번 연결하면 요청마다 새 채팅을 열어 순서대로 실행합니다. AIS 사용 한도를 공유할 수 있습니다. 보조 탭은 열어 두세요.</div>
+        <div class="btn-row">
+          <button type="button" class="btn btn-primary" id="auxTabOpen" onclick="auxTab.open()">보조 탭 열기</button>
+          <button type="button" class="chip" id="auxTabCancel" onclick="auxTab.cancel()">대기 포함 취소</button>
+          <button type="button" class="chip" id="auxTabLeave" onclick="auxTab.leave()">연결 해제</button>
+        </div>
+        <div class="card-desc" role="status" id="auxTabState" style="margin:9px 0 4px"></div>
+        <div class="card-desc" id="auxTabLast" style="overflow-wrap:anywhere"></div>
+        <div class="card-desc">연결 테스트도 실제 보조 요청 1건을 보냅니다. 새 대화가 AIS 기록에 남을 수 있습니다. 플러그인은 보조 AI 권한과 저수준 접근이 필요합니다.</div>
+      </div>
       <div id="auxGeminiPanel">
         <label class="f-lbl">
           <span>Google AI Studio 무료 API 키 (카드 등록 불필요)</span>
@@ -5115,12 +5127,154 @@ function copyMiniPHI() { copyText(lastMiniPHI, "📌 Depth-0 리마인더 복사
 
 // ============================================================
 // 6A-2. AUXILIARY MODEL ENGINE (axLLM / LLM / simpleLLM / Hypa Auto-Summarize)
-// Keeps Main Chat 100% on AIS Web Free Tier, while offloading Lua axLLM & Hypa summaries
-// to a zero-pollution, sub-second Free Lightweight API (Gemini Flash-Lite / Groq / OpenRouter)
-// or a 0-API-key Manual Copy/Paste Modal fallback!
+// Auxiliary requests never use the main RP command channel.
 // ============================================================
 let auxCallStats = { count: 0, lastMs: 0, lastErr: "" };
 let lastAuxNoKeyWarnAt = 0;
+// Viewer-side FIFO for the dedicated AI Studio tab. Only the pairing ID lives
+// in this tab's sessionStorage. Never include a live channel in exported STATE.
+const auxTab = (() => {
+  const sessionKey="soakma_aux_view_v1";
+  const id=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");
+  let channel="", supported=false, hb=null, lastSync=0, current=null, message="";
+  const queue=[];
+  try {channel=sessionStorage.getItem(sessionKey)||"";} catch {}
+  const enabled=()=>STATE.aux?.mode==="ais_tab";
+  const send=(op,fields={})=>sendBridgeMsg("aux",{op,channel,...fields});
+  const connected=()=>!!hb && Date.now()-hb.ts<30000;
+  const failed=reason=>({success:false,result:reason,message:reason});
+  function draw(){
+    const panel=document.getElementById("auxTabPanel");
+    if (!panel) return;
+    panel.hidden=!enabled();
+    if (!enabled())return;
+    const status=document.getElementById("auxStatusBadge");
+    const state=document.getElementById("auxTabState");
+    const busy=!!current;
+    const online=connected();
+    const ready=online && hb.ready;
+    const waiting=queue.length;
+    const age=busy ? Math.max(0,Math.floor((Date.now()-current.ts)/1000)) : 0;
+    const stage={starting:"입력 준비",sent:"응답 대기",reset:"새 채팅 준비",thinking:"추론 중",generating:"답변 생성 중"};
+    let note;
+    if (!supported) note="브릿지 v1.9.0 이상이 필요합니다. 설치한 뒤 변환기와 AIS를 새로고침하세요.";
+    else if (!channel) note="보조 탭을 열고 그 탭에서 ‘이 뷰어에 연결’을 누르세요.";
+    else if (!lastSync || !hb) note="보조 탭 연결 대기 중 · 새 탭이 열리지 않으면 팝업 허용 여부를 확인하세요.";
+    else if (hb.status==="confirm") note=hb.reason;
+    else if (!online) note="보조 탭을 화면에 띄워 절전 상태를 해제하세요. 닫혔다면 새로 열어 주세요.";
+    else if (hb.reason) note=hb.reason;
+    else note=[hb.model,stage[hb.status] || (busy?"요청 전달 중":"연결됨"),busy?age+"초":"",waiting?"대기 "+waiting+"건":""].filter(Boolean).join(" · ");
+    state.textContent=note;
+    status.className="badge "+(ready&&!busy?"badge-ais":"badge-warn");
+    status.textContent=busy?"보조 처리 중":ready?"보조 연결됨":"보조 대기";
+    document.getElementById("auxTabOpen").disabled=!supported||busy;
+    document.getElementById("auxTabOpen").textContent=channel?"보조 탭 다시 열기":"보조 탭 열기";
+    document.getElementById("auxTabCancel").disabled=!busy&&!waiting;
+    document.getElementById("auxTabLeave").disabled=!channel;
+    document.getElementById("auxTabLast").textContent=message;
+  }
+  function finish(result){
+    const task=current;
+    if (!task)return;
+    current=null;
+    send("clear",{reqId:task.reqId});
+    message=result.success ? "최근 완료 · "+((Date.now()-task.ts)/1000).toFixed(1)+"초" : "최근 실패 · "+result.result;
+    task.resolve(result);
+    draw();
+    if (queue.length) setTimeout(sync,150);
+  }
+  function cancel(reason="보조 요청을 취소했습니다."){
+    const res=failed(reason);
+    if (queue.length)message="최근 실패 · "+reason;
+    for(const t of queue.splice(0))t.resolve(res);
+    if(current)finish(res);
+    draw();
+  }
+  function leave(){
+    cancel("보조 탭 연결을 종료했습니다.");
+    if (channel && supported)send("leave");
+    channel="";hb=null;lastSync=0;message="";
+    try {sessionStorage.removeItem(sessionKey);}catch{}
+    draw();
+  }
+  function open(){
+    if(!supported||!enabled()||current)return;
+    leave();
+    channel=id();
+    try {sessionStorage.setItem(sessionKey,channel);}catch{}
+    send("pair");
+    window.open("https://aistudio.google.com/prompts/new_chat#soakma-aux="+channel,"_blank","noopener,noreferrer");
+    draw();
+  }
+  function state(data){
+    if (!enabled() || !channel || data?.channel!==channel)return;
+    lastSync=Date.now();
+    if (data.error) {
+      if (data.reqId && data.reqId!==current?.reqId)return;
+      message=data.error;
+      hb=null;cancel(data.error);return;
+    }
+    hb=data.hb;
+    const r=data.result;
+    if (current && r?.reqId===current.reqId && (r.status==="done" || r.status==="error")){
+      const answer=String(r.answer||"").trim();
+      finish(r.status==="done" && answer ? {success:true,result:answer,message:answer} : failed(r.error||"보조 답변 없음"));
+      return;
+    }
+    if (!current && queue.length){
+      if (!connected() || hb.reason) {
+        cancel(hb?.reason||"보조 탭을 열고 연결을 확인하세요.");return;
+      }
+      if (hb.ready) {
+        current=queue.shift();
+        current.ts=Date.now();
+        message="";
+        send("send",{reqId:current.reqId,text:current.text});
+      }
+    }
+    draw();
+  }
+  function sync(){
+    if (!enabled() || !channel || !supported)return;
+    const now=Date.now();
+    if (current && now-current.ts>=180000) {
+      // Check for a completed result before expiring a suspended viewer.
+      const request=current;
+      setTimeout(()=>{if (request===current)cancel("보조 응답 시간 초과 (180초). 보조 탭을 확인하세요.");},500);
+    }
+    if (queue.length && now-queue[0].queued>180000) {
+      for(const t of queue.splice(0)) t.resolve(failed("보조 요청 대기 시간이 초과되었습니다."));
+    }
+    send("sync",{reqId:current?.reqId});
+    draw();
+  }
+  function request(system,turns){
+    if (!supported || !channel)return Promise.resolve(failed("AIS·도구에서 보조 탭을 열고 연결하세요. 브릿지 v1.9.0 이상이 필요합니다."));
+    if (queue.length>=12)return Promise.resolve(failed("보조 요청이 밀려 있습니다. 잠시 후 다시 시도하세요."));
+    // One isolated web prompt per task. Preserve the task's own system message
+    // and history, without touching the RP system drawer or full chat.
+    const single=turns.length===1 && turns[0].role==="user";
+    const body=single ? turns[0].content : turns.map(t=>"["+t.role+"]\n"+t.content).join("\n\n");
+    const text=(system ? "[Instructions]\n"+system+"\n\n"+(single?"[Input]\n":"") : "")+body;
+    if (!text.trim())return Promise.resolve(failed("보조 요청 내용이 비어 있습니다."));
+    return new Promise(resolve=>{
+      queue.push({reqId:id(),queued:Date.now(),text,resolve});
+      sync();
+    });
+  }
+  function configure(capabilities){
+    supported=!!capabilities?.auxTab;
+    sync();draw();
+  }
+  function reportTest(text){message=text;draw();}
+  setInterval(()=>{if (enabled() && channel && (current || queue.length || Date.now()-lastSync>=3000))sync();},900);
+  window.addEventListener("pageshow",sync);
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden)sync();});
+  window.addEventListener("pagehide",()=>cancel("뷰어를 닫아 보조 요청을 취소했습니다."));
+  return {open,leave,sync,cancel,draw,configure,state,request,enabled,reportTest};
+})();
+
+
 
 function ensureAuxState() {
   if (!STATE.aux || typeof STATE.aux !== "object") {
@@ -5137,6 +5291,8 @@ function ensureAuxState() {
 
 function updateAuxStatusBadge() {
   const aux = ensureAuxState();
+  auxTab.draw();
+  if (auxTab.enabled()) return;
   const el = document.getElementById("auxStatusBadge");
   if (!el) return;
   const statTail = auxCallStats.count > 0 ? ` · ${auxCallStats.count}회 (${(auxCallStats.lastMs / 1000).toFixed(1)}s)` : "";
@@ -5190,6 +5346,7 @@ function syncAuxConfigUI() {
 function onAuxConfigChange() {
   const aux = ensureAuxState();
   const modeEl = document.getElementById("auxModeSelect");
+  if (auxTab.enabled() && modeEl && modeEl.value!=="ais_tab") auxTab.leave();
   if (modeEl) aux.mode = modeEl.value;
   const gk = document.getElementById("auxGeminiKey"); if (gk) aux.geminiKey = gk.value.trim();
   const gm = document.getElementById("auxGeminiModel"); if (gm) aux.geminiModel = gm.value.trim() || "gemini-2.5-flash-lite";
@@ -5517,7 +5674,7 @@ async function callAuxOpenAIDirect(systemText, turns, aux, opts = {}) {
 }
 
 async function callAuxLLM(promptInput, opts = {}) {
-  const provider = !opts.skipProvider && plugins.provider();
+  const provider = !auxTab.enabled() && !opts.skipProvider && plugins.provider();
   if (provider) {
     const {systemText,turns} = normalizeAuxMessages(promptInput);
     try { return await provider([...(systemText?[{role:"system",content:systemText}]:[]), ...turns.map(t=>({role:t.role==="model"?"assistant":t.role,content:t.content??t.text}))]); }
@@ -5546,7 +5703,7 @@ async function callAuxLLM(promptInput, opts = {}) {
   const t0 = performance.now();
   if (!opts.silent) showToast("🤖 보조모델 실행 중...");
   try {
-    const res = mode === "gemini"
+    const res = mode === "ais_tab" ? await auxTab.request(systemText,turns) : mode === "gemini"
       ? await callAuxGeminiDirect(systemText, turns, aux, opts)
       : await callAuxOpenAIDirect(systemText, turns, aux, opts);
     const ms = Math.round(performance.now() - t0);
@@ -5572,10 +5729,19 @@ async function callAuxLLM(promptInput, opts = {}) {
 }
 
 async function testAuxLLMConnection() {
+  const web=auxTab.enabled();
   const res = await callAuxLLM([
     { role: "system", content: "You are a connectivity test endpoint. Reply with exactly: OK" },
     { role: "user", content: "Ping" }
   ], { maxTokens: 32, temperature: 0, silent: true });
+  if (web && auxTab.enabled()) {
+    const note=!res.success ? "연결 테스트 실패 · "+res.result :
+      /^OK[.!]?$/i.test(res.result.trim()) ? `연결 테스트 성공 · OK (${(auxCallStats.lastMs/1000).toFixed(1)}초)` :
+      "응답 수신 · 예상한 OK와 다른 답변입니다. 보조 탭을 확인하세요.";
+    auxTab.reportTest(note);
+    showToast(note);
+    return;
+  }
   if (res.success) {
     showToast(`✅ 보조모델 연결 성공! (${(auxCallStats.lastMs / 1000).toFixed(1)}s) — "${res.result.slice(0, 24)}"`);
   } else {
@@ -8222,7 +8388,7 @@ function sendBridgeMsg(type, payload) {
     try { window.parent.postMessage({ __soakmaBridge: true, dir: "to-ais", type, payload }, "*"); } catch {}
     return;
   }
-  if (BRIDGE && !bridgeViaEvent && type !== "http_request") {
+  if (BRIDGE && !bridgeViaEvent && type !== "http_request" && type !== "aux") {
     if (type === "ping") BRIDGE.sendPing();
     else if (type === "cmd") BRIDGE.sendCommand(payload);
     else if (type === "sync_latest") {
@@ -8255,7 +8421,9 @@ function initBridgeClient() {
           sendCommand: (c) => sendBridgeMsg("cmd", c),
         };
       }
+      if (msg.type === "aux_state") {auxTab.state(msg.payload);return;}
       if (msg.type === "ready") {
+        auxTab.configure(msg.payload?.capabilities);
         if (msg.payload && msg.payload.capabilities && msg.payload.capabilities.httpRequest) bridgeSupportsHttpRequest = true;
         if (msg.payload && msg.payload.hb) bridgeHb = msg.payload.hb;
       } else if (msg.type === "hb") bridgeHb = msg.payload;
@@ -8281,7 +8449,9 @@ function initBridgeClient() {
           sendCommand: (c) => sendBridgeMsg("cmd", c),
         };
       }
+      if (msg.type === "aux_state") {auxTab.state(msg.payload);return;}
       if (msg.type === "ready") {
+        auxTab.configure(msg.payload?.capabilities);
         if (msg.payload && msg.payload.capabilities && msg.payload.capabilities.httpRequest) bridgeSupportsHttpRequest = true;
         if (msg.payload && msg.payload.hb) bridgeHb = msg.payload.hb;
         if (msg.payload && msg.payload.stream) handleIncomingBridgeStream(msg.payload.stream);
@@ -8304,6 +8474,7 @@ function initBridgeClient() {
     if (!api || BRIDGE) return;
     bridgeViaEvent = false;
     BRIDGE = api;
+    auxTab.configure(api.capabilities);
     if (api.capabilities && api.capabilities.httpRequest) bridgeSupportsHttpRequest = true;
     bridgeHb = api.getHeartbeat();
     api.onHeartbeat((hb) => { bridgeHb = hb; updateBridgeStatusUI(); });
@@ -11930,8 +12101,11 @@ const plugins = (() => {
       }
       case "runLLMModel":{
         if(!p.permissions.aux || !checkLowLevelAccess("plugin"))return {type:"fail",result:"보조 AI 권한이 꺼져 있습니다."};
-        const res=await callAuxLLM(x.messages,{skipProvider:true});
-        return {type:res.success?"success":"fail",result:res.result};
+        rt.auxPending++;
+        try {
+          const res=await callAuxLLM(x.messages,{skipProvider:true});
+          return {type:res.success?"success":"fail",result:res.result};
+        } finally {rt.auxPending--;}
       }
       case "fetch":{
         requireOpt("net");
@@ -11973,12 +12147,23 @@ const plugins = (() => {
     let seq=0;
     const rt={record:p,frame,close,port,hooks:new Map(),ui:new Map(),providers:new Map(),channels:new Map(),origins:new Set(),logs:[],status:"시작 중"};
     rt.palettes=new Map();
+    rt.auxPending=0;
+    // Don't expire an otherwise short plugin callback while it awaits a queued
+    // AIS turn. Unloading and unrelated plugins keep their normal timeouts.
+    function deadline(ms,onExpire) {
+      const limit=Date.now()+ms+365000;
+      let timer=setTimeout(function check(){
+        if(!rt.stopping && rt.auxPending && auxTab.enabled() && Date.now()<limit) timer=setTimeout(check,2000);
+        else onExpire();
+      },ms);
+      return ()=>clearTimeout(timer);
+    }
     running.set(p.name,rt);
     rt.event=(fn,args)=>port.postMessage({fn,args});
     rt.call=(fn,args,timeout=15000)=>new Promise((resolve,reject)=>{
       const id=++seq;
-      const timer=setTimeout(()=>{waiters.delete(id);reject(Error("플러그인 응답 시간 초과"));},timeout);
-      waiters.set(id,(value,err)=>{clearTimeout(timer);err?reject(Error(err)):resolve(value);});
+      const clear=deadline(timeout,()=>{waiters.delete(id);reject(Error("플러그인 응답 시간 초과"));});
+      waiters.set(id,(value,err)=>{clear();err?reject(Error(err)):resolve(value);});
       port.postMessage({id,fn,args,unload:fn===null,current:p.version==="3.0"?undefined:character()});
     });
     rt.view=createPluginDocument(rt);
@@ -11989,12 +12174,12 @@ const plugins = (() => {
       if(rt.palettes.size)applyPalettes();
     };
     const ready=new Promise((resolve,reject)=>{
-      const timer=setTimeout(()=>reject(Error("플러그인 초기화 시간 초과")),30000);
-      rt.cancel=()=>{clearTimeout(timer);resolve();};
+      const clear=deadline(30000,()=>reject(Error("플러그인 초기화 시간 초과")));
+      rt.cancel=()=>{clear();resolve();};
       port.onmessage=async({data:m})=>{
         if(!m || typeof m!=="object")return;
         if(m.ready || m.failed) {
-          clearTimeout(timer);
+          clear();
           if(m.failed)reject(Error(m.failed));else resolve();
         } else if ("reply" in m) {
           waiters.get(m.reply)?.(m.value,m.error);waiters.delete(m.reply);
