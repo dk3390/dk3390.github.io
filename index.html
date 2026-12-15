@@ -5008,7 +5008,7 @@ function buildContext(seed = 20261210, extra = {}, defaults = contextDefaults())
 
 let lastCompiledLoreSnap = {};
 
-function compileForAIS() {
+function compileForAIS(liveTurn=false) {
   const ctx = buildContext(20261210);
   const opts = STATE.aisOpts;
   const sc = STATE.scenario;
@@ -5181,9 +5181,11 @@ Therefore, this output formatting rule STRICTLY OVERRIDES any conflicting tag, X
   combined = combined.replace(/\n{3,}/g, "\n\n").trim();
   lastCompiledSystem = combined;
 
-  // Build Mode B: 1-Turn /시작 Waiting Boot Prompt
-  const firstMes = getRenderedFirstMes();
-  lastBootPrompt =
+  // The optional boot preview can evaluate an entire interactive opening.
+  // Keep it out of the live send path unless that preview is selected.
+  if(liveTurn!==true || STATE.startMode==="boot"){
+    const firstMes = getRenderedFirstMes();
+    lastBootPrompt =
 `[SYSTEM INITIALIZATION — READ & LOCK IN ALL RULES BELOW]
 
 ${combined}
@@ -5196,6 +5198,7 @@ ${combined}
 3. As soon as the user sends \`/시작\` (or \`/시작\` followed by their first action), immediately begin the session${firstMes ? " by presenting the exact Opening Scene below (and seamlessly continuing if the user also provided an action)" : ""}.
 ${firstMes ? `\n<Opening Scene / First Message>\n${firstMes}\n</Opening Scene / First Message>` : ""}`;
 
+  }
   lastMiniPHI = buildMiniPHI();
 
   // Metrics
@@ -6302,6 +6305,24 @@ const luaEngineCache = new Map(); // key -> { code, engine, editListeners: Set }
 // Each Wasmoon instance has one mutable invocation context. Serialize calls
 // including first-time initialization, even while an async listener yields.
 let luaCalls = new Map();
+// A display script can scan the entire history for every row. Check the
+// fields visible to getChat once per scan, including in-place edits by
+// plugins and other Lua instances. Never memoize the display result.
+let historySnapshot=null, historyVersion=0;
+function displayHistoryVersion() {
+  const rows=STATE.chatMessages;
+  const prev=historySnapshot;
+  let changed=!prev || prev.rows!==rows || prev.values.length!==rows.length;
+  for(let i=0;!changed && i<rows.length;i++){
+    const a=prev.values[i],b=rows[i];
+    changed=a.raw!==b.raw || a.id!==b.id || a.ts!==b.ts || a.role!==b.role || a.isFirstMes!==b.isFirstMes;
+  }
+  if(changed){
+    historySnapshot={rows,values:rows.map(({raw,id,ts,role,isFirstMes})=>({raw,id,ts,role,isFirstMes}))};
+    historyVersion++;
+  }
+  return historyVersion;
+}
 let luaRefreshTimer = null;
 function cancelLuaRefresh() {
   if(luaRefreshTimer!==null)clearTimeout(luaRefreshTimer);
@@ -6334,6 +6355,7 @@ function setLuaBadgeState(state, detail = "") {
 function resetLuaEngines() {
   cancelLuaRefresh();
   luaCalls = new Map();
+  historySnapshot=null;
   resetCardBgm();
   for (const entry of luaEngineCache.values()) {
     try { entry.engine && entry.engine.global && entry.engine.global.close(); } catch {}
@@ -6509,11 +6531,15 @@ function wrapRisuLuaCode(code) {
   return `
 json = require 'json'
 
+do
+local reads, previousVersion, savedRows, savedBytes = nil, nil, {}, 0
 local function coroutineWrapper(callback, immediate)
   return function(...)
     local co = coroutine.create(callback)
     local started, result = coroutine.resume(co, ...)
     if immediate and started and coroutine.status(co) == "dead" then return result end
+    -- A suspended hook may resume after another script or the UI wrote data.
+    reads = nil
     return Promise.create(function(resolve, reject)
       local step
       step = function(ok, val)
@@ -6537,8 +6563,36 @@ function async(callback)
   return coroutineWrapper(callback, false)
 end
 
+local nativeGetChat = getChatMain
 function getChat(id, index)
-  return getChatMain(id, index, true)
+  if not reads or type(index) ~= "number" or index % 1 ~= 0 or nativeGetChat ~= getChatMain then
+    return getChatMain(id, index, true)
+  end
+  reads = reads + 1
+  -- Keep ordinary single reads O(1). Only scripts scanning several rows
+  -- pay for a shared snapshot check. Always return private mutable tables.
+  if reads < 3 then return getChatMain(id, index, true) end
+  if reads == 3 then
+    local version = __displayHistoryVersion()
+    if previousVersion ~= version then
+      previousVersion, savedRows, savedBytes = version, {}, 0
+    end
+  end
+  local row = savedRows[index]
+  if not row then
+    row = getChatMain(id, index, true)
+    if not row or type(row.data) ~= "string" or savedBytes + #row.data > 1048576 then return row end
+    savedRows[index] = row
+    savedBytes = savedBytes + #row.data + 96
+  end
+  return {role=row.role, data=row.data, time=row.time, chatId=row.chatId}
+end
+for _, name in ipairs({"setChat","setChatRole","cutChat","removeChat","addChat","insertChat","setFullChatMain"}) do
+  local write = _G[name]
+  _G[name] = function(...)
+    reads = nil
+    return write(...)
+  end
 end
 function getFullChat(id)
   return getFullChatMain(id, true)
@@ -6728,12 +6782,16 @@ end
 callListenMain = async(runListeners)
 local originalListener = callListenMain
 local dispatchEdit = coroutineWrapper(runListeners, true)
-function __dispatchRisuEdit(eventType, id, value, meta)
+function __dispatchRisuEdit(eventType, id, value, meta, longDisplay)
   if callListenMain ~= originalListener then
     if type(value) == "table" then value = json.encode(value) end
     return callListenMain(eventType, id, value, json.encode(meta))
   end
-  return dispatchEdit(eventType, id, value, meta)
+  reads = longDisplay and 0 or nil
+  local result = dispatchEdit(eventType, id, value, meta)
+  reads = nil
+  return result
+end
 end
 
 ${code}
@@ -6861,6 +6919,7 @@ async function getOrCreateLuaEntry(cacheKey, code, accessPath = []) {
   });
   engine.global.set("getFullChatMain", (_id,native) => luaRows(getRisuChatArray().map(mapMsg),native));
   engine.global.set("getChatLength", risuChatLength);
+  engine.global.set("__displayHistoryVersion", displayHistoryVersion);
   engine.global.set("setChat", (_id, index, value) => {
     const arr = getRisuChatArray();
     const idx = Number(index);
@@ -6936,10 +6995,18 @@ async function getOrCreateLuaEntry(cacheKey, code, accessPath = []) {
   });
   const scheduleLuaMidRefresh = () => {
     if (luaRefreshTimer!==null) return;
-    luaRefreshTimer = setTimeout(() => {
+    // A live turn is about to repaint all messages itself. Give its
+    // cooperative checkpoints a chance to finish, but keep interim updates
+    // for scripts waiting on prompts, timers or an auxiliary model.
+    const refresh=()=>{
       luaRefreshTimer = null;
       try { renderChatStream(); } catch {}
-    }, 50);
+    };
+    luaRefreshTimer = setTimeout(() => {
+      if(STATE.chatMessages.length>=16 && (preparingTurn || pendingOutputs)){
+        luaRefreshTimer=setTimeout(refresh,100);
+      }else refresh();
+    },50);
   };
   engine.global.set("reloadDisplay", () => { rt().reloadDisplay = true; rt().mutated = true; scheduleLuaMidRefresh(); });
   engine.global.set("reloadChat", () => { rt().reloadDisplay = true; rt().mutated = true; scheduleLuaMidRefresh(); });
@@ -7141,12 +7208,30 @@ async function getOrCreateLuaEntry(cacheKey, code, accessPath = []) {
 // Yield between complete Lua callbacks. A long history can otherwise run all
 // display hooks in the same microtask checkpoint, starving touch and input.
 let displaySlice=0,displayPause=null;
+function yieldToChatUI() {
+  // Let pending timers (including the bridge and persistence) run before
+  // another display batch. A chain of priority continuations can starve them.
+  return new Promise(resolve=>setTimeout(resolve,0));
+}
+// Use only between complete stages. A chat or bot switch cancels work for
+// the old conversation before another trigger or bridge command runs.
+function turnCheckpoint() {
+  const generation=luaCalls, owner=getActiveChatRecord(), char=STATE.activeCharId;
+  let start=performance.now();
+  return async ()=>{
+    if(!document.hidden && performance.now()-start>=8){
+      await yieldToChatUI();
+      start=performance.now();
+    }
+    return generation===luaCalls && char===STATE.activeCharId && owner===getActiveChatRecord();
+  };
+}
 function yieldDisplayBatch() {
   if(displayPause)return displayPause;
   const now=performance.now();
   if(!displaySlice){displaySlice=now;return null;}
   if(now-displaySlice<8)return null;
-  displayPause=new Promise(resolve=>setTimeout(resolve,0)).then(()=>{
+  displayPause=yieldToChatUI().then(()=>{
     displaySlice=performance.now();
     displayPause=null;
   });
@@ -7198,13 +7283,13 @@ async function invokeLuaScript(cacheKey, code, opts) {
       res = await invoke("onFormSubmit", accessKey, String(opts.data ?? ""), JSON.stringify(opts.meta || {}));
     } else if (mode === "editDisplay" || mode === "editOutput" || mode === "editInput" || mode === "editRequest") {
       if (entry.editListeners.has(mode)) {
-        const fn = g.get("__dispatchRisuEdit");
+        const fn = entry.dispatchEdit ||= g.get("__dispatchRisuEdit");
         if (typeof fn === "function") {
           const direct = mode === "editDisplay";
           const rows=mode==="editRequest" && Array.isArray(opts.data) &&
             opts.data.every(m=>m && typeof m.content==="string" && typeof m.role==="string" && Object.keys(m).length===2);
           const val = direct ? String(opts.data ?? "") : rows ? opts.data : JSON.stringify(opts.data);
-          const out = await fn(mode, accessKey, val, opts.meta || {});
+          const out = await fn(mode, accessKey, val, opts.meta || {},direct && STATE.chatMessages.length>=16);
           res = direct ? (typeof out === "string" ? out : opts.data) : JSON.parse(out);
         }
       }
@@ -7563,6 +7648,7 @@ async function runRisuTrigger(mode, opts = {}) {
             if (r.stopSending) stopSending = true;
             if (r.triggerAiPrompt) triggerAiPrompt = true;
             if (r.addedUserMsgs && r.addedUserMsgs.length) addedUserMsgs.push(...r.addedUserMsgs);
+            if(opts.checkpoint && !(await opts.checkpoint()))return {matched:false,mutated:false,addedUserMsgs:[]};
           }
           continue;
         }
@@ -7881,7 +7967,7 @@ async function runLuaEditOutput(text, meta = {}) {
   return cur;
 }
 
-async function runLuaEditRequest(messages, meta = {}) {
+async function runLuaEditRequest(messages, meta = {}, checkpoint=null) {
   if (!STATE.aisOpts.enableLuaEngine || !hasAnyLuaTrigger()) return messages;
   const triggers = getAllActiveTriggers();
   let cur = messages;
@@ -7891,6 +7977,7 @@ async function runLuaEditRequest(messages, meta = {}) {
     if (!ef || ef.type !== "triggerlua" || !ef.code || !ef.code.trim()) continue;
     const r = await runLuaScripted(`${tr._src}_${ti}`, ef.code, { accessPath:[tr._src], mode: "editRequest", data: cur, meta });
     if (Array.isArray(r.res)) cur = r.res;
+    if(checkpoint && !(await checkpoint()))return null;
   }
   return cur;
 }
@@ -8054,6 +8141,7 @@ function compiledRisuRule(rx,ctx) {
 }
 function applyRisuRegex(text, rx, ctx) {
   let matched = 0;
+  let dynamic=String(rx.in||"").includes("{{");
   try {
     const re = compiledRisuRule(rx,ctx);
     const outTpl = String(rx.out || "");
@@ -8075,13 +8163,45 @@ function applyRisuRegex(text, rx, ctx) {
         return tok;
       });
       // 2. Evaluate CBS (so {{raw::$1}}, {{img::$1}}, {{#if ...}}, {{user}} resolve AFTER capture substitution!)
-      if (sub.includes("{{")) sub = evalCBS(sub, ctx);
+      if (sub.includes("{{")) {dynamic=true; sub = evalCBS(sub, ctx);}
       return sub;
     });
-    return { text: next, matched };
+    return { text: next, matched, dynamic };
   } catch {
-    return { text, matched: 0 };
+    return { text, matched: 0, dynamic:true };
   }
+}
+
+// One immutable snapshot per render. A match can introduce a CBS expression
+// through a capture, even if the replacement itself has no macros.
+let lastRenderRules=null;
+function renderRules(){
+  const rules=[];
+  if(STATE.aisOpts.runCharRegex){
+    rules.push(...(STATE.charCard.customScripts||[]));
+    for(const mod of STATE.extraModules||[])if(mod.enabled && Array.isArray(mod.regex))rules.push(...mod.regex);
+  }
+  if(lastRenderRules?.length===rules.length && lastRenderRules.every((a,i)=>{
+    const b=rules[i];
+    return a.type===b.type && a.in===b.in && a.out===b.out && a.flag===b.flag && a.ableFlag===b.ableFlag;
+  }))return lastRenderRules;
+  lastRenderRules=rules.map(({type,in:pattern,out,flag,ableFlag})=>({type,in:pattern,out,flag,ableFlag}));
+  return lastRenderRules;
+}
+function applyMessageRules(host,rules,type,input,ctx){
+  const cached=host?.[type];
+  if(cached?.rules===rules && cached.input===input)return cached;
+  let text=input,hits=0,dynamic=false;
+  for(const rule of rules){
+    if(rule.type!==type)continue;
+    const r=applyRisuRegex(text,rule,ctx);
+    text=r.text;
+    hits+=r.matched;
+    dynamic ||= r.dynamic;
+  }
+  const result={rules,input,text,hits};
+  if(host)host[type]=!dynamic && input.length+text.length<65536 ? result : null;
+  return result;
 }
 
 function highlightRisuQuotes(s) {
@@ -8376,6 +8496,32 @@ function mountCardAudio(host) {
   });
 }
 
+// Decode a bounded look-ahead window off the paint path. Do not retain
+// bitmaps or alter natural size, source URLs or native lazy-loading policy.
+let historyImageObserver;
+const pendingHistoryImages=new Set();
+function pruneHistoryImages(){
+  for(const img of pendingHistoryImages){
+    if(img.isConnected)continue;
+    historyImageObserver.unobserve(img);
+    pendingHistoryImages.delete(img);
+  }
+}
+function observeHistoryImage(img) {
+  if(STATE.chatMessages.length<16 || !img.decode || img.loading==="lazy" ||
+    !("IntersectionObserver" in window) || !img.src.startsWith("blob:") ||
+    !img.matches("img.risu-img, img.fb-portrait-img"))return;
+  if(!historyImageObserver)historyImageObserver=new IntersectionObserver(entries=>{
+    for(const {target,isIntersecting} of entries){
+      if(!isIntersecting && target.isConnected)continue;
+      historyImageObserver.unobserve(target);
+      pendingHistoryImages.delete(target);
+      if(target.isConnected && target.src.startsWith("blob:"))target.decode().catch(()=>{});
+    }
+  },{rootMargin:"2200px 0px"});
+  pendingHistoryImages.add(img);
+  historyImageObserver.observe(img);
+}
 function resolveShadowAssetNodes(shadowRoot) {
   if (!shadowRoot)return 0;
   for(const image of shadowRoot.querySelectorAll("img[data-risu-inlay]"))mountImageInlay(image);
@@ -8388,8 +8534,10 @@ function resolveShadowAssetNodes(shadowRoot) {
   // 1. Resolve <img src="..."> (both bare asset names AND risu-lazy:// on-demand IDB markers!)
   const imgs = shadowRoot.querySelectorAll("img[src],video[src],source[src]");
   for (const img of imgs) {
+    if(img.localName==="img" && !img.hasAttribute("decoding"))img.decoding="async";
     const rawSrc = (img.getAttribute("src") || "").trim();
     if (!rawSrc) continue;
+    if(rawSrc.startsWith("blob:"))observeHistoryImage(img);
     if (rawSrc.startsWith("risu-lazy://")) {
       lazyImgNodes.push({ el: img, key: decodeURIComponent(rawSrc.slice(12)) });
       img.removeAttribute("src");
@@ -8404,6 +8552,7 @@ function resolveShadowAssetNodes(shadowRoot) {
         img.removeAttribute("src");
       } else {
         img.setAttribute("src", resolved);
+        observeHistoryImage(img);
       }
       hits++;
     }
@@ -8451,6 +8600,7 @@ function resolveShadowAssetNodes(shadowRoot) {
         const u = urlMap.get(item.key);
         if (u && item.el.isConnected) {
           item.el.setAttribute("src", u);
+          observeHistoryImage(item.el);
           if(item.el.localName==="source")item.el.parentElement?.load?.();
         }
       }
@@ -8521,6 +8671,38 @@ function restoreToggles(root,saved) {
   });
 }
 
+// A large literal background can be hundreds of KB. Share its parsed sheets
+// across plain messages. Keep normal style elements where a plugin may inspect
+// them, local styles participate in the cascade, or the browser lacks support.
+let sharedMessageCSS=null, styleTemplate=null;
+function cloneStyleBlocks(html){
+  if(!styleTemplate || styleTemplate.html!==html){
+    const template=document.createElement("template");
+    template.innerHTML=html;
+    styleTemplate={html,blocks:template.content};
+  }
+  return styleTemplate.blocks.cloneNode(true);
+}
+function shareableStyleSheets(html) {
+  if(!html || html.length<32768 || plugins.running.size ||
+     typeof CSSStyleSheet==="undefined" || !CSSStyleSheet.prototype.replaceSync ||
+     !("adoptedStyleSheets" in ShadowRoot.prototype))return null;
+  if(sharedMessageCSS?.html===html)return sharedMessageCSS.sheets;
+  sharedMessageCSS={html,sheets:null};
+  if(html.includes("risu-lazy://") || /@import\b/i.test(html))return null;
+  const sheets=[];
+  try{
+    const rest=html.replace(/<style\s*>([\s\S]*?)<\/style>/gi,(_,css)=>{
+      const sheet=new CSSStyleSheet();
+      sheet.replaceSync(css);
+      sheets.push(sheet);
+      return "";
+    });
+    if(!rest.trim() && sheets.length)sharedMessageCSS.sheets=sheets;
+  }catch{}
+  return sharedMessageCSS.sheets;
+}
+
 function renderRisuIntoShadow(outEl, raw, opts = {}) {
   const stripThoughts = opts.stripThoughts !== false;
   const fixCliche = opts.fixCliche !== false;
@@ -8567,21 +8749,14 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
   }
 
   // Gather active scripts from Character Card + Enabled Extra Modules
-  const activeScripts = [];
-  if (STATE.aisOpts.runCharRegex) {
-    activeScripts.push(...(STATE.charCard.customScripts || []));
-    for (const mod of (STATE.extraModules || [])) {
-      if (mod.enabled && Array.isArray(mod.regex)) activeScripts.push(...mod.regex);
-    }
-  }
+  const activeScripts = opts.rules || renderRules();
+  const memo = opts.retain && !isFirstMes ? (outEl.__regex ||= {}) : null;
 
   // 3. Run editoutput regexes (skip on First Message so interactive HTML isn't mangled)
   if (!isFirstMes) {
-    for (const rx of activeScripts) {
-      if (rx.type !== "editoutput") continue;
-      const r = applyRisuRegex(text, rx, ctx);
-      text = r.text; cardRxFixes += r.matched;
-    }
+    const result=applyMessageRules(memo,activeScripts,"editoutput",text,ctx);
+    text=result.text;
+    cardRxFixes+=result.hits;
   }
 
   // 4. Module Cliché Replacements (skip on interactive HTML First Messages)
@@ -8630,16 +8805,7 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
   // 5. Run RisuAI editdisplay Pipeline Helper
   // NOTE: Real RisuAI runs Lua listenEdit('editDisplay') BEFORE editdisplay regexes!
   // (e.g., Exit 8 Lua replaces "■" with the full EXIT 8 ARCHIVE floating UI before regex "■"->"" strips fallback!)
-  const runEditDisplayRegexes = (inputStr) => {
-    let out = String(inputStr || "");
-    let hits = 0;
-    for (const rx of activeScripts) {
-      if (rx.type !== "editdisplay") continue;
-      const r = applyRisuRegex(out, rx, ctx);
-      out = r.text; hits += r.matched;
-    }
-    return { text: out, hits };
-  };
+  const runEditDisplayRegexes = input=>applyMessageRules(memo,activeScripts,"editdisplay",input,ctx);
   const preRegexText = text;
   const syncRx = runEditDisplayRegexes(preRegexText);
   cardRxFixes += syncRx.hits;
@@ -8787,13 +8953,22 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
     `;
 
     const content=resolveCssStyleAssets(sanitizeCardHtml(html));
+    const sheets=opts.retain && !isFirstMes && !/<(?:style|link)\b/i.test(content)
+      ? shareableStyleSheets(bgHtmlEval) : null;
     if(opts.retain) {
       const prev=outEl.__paint;
+      // Hydration already updated the actual DOM. A marker changing to its
+      // current Blob URL should not destroy the image or its decoded bitmap.
+      if(prev && prev.revision===assetRevision && prev.content!==content &&
+         prev.content.includes("risu-lazy://") && ASSET_INDEX?.resolved.size){
+        prev.content=prev.content.replace(/risu-lazy:\/\/[^'")\s<>]+/g,url=>currentAssetUrl(ASSET_INDEX,url));
+      }
       if(prev && prev.revision===assetRevision && prev.css===shadowCss && prev.styles===bgHtmlEval &&
-         prev.thoughts===thoughtsHtml && prev.content===content && outEl.shadowRoot?.querySelector(".chattext")) {
+         prev.shared===!!sheets && prev.thoughts===thoughtsHtml && prev.content===content &&
+         outEl.shadowRoot?.querySelector(".chattext")) {
         return html;
       }
-      outEl.__paint={revision:assetRevision,css:shadowCss,styles:bgHtmlEval,thoughts:thoughtsHtml,content};
+      outEl.__paint={revision:assetRevision,css:shadowCss,styles:bgHtmlEval,shared:!!sheets,thoughts:thoughtsHtml,content};
     } else outEl.__paint=null;
     // Preserve radio/checkbox state (e.g., open EXIT 8 ARCHIVE / tab drawers inside chat message!) across re-renders
     const prevMsgInputs = new Map(opts.savedToggles);
@@ -8801,7 +8976,20 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
     if (!outEl.shadowRoot) outEl.attachShadow({ mode: "open" });
     outEl.removeAttribute("data-plugin-controls");
     bindShadowInteractions(outEl.shadowRoot);
-    outEl.shadowRoot.innerHTML = `<style>${shadowCss}</style>${bgHtmlEval}<div class="chattext markld">${thoughtsHtml}${content}</div>`;
+    const root=outEl.shadowRoot;
+    if(sheets || outEl.__sheets){
+      const other=root.adoptedStyleSheets.filter(s=>!outEl.__sheets?.includes(s));
+      root.adoptedStyleSheets=[...(sheets||[]),...other];
+      outEl.__sheets=sheets;
+    }
+    const cloneCSS=!sheets && opts.retain && !isFirstMes && bgHtmlEval.length>=32768;
+    if(pendingHistoryImages.size){
+      for(const img of root.querySelectorAll("img")){
+        if(pendingHistoryImages.delete(img))historyImageObserver.unobserve(img);
+      }
+    }
+    root.innerHTML = `<style>${shadowCss}</style>${sheets||cloneCSS?"":bgHtmlEval}<div class="chattext markld">${thoughtsHtml}${content}</div>`;
+    if(cloneCSS)root.insertBefore(cloneStyleBlocks(bgHtmlEval),root.lastChild);
     restoreToggles(outEl.shadowRoot,prevMsgInputs);
     mirrorXRisuClasses(outEl.shadowRoot);
     plugins.attach(outEl.shadowRoot);
@@ -10004,27 +10192,34 @@ function switchStudioTab(tabId) {
 }
 
 // --- RisuAI Quick Scroll Rail ---
+function scrollChatTo(top) {
+  const distance=Math.abs(top-window.scrollY);
+  const jump=distance>innerHeight*1.5 || matchMedia("(prefers-reduced-motion: reduce)").matches;
+  window.scrollTo({top,behavior:jump?"instant":"smooth"});
+}
 function scrollToChatMsg(idx) {
-  const nodes = document.querySelectorAll("#chatStream .risu-msg");
-  if (nodes[idx]) nodes[idx].scrollIntoView({ behavior: "smooth", block: "start" });
+  const row=document.getElementById("chatStream")?.children[idx];
+  if(row)scrollChatTo(window.scrollY+row.getBoundingClientRect().top-52);
 }
 function risuScrollNav(dir) {
-  if (dir === "top") { window.scrollTo({ top: 0, behavior: "smooth" }); return; }
-  if (dir === "bottom") { window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" }); return; }
-  const nodes = Array.from(document.querySelectorAll("#chatStream .risu-msg"));
+  if (dir === "top") return scrollChatTo(0);
+  const bottom=()=>scrollChatTo(document.scrollingElement.scrollHeight-innerHeight);
+  if (dir === "bottom") return bottom();
+  const nodes=document.getElementById("chatStream").children;
   if (!nodes.length) return;
-  const curY = window.scrollY + 60;
-  if (dir === "prev") {
-    for (let i = nodes.length - 1; i >= 0; i--) {
-      if (nodes[i].offsetTop < curY - 12) { nodes[i].scrollIntoView({ behavior: "smooth", block: "start" }); return; }
-    }
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  } else {
-    for (let i = 0; i < nodes.length; i++) {
-      if (nodes[i].offsetTop > curY + 12) { nodes[i].scrollIntoView({ behavior: "smooth", block: "start" }); return; }
-    }
-    window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
+  // Rows have variable heights. Use viewport coordinates for the sticky
+  // header, and find the adjacent row without laying out every offset.
+  const prev=dir==="prev";
+  let lo=0,hi=nodes.length;
+  while(lo<hi){
+    const mid=(lo+hi)>>>1;
+    if(nodes[mid].getBoundingClientRect().top<(prev?44:60))lo=mid+1;
+    else hi=mid;
   }
+  const idx=prev?lo-1:lo;
+  if(idx<0)return scrollChatTo(0);
+  if(idx>=nodes.length)return bottom();
+  scrollToChatMsg(idx);
 }
 
 // --- Quick Menu, Expanded Composer, ChatVars Inspector & Display Settings ---
@@ -10062,6 +10257,7 @@ function onChatInputKeydown(ev) {
 }
 function onChatPrimaryAction() {
   closeQuickMenu();
+  if(preparingTurn)return;
   if (activeStreamReqId) {
     onChatSendOrStop();
     return;
@@ -10360,12 +10556,13 @@ function renderChatStream() {
       <div style="font-size:13px; line-height:1.6; margin-bottom:14px;">좌측 상단 <strong>☰</strong> 또는 아래 버튼으로 <code>.charx</code> / <code>.png</code> 리스AI 캐릭터 카드를 불러와 바로 시작하세요!</div>
       <button class="btn btn-primary" onclick="document.getElementById('charFileInput').click()">🎭 캐릭터 카드 불러오기 (.charx / .png)</button>
     </div>`;
+    pruneHistoryImages();
     updateComposerButtonMode();
     return;
   }
 
   // Preserve existing nodes, focus, decoded images and plugin bindings on
-  // heavy pages. Rebuild a row if identity, index or any header control changed.
+  // heavy pages. Header controls can change independently of the message.
   const retain=msgs.length>=16 || (STATE.charCard?.backgroundHTML?.length||0)>32768 ||
     STATE.extraModules?.some(m=>m.enabled && m.backgroundEmbedding?.length>32768);
   if(!retain || wrap.__owner!==chat || !wrap.firstElementChild?.classList.contains("risu-msg"))wrap.replaceChildren();
@@ -10456,7 +10653,7 @@ function renderChatStream() {
     tools.appendChild(mkBtn("🌿", "여기서 채팅 분기", () => branchChatAt(idx)));
     if (m.role === "model") tools.appendChild(mkBtn("</>", "원문 / 렌더 전환", () => toggleRawMsg(idx), Boolean(m.showRaw)));
     tools.appendChild(mkBtn("✏️", "인라인 편집", () => startInlineEdit(idx), editingMsgIdx === idx));
-    tools.appendChild(mkBtn("📋", "복사", () => copyText(m.raw || "", "📋 메시지 복사됨!")));
+    tools.appendChild(mkBtn("📋", "복사", () => copyText(STATE.chatMessages[idx]?.raw || "", "📋 메시지 복사됨!")));
     tools.appendChild(mkBtn("🗑️", "삭제", () => deleteChatMessage(idx)));
     top.appendChild(tools);
     row.appendChild(top);
@@ -10467,15 +10664,25 @@ function renderChatStream() {
     RUNTIME_ASSETS.portraitUrl,modelLabel,greetingsLen,STATE.scenario.selectedGreeting];
   const sameContext=wrap.__headerContext?.every((v,i)=>v===headerContext[i]);
   wrap.__headerContext=headerContext;
-  const defaults=contextDefaults();
+  const defaults=contextDefaults(), rules=renderRules();
   msgs.forEach((m,idx)=>{
     const isLastAi = m.role === "model" && !m.isFirstMes && idx === msgs.length - 1;
     const prior=wrap.children[idx];
-    const header=[m,idx,m.role,m.isFirstMes,m.id,m.status,isLastAi,m.swipes?.length,m.swipeIdx,m.bookmarked,m.showRaw,editingMsgIdx===idx];
-    const reuse=retain && sameContext && prior?.__header?.every((v,i)=>v===header[i]) &&
-      !m.showRaw && editingMsgIdx!==idx && prior.__body?.parentElement===prior &&
+    const header=[m.status,isLastAi,m.swipes?.length,m.swipeIdx,m.bookmarked];
+    const key=m.id || m;
+    const reuse=retain && prior?.__key===key && prior.__index===idx && prior.__role===m.role &&
+      prior.__first===m.isFirstMes && !m.showRaw && editingMsgIdx!==idx && prior.__body?.parentElement===prior &&
       (m.role!=="user" || !prior.__body.shadowRoot);
     const row=reuse ? prior : createRow(m,idx,isLastAi);
+    if(reuse && (!sameContext || !prior.__header.every((v,i)=>v===header[i]))){
+      const fresh=createRow(m,idx,isLastAi);
+      row.className=fresh.className;
+      row.firstElementChild.replaceWith(fresh.firstElementChild);
+    }
+    row.__key=m.showRaw || editingMsgIdx===idx ? null : key;
+    row.__index=idx;
+    row.__role=m.role;
+    row.__first=m.isFirstMes;
     row.__header=header;
     // Message Body (In-Place Editor / Raw Pre / User Plain / Shadow DOM Risu Renderer)
     const body = reuse ? prior.__body : document.createElement("div");
@@ -10549,6 +10756,7 @@ function renderChatStream() {
       renderRisuIntoShadow(body, m.raw || "", {
         retain,
         defaults,
+        rules,
         externalThought: m.thought || "",
         streamStatus: m.status || "done",
         waitHint: m.waitHint || "",
@@ -10567,6 +10775,7 @@ function renderChatStream() {
     }
   });
   while(wrap.childElementCount>msgs.length)wrap.lastElementChild.remove();
+  pruneHistoryImages();
   updateComposerButtonMode();
 }
 
@@ -10588,6 +10797,7 @@ function updateSingleChatBubble(msg) {
       return;
     }
     renderRisuIntoShadow(body, msg.raw || "", {
+      retain:STATE.chatMessages.length>=16,
       externalThought: msg.thought || "",
       streamStatus: msg.status || "done",
       waitHint: msg.waitHint || "",
@@ -10850,7 +11060,16 @@ ${opts.editRequestSystemNotes.join("\n\n")}`
   return { payload: parts.join("\n\n"), carriedFirstMes };
 }
 
+let preparingTurn=false;
+let pendingOutputs=0;
 async function sendUserTextToAIS(userText, opts = {}) {
+  if(preparingTurn)return;
+  preparingTurn=true;
+  try {
+    return await prepareUserTurn(userText,opts,STATE.chatMessages.length>=16 ? turnCheckpoint() : null);
+  } finally { preparingTurn=false; }
+}
+async function prepareUserTurn(userText, opts, checkpoint) {
   let cleanText = String(userText || "").trim();
   if (!cleanText) return;
 
@@ -10867,6 +11086,7 @@ async function sendUserTextToAIS(userText, opts = {}) {
     cleanText = (await plugins.pipe("script:input",cleanText)).trim();
     if (!cleanText) return;
   }
+  if(checkpoint && !(await checkpoint()))return;
   // 1. Push user message FIRST (official RisuAI parity so getChat(id, getChatLength(id)-1) sees the user message in BOTH onInput and onStart!)
   let pushedUserMsg = null;
   const previousText = opts.existingUser?.raw;
@@ -10886,6 +11106,7 @@ async function sendUserTextToAIS(userText, opts = {}) {
   const turnNotes={start:new Set(),historyend:new Set(),promptend:new Set()};
   if (hasTriggers) {
     const inRes = await runRisuTrigger("input", { data: cleanText, turnNotes }).catch(() => ({ stopSending: false, mutated: false }));
+    if(checkpoint && !(await checkpoint()))return;
     if (inRes && inRes.stopSending) {
       rollbackUser();
       showToast("🛑 카드 트리거에 의해 전송이 중지되었습니다.");
@@ -10896,6 +11117,7 @@ async function sendUserTextToAIS(userText, opts = {}) {
   const greeting = !STATE.aisSync.syncedFirstMes ? processGreetingForAIS() : undefined;
   if (hasTriggers) {
     const stRes = await runRisuTrigger("start", { data: cleanText, turnNotes }).catch(() => ({ stopSending: false, mutated: false }));
+    if(checkpoint && !(await checkpoint()))return;
     if (stRes && stRes.stopSending) {
       rollbackUser();
       showToast("🛑 카드 시작 트리거에 의해 전송이 중지되었습니다.");
@@ -10909,7 +11131,8 @@ async function sendUserTextToAIS(userText, opts = {}) {
   const currentIdx = currentUser ? rawMsgs.indexOf(currentUser) : -1;
   let effectiveUserText = processMessage(currentUser?.raw ?? cleanText,
     currentIdx < 0 ? getRisuChatArray().length : toRisuChatIndex(currentIdx), "user");
-  compileForAIS();
+  compileForAIS(true);
+  if(checkpoint && !(await checkpoint()))return;
 
   // 2B. Run RisuAI Lua listenEdit('editRequest') BEFORE building AIS turn payload!
   // Pass a tiny sentinel ("__SOAKMA_BASE_SYS__") instead of the full 17k-tok System Instructions
@@ -10934,7 +11157,9 @@ async function sendUserTextToAIS(userText, opts = {}) {
       if (plugins.has("script:process")) {
         for (const m of reqIn) if (m.role !== "system") m.content = await plugins.pipe("script:process",m.content);
       }
-      let reqOut = await runLuaEditRequest(reqIn, {});
+      if(checkpoint && !(await checkpoint()))return;
+      let reqOut = await runLuaEditRequest(reqIn, {}, checkpoint);
+      if(checkpoint && !(await checkpoint()))return;
       if (requestTrigger) reqOut = (await runRisuTrigger("request", {data:reqOut})).data ?? reqOut;
       if (pluginRequest) reqOut = await plugins.before(reqOut);
       if (Array.isArray(reqOut) && reqOut.length > 0) {
@@ -10974,6 +11199,7 @@ async function sendUserTextToAIS(userText, opts = {}) {
     }
   }
 
+  if(checkpoint && !(await checkpoint()))return;
   if (opening === undefined && greeting !== undefined) {
     opening = processOpeningForAIS(greeting, processMessage);
   }
@@ -11004,13 +11230,14 @@ async function sendUserTextToAIS(userText, opts = {}) {
   renderChatStream();
   updateBridgeStatusUI();
   updateFirstMesSyncUI();
-  window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
+  scrollChatTo(document.scrollingElement.scrollHeight-innerHeight);
 
   startAckWatchdog(reqId);
   BRIDGE.sendCommand({ action: "send", reqId, text: payload, deliveryMode: STATE.aisOpts.deliveryMode || "complete" });
 }
 
 function onChatSendOrStop() {
+  if(preparingTurn)return;
   if (activeStreamReqId) {
     clearAckWatchdog();
     if (BRIDGE) BRIDGE.sendCommand({ action: "stop", reqId: activeStreamReqId });
@@ -11147,6 +11374,8 @@ function handleIncomingBridgeStream(data) {
       renderBackgroundDom();
       const doneIdx = (STATE.chatMessages || []).indexOf(msg);
       if (getAllActiveTriggers().length > 0 || plugins.has("script:output") || plugins.has("replace:afterRequest") || plugins.has("listen:output")) {
+        const checkpoint=STATE.chatMessages.length>=16 ? turnCheckpoint() : null;
+        pendingOutputs++;
         (async () => {
           try {
             if ((STATE.aisOpts.enableLuaEngine && hasAnyLuaTrigger()) || plugins.has("script:output") || plugins.has("replace:afterRequest")) {
@@ -11161,21 +11390,24 @@ function handleIncomingBridgeStream(data) {
                 updateSingleChatBubble(msg);
               }
             }
-            const outRes = await runRisuTrigger("output", { data: msg.raw });
+            if(checkpoint && !(await checkpoint()))return;
+            const outRes = await runRisuTrigger("output", { data: msg.raw, checkpoint });
             if (STATE.chatMessages.includes(msg)) await plugins.output(msg);
             if (outRes && outRes.mutated) {
+              if(checkpoint && !(await checkpoint()))return;
               saveState();
-              compileForAIS();
+              compileForAIS(true);
+              if(checkpoint && !(await checkpoint()))return;
               renderChatStream();
             }
-          } catch {}
+          } catch {} finally { pendingOutputs--; }
         })();
       }
     }
   }
   updateSingleChatBubble(msg);
   updateBridgeStatusUI();
-  updateChatComposerPills();
+  if(document.getElementById("risuQuickMenu")?.classList.contains("open"))updateChatComposerPills();
 }
 
 async function pasteToWasher() {
@@ -11773,6 +12005,7 @@ function togglePreview(mode) {
   const wrap = document.getElementById("sysPreviewWrap");
   const show = wrap.style.display === "none";
   wrap.style.display = show ? "block" : "none";
+  if (show && mode==="boot") compileForAIS();
   if (show) document.getElementById("sysPreviewBox").value = mode === "boot" ? lastBootPrompt : lastCompiledSystem;
 }
 function downloadSystemTxt() {
