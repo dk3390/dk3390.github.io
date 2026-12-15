@@ -9590,10 +9590,32 @@ function makeRequestProcessor() {
   };
 }
 
-function processOpeningForAIS() {
+function processGreetingForAIS() {
   const first = STATE.chatMessages?.[0];
   const raw = first?.isFirstMes ? first.raw : STATE.scenario.firstMes;
   return raw ? makeRequestProcessor()(raw, -1, "char") : "";
+}
+
+// A card can use first_mes solely for its lobby, then add the actual scene with
+// addChat(id, "char", ...). Only the assistant prefix belongs to the opening.
+function collectOpening(messages) {
+  const parts = [];
+  for (const m of messages) {
+    if (m?.role === "user") break;
+    if (m?.role === "assistant" && typeof m.content === "string" && m.content.trim()) parts.push(m.content);
+  }
+  return parts.join("\n\n");
+}
+
+function processOpeningForAIS(greeting = processGreetingForAIS(), processMessage = makeRequestProcessor()) {
+  const parts = [{ role: "assistant", content: greeting }];
+  for (const [i, m] of STATE.chatMessages.entries()) {
+    if (m.role === "user") break;
+    if (!m.isFirstMes && m.role === "model") {
+      parts.push({ role: "assistant", content: processMessage(m.raw, toRisuChatIndex(i), "char") });
+    }
+  }
+  return collectOpening(parts);
 }
 
 function extractCleanFirstMesForAIS(txt = processOpeningForAIS()) {
@@ -9734,7 +9756,7 @@ async function sendUserTextToAIS(userText, opts = {}) {
     }
   }
   // RisuAI prepares the greeting before onStart, then processes the updated chat.
-  let opening = !STATE.aisSync.syncedFirstMes ? processOpeningForAIS() : undefined;
+  const greeting = !STATE.aisSync.syncedFirstMes ? processGreetingForAIS() : undefined;
   if (hasTriggers) {
     const stRes = await runRisuTrigger("start", { data: cleanText }).catch(() => ({ stopSending: false, mutated: false }));
     if (stRes && stRes.stopSending) {
@@ -9757,15 +9779,15 @@ async function sendUserTextToAIS(userText, opts = {}) {
   // so base system text can NEVER leak into user turns, and deduplicate static notes across turns!
   let editRequestSystemNotes = [];
   let suppressFirstMes = false;
+  let opening;
   if (STATE.aisOpts.enableLuaEngine && [...luaEngineCache.values()].some(entry => entry.editListeners.has("editRequest"))) {
     try {
-      opening ??= processOpeningForAIS();
       const BASE_SYS_SENTINEL = "__SOAKMA_BASE_SYS__";
       const reqIn = [
         { role: "system", content: BASE_SYS_SENTINEL },
         ...rawMsgs.map((m, i) => ({
           role: m.role === "user" ? "user" : "assistant",
-          content: m.isFirstMes ? opening : i === currentIdx ? effectiveUserText :
+          content: m.isFirstMes ? (greeting ?? processGreetingForAIS()) : i === currentIdx ? effectiveUserText :
             processMessage(m.raw, toRisuChatIndex(i), m.role === "user" ? "user" : "char")
         }))
       ];
@@ -9793,11 +9815,10 @@ async function sendUserTextToAIS(userText, opts = {}) {
         // 2. Check if editRequest rewrote the latest user message (e.g. "/시작" -> "Begin the roleplay using the confirmed session setup.")
         const lastUserOut = [...reqOut].reverse().find(m => m && m.role === "user" && typeof m.content === "string");
         if (lastUserOut) effectiveUserText = lastUserOut.content.trim();
-        // 3. Preserve a rewritten greeting, but respect removal of the onboarding UI.
-        if (rawMsgs[0]?.isFirstMes) {
-          const first = reqOut.find(m => m?.role === "assistant" || m?.role === "user");
-          opening = first?.role === "assistant" && typeof first.content === "string" ? first.content : "";
-          suppressFirstMes = !opening.trim();
+        // 3. Respect edits/removals of both the UI greeting and the playable scene.
+        if (greeting !== undefined) {
+          opening = collectOpening(reqOut);
+          suppressFirstMes = !opening && !!rawMsgs[0]?.isFirstMes;
         }
       }
     } catch (e) {
@@ -9805,6 +9826,9 @@ async function sendUserTextToAIS(userText, opts = {}) {
     }
   }
 
+  if (opening === undefined && greeting !== undefined) {
+    opening = processOpeningForAIS(greeting, processMessage);
+  }
   const { payload, carriedFirstMes } = buildLiveTurnPayload(effectiveUserText, {
     editRequestSystemNotes,
     opening,
