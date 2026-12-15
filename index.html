@@ -3729,9 +3729,10 @@ function applyLoadedCharacterCard(rawCard, zipFiles, pngPortraitBlob = null, png
   resetLuaEngines();
   ensureInitialChatMessage();
 
-  // Save/Update inside Multi-Character Roster (RisuAI Library!)
+  // Import always starts at the new greeting. Reuse the library entry,
+  // but never overwrite the selected conversation on a same-name update.
   if (typeof upsertActiveCharRecord === "function") {
-    upsertActiveCharRecord(charId, !existingChar);
+    upsertActiveCharRecord(charId, true);
   } else {
     STATE.activeCharId = charId;
   }
@@ -8515,14 +8516,28 @@ function observeHistoryImage(img) {
   pendingHistoryImages.add(img);
   historyImageObserver.observe(img);
 }
+// Do not expose internal IDB keys to the network stack, even for one frame.
+// Prepare pending media in an inert fragment before styles start fetching.
+function mountCardMarkup(root,markup,assetMode,extraStyles="") {
+  const lazy=assetMode && (markup.includes("risu-lazy://") || extraStyles.includes("risu-lazy://"));
+  const template=lazy ? document.createElement("template") : null;
+  (template||root).innerHTML=markup;
+  const target=template?.content||root;
+  if(extraStyles)target.insertBefore(cloneStyleBlocks(extraStyles),target.lastChild);
+  const hits=assetMode ? resolveShadowAssetNodes(target) : 0;
+  if(template)root.replaceChildren(target);
+  return hits;
+}
+function lazyAssetKey(encoded){
+  try{return decodeURIComponent(encoded);}catch{return "";}
+}
 function resolveShadowAssetNodes(shadowRoot) {
   if (!shadowRoot)return 0;
   for(const image of shadowRoot.querySelectorAll("img[data-risu-inlay]"))mountImageInlay(image);
   if (!hasAnyKnownAssets()) return 0;
   let hits = 0;
   const lazyImgNodes = [];   // { el, key }
-  const lazyStyleNodes = []; // { el, keys: [] }
-  const lazyCssNodes = [];   // { el, keys: [] }
+  const lazyStyles = [];
 
   // 1. Resolve <img src="..."> (both bare asset names AND risu-lazy:// on-demand IDB markers!)
   const imgs = shadowRoot.querySelectorAll("img[src],video[src],source[src]");
@@ -8532,7 +8547,7 @@ function resolveShadowAssetNodes(shadowRoot) {
     if (!rawSrc) continue;
     if(rawSrc.startsWith("blob:"))observeHistoryImage(img);
     if (rawSrc.startsWith("risu-lazy://")) {
-      lazyImgNodes.push({ el: img, key: decodeURIComponent(rawSrc.slice(12)) });
+      lazyImgNodes.push({ el: img, key: lazyAssetKey(rawSrc.slice(12)) });
       img.removeAttribute("src");
       hits++;
       continue;
@@ -8541,7 +8556,7 @@ function resolveShadowAssetNodes(shadowRoot) {
     const resolved = resolveAssetUrl(rawSrc) || resolveAssetUrlFuzzy([rawSrc]);
     if (resolved) {
       if (resolved.startsWith("risu-lazy://")) {
-        lazyImgNodes.push({ el: img, key: decodeURIComponent(resolved.slice(12)) });
+        lazyImgNodes.push({ el: img, key: lazyAssetKey(resolved.slice(12)) });
         img.removeAttribute("src");
       } else {
         img.setAttribute("src", resolved);
@@ -8551,61 +8566,56 @@ function resolveShadowAssetNodes(shadowRoot) {
     }
   }
 
-  // 2. Resolve inline style url(...) (including risu-lazy://)
-  const styled = shadowRoot.querySelectorAll("[style*='url(']");
-  for (const el of styled) {
-    const st = el.getAttribute("style") || "";
-    const foundLazy = [];
-    const next = st.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (full, q, target) => {
+  // Use non-fetching CSS values while IDB is pending. Update individual
+  // slots so a plugin can still edit the rest of the element's styles.
+  function deferCss(el,inline){
+    const css=inline ? el.getAttribute("style")||"" : el.textContent;
+    if(!inline && !css.includes("risu-lazy://"))return;
+    const keys=[];
+    const pending=css.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi,(full,q,target)=>{
       const t = target.trim();
-      if (t.startsWith("risu-lazy://")) { foundLazy.push(decodeURIComponent(t.slice(12))); hits++; return full; }
-      if (!t || /^(https?:|data:|blob:|file:|#)/i.test(t)) return full;
-      const resolved = resolveAssetUrl(t) || resolveAssetUrlFuzzy([t]);
-      if (resolved) {
-        hits++;
-        if (resolved.startsWith("risu-lazy://")) foundLazy.push(decodeURIComponent(resolved.slice(12)));
-        return `url('${resolved}')`;
-      }
-      return full;
+      if(!t || /^(https?:|data:|blob:|file:|#)/i.test(t))return full;
+      const resolved=t.startsWith("risu-lazy://") ? t : inline && (resolveAssetUrl(t)||resolveAssetUrlFuzzy([t]));
+      if(!resolved)return full;
+      hits++;
+      if(!resolved.startsWith("risu-lazy://"))return "url('"+resolved+"')";
+      const slot=keys.push(lazyAssetKey(resolved.slice(12)))-1;
+      return "var(--soakma-pending-"+slot+",none)";
     });
-    if (next !== st) el.setAttribute("style", next);
-    if (foundLazy.length) lazyStyleNodes.push({ el, keys: foundLazy });
+    if(pending!==css){
+      if(inline)el.setAttribute("style",pending);
+      else el.textContent=pending;
+    }
+    if(keys.length)lazyStyles.push({el,keys,inline});
   }
-
-  // 3. Detect any risu-lazy:// inside <style> blocks
-  shadowRoot.querySelectorAll("style").forEach(stEl => {
-    const css = stEl.textContent || "";
-    if (!css.includes("risu-lazy://")) return;
-    const keys = [];
-    css.replace(/risu-lazy:\/\/([^'")\s]+)/g, (_, enc) => { keys.push(decodeURIComponent(enc)); return _; });
-    if (keys.length) lazyCssNodes.push({ el: stEl, keys });
-  });
+  for(const el of shadowRoot.querySelectorAll("[style*='url(' i]"))deferCss(el,true);
+  for(const el of shadowRoot.querySelectorAll("style"))deferCss(el,false);
 
   // 4. Hydrate ONLY the few visible lazy images from IndexedDB in parallel (<15ms!)
   const allKeys = [
     ...lazyImgNodes.map(x => x.key),
-    ...lazyStyleNodes.flatMap(x => x.keys),
-    ...lazyCssNodes.flatMap(x => x.keys)
+    ...lazyStyles.flatMap(x => x.keys)
   ];
   if (allKeys.length > 0) {
     hydrateLazyIdbKeys(allKeys).then(urlMap => {
       for (const item of lazyImgNodes) {
         const u = urlMap.get(item.key);
-        if (u && item.el.isConnected) {
+        if (u && item.el.isConnected && !item.el.hasAttribute("src")) {
           item.el.setAttribute("src", u);
           observeHistoryImage(item.el);
           if(item.el.localName==="source")item.el.parentElement?.load?.();
         }
       }
-      for (const item of lazyStyleNodes) {
-        if (!item.el.isConnected) continue;
-        const st = item.el.getAttribute("style") || "";
-        item.el.setAttribute("style", st.replace(/risu-lazy:\/\/([^'")\s]+)/g, (m, enc) => urlMap.get(decodeURIComponent(enc)) || m));
-      }
-      if(lazyCssNodes.length)queueChatStyles();
-      for (const item of lazyCssNodes) {
-        if (!item.el.isConnected) continue;
-        item.el.textContent = (item.el.textContent || "").replace(/risu-lazy:\/\/([^'")\s]+)/g, (m, enc) => urlMap.get(decodeURIComponent(enc)) || m);
+      for(const {el,keys,inline} of lazyStyles){
+        if(!el.isConnected)continue;
+        const css=inline ? el.getAttribute("style")||"" : el.textContent;
+        const next=css.replace(/var\(--soakma-pending-(\d+),\s*none\)/g,(_,n)=>{
+          const url=urlMap.get(keys[n]);
+          return url ? "url('"+url+"')" : "none";
+        });
+        if(css===next)continue;
+        if(inline)el.setAttribute("style",next);
+        else {el.textContent=next;queueChatStyles();}
       }
     }).catch(() => {});
   }
@@ -8648,9 +8658,37 @@ function cardLayer(z){
   if(v>=2147480000)return Math.min(199999,196000+v-2147480000);
   return 190000+Math.min(5999,Math.floor(Math.log2(1+v-190000)*190));
 }
-function sanitizeCardHtml(htmlStr,ctx,prose=false) {
+// Markdown typography and the fallback dialogue renderer must not interpret
+// CSS content strings. Protect only the body, leaving tag recognition,
+// attributes and namespaces to the HTML parser. The token has no authority:
+// only a real HTML style element can consume it as CSS.
+function holdMarkdownStyles(input,held){
+  if(!/<style[\s>]/i.test(input))return input;
+  let prefix="\uE104";
+  while(input.includes(prefix))prefix+="\uE104";
+  return input.replace(/(<style(?=[\s>])(?:[^>"']|"[^"]*"|'[^']*')*>)([\s\S]*?)(<\/style\s*>)/gi,
+    (_,open,css,close)=>{
+      const key=prefix+held.size+"\uE105";
+      held.set(key,css);
+      return open+key+close;
+    });
+}
+function sanitizeCardHtml(htmlStr,ctx,prose=false,held=null) {
   const input=String(htmlStr||"");
   if(!input.includes("<"))return input;
+  // HTML style is RAWTEXT. Keep that text out of DOMPurify's XML checks:
+  // even a comment mentioning <img> or an SVG data URL drops the whole
+  // sheet. Key by the actual inert element, never by a forgeable attribute.
+  // The node and its attributes still undergo the normal sanitizer checks.
+  const sheets=/<style(?=[\s/>])/i.test(input) ? new WeakMap() : null;
+  const parkStyle=el=>{
+    if(el.localName!=="style" || el.namespaceURI!=="http://www.w3.org/1999/xhtml" || el.childElementCount)return;
+    const css=el.textContent;
+    if(css.includes("<") || held?.has(css)){
+      sheets.set(el,held?.get(css)??css);
+      el.textContent="";
+    }
+  };
   // Legitimate data keys such as "name" and "action" collide with built-in
   // DOM properties. Keep them out of the sanitizer's live form namespace.
   const fields=[];
@@ -8660,6 +8698,7 @@ function sanitizeCardHtml(htmlStr,ctx,prose=false) {
       attr.keepAttr=false;
     }
   };
+  if(sheets)DOMPurify.addHook("beforeSanitizeElements",parkStyle);
   DOMPurify.addHook("uponSanitizeAttribute",keepField);
   let frag;
   try{frag=DOMPurify.sanitize(input,{
@@ -8667,8 +8706,27 @@ function sanitizeCardHtml(htmlStr,ctx,prose=false) {
     ADD_TAGS:["risu-style","x-em","style"],
     ADD_ATTR:["risu-btn","risu-ctrl","risu-form","risu-trigger","risu-mark","risu-id","risu-change-var-name","risu-change-var-value","target","loading","decoding"],
     ALLOWED_URI_REGEXP:/^(?:(?:https?|blob|risu-lazy|mailto|tel):|[^a-z]|[a-z+.\-\d]+(?:[^a-z+.\-:\d]|$))/i
-  });}finally{DOMPurify.removeHook("uponSanitizeAttribute",keepField);}
+  });}finally{
+    DOMPurify.removeHook("uponSanitizeAttribute",keepField);
+    if(sheets)DOMPurify.removeHook("beforeSanitizeElements",parkStyle);
+  }
   for(const [el,key] of fields)el.setAttribute("name",key);
+  if(held?.size){
+    // In fenced/inline code or a literal example, restore only text.
+    // Do not splice user-supplied CSS back into markup or URI attributes.
+    const restore=s=>s.replace(/\uE104+\d+\uE105/g,k=>held.get(k)??k);
+    const tree=document.createTreeWalker(frag,NodeFilter.SHOW_TEXT);
+    while(tree.nextNode()){
+      const node=tree.currentNode;
+      if(node.data.includes("\uE104") && !node.parentElement?.closest("style,risu-style"))node.data=restore(node.data);
+    }
+    for(const el of frag.querySelectorAll("[title],[alt],[aria-label],[placeholder]")){
+      for(const a of ["title","alt","aria-label","placeholder"]){
+        const v=el.getAttribute(a);
+        if(v?.includes("\uE104"))el.setAttribute(a,restore(v));
+      }
+    }
+  }
   for(const node of frag.querySelectorAll("risu-style")){
     const css=decodeCardStyle(node,ctx);
     if(!css){node.remove();continue;}
@@ -8676,7 +8734,7 @@ function sanitizeCardHtml(htmlStr,ctx,prose=false) {
     style.textContent=css;
     node.replaceWith(style);
   }
-  for(const style of frag.querySelectorAll("style"))style.textContent=cardCSS(style.textContent);
+  for(const style of frag.querySelectorAll("style"))style.textContent=cardCSS(sheets?.get(style)??style.textContent);
   for(const node of frag.querySelectorAll("[style]")){
     if(node.style?.zIndex>=190000)node.style.setProperty("z-index",cardLayer(node.style.zIndex),node.style.getPropertyPriority("z-index"));
   }
@@ -8771,7 +8829,7 @@ function syncChatStyles(){
   const hosts=Array.from(document.getElementById("chatStream").children,r=>r.__body).filter(n=>n?.shadowRoot);
   const bg=document.getElementById("risuBackgroundDomHost");
   if(bg?.shadowRoot?.firstChild)hosts.unshift(bg);
-  const ordered=new Map(),fonts=new Set();
+  const ordered=new Map(),fonts=new Set(),local=new Map();
   function collectFonts(rules){
     for(const rule of rules||[]){
       if(rule.type===CSSRule.FONT_FACE_RULE)fonts.add(rule.cssText);
@@ -8794,7 +8852,7 @@ function syncChatStyles(){
       collectFonts(sheet.cssRules);
     }
     for(const node of host.__cardStyles||[]){
-      if(!node.isConnected || node.disabled || !node.textContent.trim())continue;
+      if(!node.isConnected || !node.sheet || node.sheet.disabled || !node.textContent.trim())continue;
       const key=node.media+"\u0000"+node.textContent;
       let entry=ordered.get(key)||activeMessageSheets.get(key);
       if(!entry){
@@ -8808,13 +8866,22 @@ function syncChatStyles(){
       // Equal declarations at different positions take their last position.
       ordered.delete(key);
       ordered.set(key,entry);
+      if(!local.has(host))local.set(host,[]);
+      local.get(host).push(entry);
     }
   }
   activeMessageSheets=ordered;
-  const list=[...ordered.values()],adopt=list.every(e=>e.sheet);
+  const all=[...ordered.values()];
   for(const host of hosts){
     const root=host.shadowRoot,prev=host.__projected;
+    // An ordered prefix is already applied by the source nodes. In
+    // particular, don't duplicate the whole sheet (including @imports)
+    // in the common single-provider case. Preserve the global cascade
+    // when a host's own styles appear later in the sequence.
+    const own=local.get(host);
+    const list=own && own.every((e,i)=>all[i]===e) ? all.slice(own.length) : all;
     if(prev?.parent===root.firstChild && prev.list.length===list.length && list.every((e,i)=>prev.list[i]===e))continue;
+    const adopt=list.every(e=>e.sheet);
     if(prev?.adopt && prev.list.length){
       root.adoptedStyleSheets=root.adoptedStyleSheets.filter(s=>!prev.list.some(e=>e.sheet===s));
     }
@@ -8952,6 +9019,8 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
   const postRegexSnapshot = syncRx.text;
 
   const formatMarkup = (html,plainUser) => {
+    const held=!plainUser && /<style[\s>]/i.test(html) ? new Map() : null;
+    if(held)html=holdMarkdownStyles(html,held);
     // 6. Universal Smart Fallback Renderer + Full RisuAI Markdown!
     html = html.replace(/<Narration>([\s\S]*?)<\/Narration>/gi, (_, body) => {
       clicheFixes++; return `<div class="fb-narration">${body.trim()}</div>`;
@@ -9018,7 +9087,7 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
       html = `<div class="stream-wait">${escHtml(waitMsg)}</div>`;
     }
 
-    return resolveCssStyleAssets(sanitizeCardHtml(html,ctx,true));
+    return resolveCssStyleAssets(sanitizeCardHtml(html,ctx,true,held));
   };
 
   const finalizeAndMount = (displayStr) => {
@@ -9147,13 +9216,12 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
         if(pendingHistoryImages.delete(img))historyImageObserver.unobserve(img);
       }
     }
-    root.innerHTML = `<style>${shadowCss}</style>${sheets||cloneCSS?"":bgHtmlEval}<div class="chattext markld">${thoughtsHtml}${content}</div>`;
-    if(cloneCSS)root.insertBefore(cloneStyleBlocks(bgHtmlEval),root.lastChild);
+    const markup=`<style>${shadowCss}</style>${sheets||cloneCSS?"":bgHtmlEval}<div class="chattext markld">${thoughtsHtml}${content}</div>`;
+    assetHits+=mountCardMarkup(root,markup,renderAssets,cloneCSS ? bgHtmlEval : "");
     restoreToggles(outEl.shadowRoot,prevMsgInputs);
     mirrorXRisuClasses(outEl.shadowRoot);
     if(msgIdx>=0)rememberCardStyles(outEl,bgHtmlEval.includes("@font-face"));
     plugins.attach(outEl.shadowRoot);
-    if (renderAssets) assetHits += resolveShadowAssetNodes(outEl.shadowRoot);
     if (ctx.renderAudio) mountCardAudio(outEl);
     return html;
   };
@@ -9237,7 +9305,8 @@ function backgroundTemplate(owner,src) {
 }
 function messageStylePart(owner,src,ctx,rules) {
   const t=backgroundTemplate(owner,src);
-  if(t.literal && t.revision===assetRevision && t.rules===rules) {
+  const reusable=t.revision===assetRevision && t.rules===rules;
+  if(t.literal && reusable && t.staticCSS) {
     if(t.pending && ASSET_INDEX?.resolved.size) {
       t.css=t.css.replace(/risu-lazy:\/\/[^'")\s]+/g,url=>currentAssetUrl(ASSET_INDEX,url));
       t.pending=t.css.includes("risu-lazy://");
@@ -9255,9 +9324,15 @@ function messageStylePart(owner,src,ctx,rules) {
       if(r.dynamic)cache=false;
     }
   }
+  // Evaluate dynamic CBS every time. If the resulting stylesheet is the
+  // same, skip parsing and sanitizing it again for every row. Encoded CSS
+  // may still contain variables invisible to this comparison.
+  if(reusable && t.evaluated===source && !t.pending)return t.css;
   const {nodes}=backgroundParts(source);
   const css=resolveCssStyleAssets(sanitizeCardHtml(nodes.map(n=>n.outerHTML).join("\n"),ctx));
-  if(cache) { t.revision=assetRevision;t.rules=rules;t.css=css;t.pending=css.includes("risu-lazy://"); }
+  t.staticCSS=cache && (source===t.styles || !/<risu-style\b/i.test(source));
+  t.evaluated=!t.staticCSS && !/<risu-style\b/i.test(source) ? source : null;
+  t.revision=assetRevision;t.rules=rules;t.css=css;t.pending=css.includes("risu-lazy://");
   return css;
 }
 function messageStyles(ctx,rules=renderRules()) {
@@ -9326,9 +9401,12 @@ function renderBackgroundDom() {
   const rules=renderRules();
   const transform=source=>applyMessageRules(null,rules,"editdisplay",source.includes("{{")?evalCBS(source,ctx):source,ctx).text;
   const mountBgDom = (srcHtml) => {
-    if(!hasBody){
-      const output=srcHtml!==text && backgroundParts(srcHtml);
-      if(!output || (!output.hasBody && !output.nodes.length)){
+    if(!hasBody || (srcHtml===text && text!==combinedRaw)){
+      // An outer CBS conditional can look like body text before expansion.
+      // The message pass already owns those styles. Only mount the HUD if
+      // there is UI or the script actually supplied a different stylesheet.
+      const output=(hasBody || srcHtml!==text) && backgroundParts(srcHtml);
+      if(!output || (!output.hasBody && (srcHtml===text || !output.nodes.length))){
         if(host.shadowRoot?.firstChild){
           host.shadowRoot.replaceChildren();
           queueChatStyles();
@@ -9363,11 +9441,10 @@ function renderBackgroundDom() {
     if (!host.shadowRoot) host.attachShadow({ mode: "open" });
     bindShadowInteractions(host.shadowRoot);
     const markerStyles=hasBody ? "" : messageStyles(ctx,rules);
-    host.shadowRoot.innerHTML = `<style>${bgBaseCss}</style>${markerStyles}<div class="chattext markld risu-bgdom-root">${html}</div>`;
+    mountCardMarkup(host.shadowRoot,`<style>${bgBaseCss}</style>${markerStyles}<div class="chattext markld risu-bgdom-root">${html}</div>`,true);
     mirrorXRisuClasses(host.shadowRoot);
     rememberCardStyles(host,markerStyles.includes("@font-face"));
     plugins.attach(host.shadowRoot);
-    resolveShadowAssetNodes(host.shadowRoot);
     mountCardAudio(host);
 
     // Restore checkbox/radio open state so open Archive/Codex modals & tabs survive re-renders!
@@ -10056,8 +10133,6 @@ function createNewChatSession(title = "") {
   STATE.aisSync.injectedLoreLog = {};
   STATE.aisSync.injectedEditReqHashes = {};
   resetLuaEngines();
-  ensureInitialChatMessage();
-
   if (ch) {
     const num = (ch.chats || []).length + 1;
     const nc = {
@@ -10074,6 +10149,9 @@ function createNewChatSession(title = "") {
     ch.chats.unshift(nc);
     ch.activeChatId = nc.id;
   }
+  // Greeting initialization calls saveState(), which commits synchronously
+  // to the active record. Switch the owner before writing anything.
+  ensureInitialChatMessage();
   saveState();
   compileForAIS();
   renderChatStream();
