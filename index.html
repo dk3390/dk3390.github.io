@@ -491,6 +491,30 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
   max-width: 820px; margin: 0 auto; min-height: 100dvh;
   display: flex; flex-direction: column; position: relative;
 }
+/* PC Desktop Wide-Screen & Scrollbar Polish (Mobile <960px unaffected) */
+@media (min-width: 960px) {
+  .risu-shell { max-width: 900px; }
+  .risu-dock-inner { max-width: 860px; }
+  .studio-panel-body { max-width: 820px; }
+  .risu-icon-sq:hover { background: var(--accent-soft); border-color: var(--accent); }
+  .dropzone:hover { border-color: var(--accent); background: var(--accent-soft); }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: rgba(148,163,184,0.28); border-radius: 999px; }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(168,85,247,0.55); }
+}
+.pc-drop-overlay {
+  position: fixed; inset: 0; z-index: 200085; display: none;
+  align-items: center; justify-content: center; padding: 24px;
+  background: rgba(15, 16, 28, 0.82); backdrop-filter: blur(8px);
+  pointer-events: none;
+}
+.pc-drop-overlay.show { display: flex; }
+.pc-drop-box {
+  border: 2px dashed #a855f7; border-radius: 20px; padding: 36px 42px;
+  background: rgba(24, 26, 40, 0.94); color: #eef0f8; text-align: center;
+  box-shadow: 0 20px 60px rgba(0,0,0,0.6); max-width: 460px;
+}
 .risu-topbar {
   position: sticky; top: 0; z-index: 30;
   height: calc(46px + var(--safe-top)); padding: calc(var(--safe-top) + 3px) 8px 0 8px;
@@ -931,14 +955,14 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
     <div class="card">
       <div class="card-title">
         <span>📥 리스AI 캐릭터 카드 불러오기</span>
-        <span class="badge badge-ais">.charx · .png · .json</span>
+        <span class="badge badge-ais">.charx · .jpeg · .png · .json</span>
       </div>
       <div class="dropzone" onclick="document.getElementById('charFileInput').click()">
         <div style="font-size:26px; margin-bottom:4px;">🎭</div>
-        <div style="font-weight:800; font-size:14px;">.charx / .png / .json 캐릭터 파일 선택</div>
-        <div style="font-size:11.5px; color:var(--text2); margin-top:3px;">설명·첫 메시지·대체인사·로어북·정규식·에셋 이미지까지 자동 추출!</div>
+        <div style="font-weight:800; font-size:14px;">.charx / .jpeg / .png / .json 캐릭터 파일 선택 (PC 드래그&amp;드롭 지원)</div>
+        <div style="font-size:11.5px; color:var(--text2); margin-top:3px;">CharX-JPEG 폴리글롯 · 설명 · 첫 메시지 · 대체인사 · 로어북 · 정규식 · 에셋 자동 추출!</div>
       </div>
-      <input type="file" id="charFileInput" accept=".charx,.png,.json,.zip" style="display:none;" onchange="handleCharCardUpload(this.files)">
+      <input type="file" id="charFileInput" accept=".charx,.jpeg,.jpg,.png,.json,.zip" style="display:none;" onchange="handleCharCardUpload(this.files)">
       <div class="ais-opt" style="margin-top:8px; padding:8px 2px 4px; border-top:1px solid var(--border);">
         <div class="ais-opt-info">
           <div class="ais-opt-name" style="font-size:12.5px;">🗜️ 용량 절감 WebP 압축 저장 <span class="badge badge-warn">느림 · 용량부족시</span></div>
@@ -1017,7 +1041,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       <div class="btn-row">
         <button class="btn btn-secondary" onclick="document.getElementById('extraModInput').click()">➕ .risum / .charx 추가 모듈 장착</button>
       </div>
-      <input type="file" id="extraModInput" accept=".risum,.charx,.zip,.json" multiple style="display:none;" onchange="handleExtraModuleUpload(this.files)">
+      <input type="file" id="extraModInput" accept=".risum,.charx,.jpeg,.jpg,.zip,.json" multiple style="display:none;" onchange="handleExtraModuleUpload(this.files)">
       <div id="extraModulesList" class="entry-list"></div>
     </div>
 
@@ -1684,9 +1708,41 @@ async function parseZipEntries(buffer, onProgress) {
 }
 
 // ============================================================
-// 1A. ZERO-COPY STREAMING ZIP (.charx/.zip) DIRECTORY & SLICE READER
+// 1A. ZERO-COPY STREAMING ZIP (.charx / CharX-JPEG / .zip) DIRECTORY & SLICE READER
+// Supports standard ZIP, ZIP64, and CharX-JPEG polyglot files (JPEG cover + appended ZIP)!
 // Never calls file.arrayBuffer() on the whole file! Peak RAM ~15-25MB even on 500MB+ .charx!
 // ============================================================
+async function hasZipEocdTail(file) {
+  const fileSize = Number(file && file.size || 0);
+  if (fileSize < 22) return false;
+  try {
+    const tailStart = Math.max(0, fileSize - 65557);
+    const tailAb = await file.slice(tailStart, fileSize).arrayBuffer();
+    const tailDv = new DataView(tailAb);
+    for (let i = tailAb.byteLength - 22; i >= 0; i--) {
+      if (tailDv.getUint32(i, true) === 0x06054b50) return true;
+    }
+  } catch {}
+  return false;
+}
+
+function findZipEntry(zipDir, targetName) {
+  if (!zipDir) return null;
+  const clean = String(targetName || "").replace(/^\.?\//, "");
+  const direct = zipDir.get(clean) || zipDir.get("./" + clean);
+  if (direct) return direct;
+  const low = clean.toLowerCase();
+  for (const [k, v] of zipDir.entries()) {
+    const kl = k.replace(/\\/g, "/").replace(/^\.?\//, "").toLowerCase();
+    if (kl === low) return v;
+  }
+  for (const [k, v] of zipDir.entries()) {
+    const kl = k.replace(/\\/g, "/").toLowerCase();
+    if (kl.endsWith("/" + low)) return v;
+  }
+  return null;
+}
+
 async function parseZipDirectoryFromFile(file, onProgress) {
   const fileSize = Number(file.size || 0);
   if (fileSize < 22) throw new Error("유효한 ZIP(.charx) 파일이 아닙니다.");
@@ -1701,9 +1757,11 @@ async function parseZipDirectoryFromFile(file, onProgress) {
   }
   if (eocd === -1) throw new Error("유효한 ZIP(.charx) 파일이 아닙니다 (EOCD 없음).");
 
+  const eocdAbsOffset = tailStart + eocd;
   let cdCount = tailDv.getUint16(eocd + 10, true);
   let cdSize = tailDv.getUint32(eocd + 12, true);
   let cdOffset = tailDv.getUint32(eocd + 16, true);
+  let cdAnchorAbs = eocdAbsOffset;
 
   // ZIP64 EOCD fallback (for >65,535 entries or >4GB archives)
   if ((cdCount === 0xFFFF || cdSize === 0xFFFFFFFF || cdOffset === 0xFFFFFFFF) && eocd >= 20) {
@@ -1717,20 +1775,40 @@ async function parseZipDirectoryFromFile(file, onProgress) {
           cdCount = Number(z64Dv.getBigUint64(32, true));
           cdSize = Number(z64Dv.getBigUint64(40, true));
           cdOffset = Number(z64Dv.getBigUint64(48, true));
+          cdAnchorAbs = z64Off;
         }
       }
     }
   }
 
-  if (cdOffset < 0 || cdSize <= 0 || cdOffset + cdSize > fileSize) {
+  // Detect SFX / CharX-JPEG Polyglot prefix offset (prepended JPEG cover before ZIP archive!)
+  let zipBaseOffset = 0;
+  let cdSigAtZero = false;
+  if (cdOffset >= 0 && cdOffset + 4 <= fileSize) {
+    const p0 = new DataView(await file.slice(cdOffset, cdOffset + 4).arrayBuffer());
+    cdSigAtZero = p0.getUint32(0, true) === 0x02014b50;
+  }
+  if (!cdSigAtZero) {
+    const candidateBase = cdAnchorAbs - (cdOffset + cdSize);
+    if (candidateBase > 0 && candidateBase + cdOffset + cdSize <= fileSize) {
+      const p1 = new DataView(await file.slice(candidateBase + cdOffset, candidateBase + cdOffset + 4).arrayBuffer());
+      if (p1.getUint32(0, true) === 0x02014b50) {
+        zipBaseOffset = candidateBase;
+      }
+    }
+  }
+
+  const realCdOffset = zipBaseOffset + cdOffset;
+  if (realCdOffset < 0 || cdSize <= 0 || realCdOffset + cdSize > fileSize) {
     throw new Error("ZIP 중앙 디렉토리 범위가 올바르지 않습니다.");
   }
 
-  const cdAb = await file.slice(cdOffset, cdOffset + cdSize).arrayBuffer();
+  const cdAb = await file.slice(realCdOffset, realCdOffset + cdSize).arrayBuffer();
   const cdBytes = new Uint8Array(cdAb);
   const cdDv = new DataView(cdAb);
   const td = new TextDecoder("utf-8");
   const dir = new Map();
+  dir._zipBaseOffset = zipBaseOffset;
 
   let pos = 0;
   for (let idx = 0; idx < cdCount && pos + 46 <= cdBytes.length; idx++) {
@@ -1765,7 +1843,7 @@ async function parseZipDirectoryFromFile(file, onProgress) {
 
     pos += 46 + nameLen + extraLen + commentLen;
     if (name.endsWith("/") || name.startsWith("x_meta/")) continue;
-    dir.set(name, { name, method, compSize, uncompSize, localOffset });
+    dir.set(name, { name, method, compSize, uncompSize, localOffset: zipBaseOffset + localOffset });
     if (idx > 0 && idx % 500 === 0) {
       if (onProgress) onProgress(idx, cdCount);
       await new Promise(r => setTimeout(r, 0));
@@ -2095,7 +2173,12 @@ function openAssetDB() {
       req.onupgradeneeded = () => {
         if (!req.result.objectStoreNames.contains(IDB_STORE)) req.result.createObjectStore(IDB_STORE);
       };
-      req.onsuccess = () => { if (!settled) { settled = true; clearTimeout(timer); resolve(req.result); } };
+      req.onsuccess = () => {
+        if (settled) { req.result.close(); return; }
+        settled = true;
+        clearTimeout(timer);
+        resolve(req.result);
+      };
       req.onerror = () => { if (!settled) { settled = true; clearTimeout(timer); reject(req.error); } };
       req.onblocked = () => { if (!settled) { settled = true; clearTimeout(timer); reject(new Error("idb blocked")); } };
     } catch (e) { clearTimeout(timer); reject(e); }
@@ -2831,6 +2914,7 @@ async function handleExtraModuleUpload(files) {
 
       const isRisumMagic = headBytes.length >= 6 && headBytes[0] === 111 && headBytes[1] === 0;
       const isZipMagic = headBytes.length >= 4 && headBytes[0] === 0x50 && headBytes[1] === 0x4B && headBytes[2] === 0x03 && headBytes[3] === 0x04;
+      const isZipLike = isZipMagic || (!isRisumMagic && await hasZipEocdTail(file));
 
       if (isRisumMagic) {
         showToast(skipAssets ? `🪶 ${file.name} 경량 로드 중...` : `⏳ ${file.name} 스트리밍 로드 중...`);
@@ -2842,13 +2926,13 @@ async function handleExtraModuleUpload(files) {
         });
         mod = res.mod;
         savedAssetNames.push(...res.savedNames);
-      } else if (isZipMagic) {
-        // Streaming Zero-Copy .module.charx / .charx / .zip module loader!
+      } else if (isZipLike) {
+        // Streaming Zero-Copy .module.charx / CharX-JPEG / .charx / .zip module loader!
         showToast(`⏳ ${file.name} 목록 읽는 중...`);
         const zipDir = await parseZipDirectoryFromFile(file, (done, tot) => showToast(`⏳ 목록 스캔 중... ${done}/${tot}`));
-        const risumEntry = zipDir.get("module.risum") || Array.from(zipDir.entries()).find(([k]) => k.toLowerCase().endsWith(".risum"))?.[1];
-        const modJsonEntry = zipDir.get("module.json");
-        const cardJsonEntry = zipDir.get("card.json");
+        const risumEntry = findZipEntry(zipDir, "module.risum") || Array.from(zipDir.entries()).find(([k]) => k.toLowerCase().endsWith(".risum"))?.[1];
+        const modJsonEntry = findZipEntry(zipDir, "module.json");
+        const cardJsonEntry = findZipEntry(zipDir, "card.json");
 
         if (risumEntry) {
           const rBlob = await readZipEntryBlob(file, risumEntry, "application/octet-stream");
@@ -3091,13 +3175,15 @@ async function handleCharCardUpload(files) {
     const pngAssetBlobs = [];
     let streamed = null;
 
-    // Sniff first 4 bytes to detect ZIP (.charx) WITHOUT reading the whole file into RAM!
+    // Sniff header & EOCD tail to detect ZIP / CharX-JPEG polyglot WITHOUT reading the whole file into RAM!
     const headBytes = new Uint8Array(await file.slice(0, Math.min(4, file.size || 0)).arrayBuffer());
     const isZipMagic = headBytes.length >= 4 && headBytes[0] === 0x50 && headBytes[1] === 0x4B && headBytes[2] === 0x03 && headBytes[3] === 0x04;
+    const isJpegMagic = headBytes.length >= 3 && headBytes[0] === 0xFF && headBytes[1] === 0xD8 && headBytes[2] === 0xFF;
+    const isCharxContainer = isZipMagic || lower.endsWith(".charx") || lower.endsWith(".zip") || ((lower.endsWith(".jpeg") || lower.endsWith(".jpg") || isJpegMagic) && await hasZipEocdTail(file));
 
-    if (lower.endsWith(".charx") || lower.endsWith(".zip") || isZipMagic) {
+    if (isCharxContainer) {
       const zipDir = await parseZipDirectoryFromFile(file, (done, tot) => showToast(`⏳ 목록 스캔 중... ${done}/${tot}`));
-      const cardEntry = zipDir.get("card.json") || zipDir.get("./card.json");
+      const cardEntry = findZipEntry(zipDir, "card.json");
       if (!cardEntry) throw new Error("charx 안에 card.json이 없습니다.");
       const cardBytes = await readZipEntryBytes(file, cardEntry);
       if (!cardBytes) throw new Error("card.json을 읽을 수 없습니다.");
@@ -3125,8 +3211,19 @@ async function handleCharCardUpload(files) {
       });
       allSavedNames.push(...zRes.savedNames);
 
+      // CharX-JPEG fallback: if ZIP had no icon entry, use prepended JPEG cover image as portrait!
+      let finalPortraitBlob = zRes.portraitBlob;
+      if (!finalPortraitBlob && isJpegMagic && zipDir._zipBaseOffset > 100) {
+        finalPortraitBlob = file.slice(0, zipDir._zipBaseOffset, "image/jpeg");
+        try {
+          const db = await openAssetDB();
+          await idbWriteBatch(db, st => { st.put(finalPortraitBlob, "c:" + charId + ":__portrait__"); });
+          db.close();
+        } catch {}
+      }
+
       let bundledMod = null;
-      const risumEntry = zipDir.get("module.risum");
+      const risumEntry = findZipEntry(zipDir, "module.risum");
       if (risumEntry) {
         try {
           const rBlob = await readZipEntryBlob(file, risumEntry, "application/octet-stream");
@@ -3150,7 +3247,7 @@ async function handleCharCardUpload(files) {
       streamed = {
         charId,
         bundledMod,
-        portraitBlob: zRes.portraitBlob,
+        portraitBlob: finalPortraitBlob,
         lazyAssetNames: allSavedNames
       };
     } else if (lower.endsWith(".png")) {
@@ -6909,6 +7006,7 @@ async function runRisuTrigger(mode, opts = {}) {
 }
 
 async function runLuaButtonOrForm(kind, eventKey, meta = {}) {
+  if (!STATE.aisOpts.enableLuaEngine) return { mutated: false };
   const triggers = getAllActiveTriggers();
   const mode = kind === "form" ? "onFormSubmit" : "onButtonClick";
   let mutated = false, triggerAiPrompt = false;
@@ -6996,13 +7094,15 @@ function dismissPendingLuaUserMsg() {
   if (bar) bar.style.display = "none";
 }
 function sendPendingLuaUserMsg() {
-  if (!pendingLuaUserMsg) return;
+  if (!pendingLuaUserMsg || activeStreamReqId) return;
   const txt = pendingLuaUserMsg;
   dismissPendingLuaUserMsg();
-  sendUserTextToAIS(txt, { skipPushUserMsg: true });
+  const last = STATE.chatMessages.at(-1);
+  const existingUser = last?.role === "user" && last.raw === txt ? last : null;
+  return sendUserTextToAIS(txt, { skipPushUserMsg: true, existingUser });
 }
 
-async function handleRisuInteractiveClick(origin, msgIdx) {
+async function handleRisuInteractiveClick(origin) {
   const varName = origin.getAttribute("risu-change-var-name");
   if (varName) {
     const val = origin.getAttribute("risu-change-var-value") ?? "";
@@ -7027,10 +7127,12 @@ async function handleRisuInteractiveClick(origin, msgIdx) {
   if (triggerName) {
     res = await runRisuTrigger("manual", { manualName: triggerName, triggerId });
   } else if (btnEvent) {
-    res = await runLuaButtonOrForm("button", btnEvent, { msgIdx });
-    res.matched = res.mutated;
+    res = await runLuaButtonOrForm("button", btnEvent);
   }
+  applyInteractionResult(res);
+}
 
+function applyInteractionResult(res) {
   if (res.mutated || res.matched) {
     saveState();
     compileForAIS();
@@ -7053,43 +7155,37 @@ async function handleRisuInteractiveClick(origin, msgIdx) {
   }
 }
 
-async function handleRisuFormSubmit(formEl, submitter, msgIdx) {
+async function handleRisuFormSubmit(formEl, submitter, buttonAction) {
   const formEvent = formEl.getAttribute("risu-form");
   if (!formEvent) return;
-  const data = {};
-  try {
-    const fd = new FormData(formEl, submitter || undefined);
-    for (const [k, v] of fd.entries()) {
-      if (Object.prototype.hasOwnProperty.call(data, k)) {
-        data[k] = Array.isArray(data[k]) ? [...data[k], v] : [data[k], v];
-      } else {
-        data[k] = v;
-      }
-    }
-  } catch {}
-  const res = await runLuaButtonOrForm("form", formEvent, { data, msgIdx });
-  if (res.mutated) {
-    saveState();
-    compileForAIS();
-    renderChatStream();
-    updateFirstMesSyncUI();
+  // RisuAI Chat.svelte uses the successful controls, including the named submitter.
+  const data = Object.create(null);
+  for (const [key, value] of new FormData(formEl, submitter)) {
+    if (!Object.hasOwn(data, key)) data[key] = value;
+    else if (Array.isArray(data[key])) data[key].push(value);
+    else data[key] = [data[key], value];
   }
+  // Snapshot before a click can re-render the form. Serialize callbacks on the Lua engine.
+  if (buttonAction) await buttonAction;
+  applyInteractionResult(await runLuaButtonOrForm("form", formEvent, { data }));
 }
 
-function bindShadowInteractions(shadowRoot, msgIdx) {
-  if (!shadowRoot) return;
-  shadowRoot.__risuMsgIdx = msgIdx;
-  if (shadowRoot.__risuBound) return;
+function bindShadowInteractions(shadowRoot) {
+  if (!shadowRoot || shadowRoot.__risuBound) return;
   shadowRoot.__risuBound = true;
+  const submitClicks = new WeakMap();
 
   shadowRoot.addEventListener("click", ev => {
     const target = ev.target;
     if (!target || !target.closest) return;
     const origin = target.closest("[risu-trigger], [risu-btn], [risu-change-var-name]");
     if (!origin) return;
-    ev.preventDefault();
+    // A submit button may also carry risu-btn. Let the form's submit event fire.
+    const submits = origin.type === "submit" && origin.form?.hasAttribute("risu-form");
+    if (!submits) ev.preventDefault();
     ev.stopPropagation();
-    handleRisuInteractiveClick(origin, shadowRoot.__risuMsgIdx);
+    const action = handleRisuInteractiveClick(origin);
+    if (submits) submitClicks.set(origin, action);
   });
 
   shadowRoot.addEventListener("submit", ev => {
@@ -7097,7 +7193,7 @@ function bindShadowInteractions(shadowRoot, msgIdx) {
     if (!form) return;
     ev.preventDefault();
     if (form.hasAttribute("risu-form")) {
-      handleRisuFormSubmit(form, ev.submitter, shadowRoot.__risuMsgIdx);
+      handleRisuFormSubmit(form, ev.submitter, submitClicks.get(ev.submitter));
     }
   });
 }
@@ -7694,7 +7790,7 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
       });
     }
     if (!outEl.shadowRoot) outEl.attachShadow({ mode: "open" });
-    bindShadowInteractions(outEl.shadowRoot, msgIdx);
+    bindShadowInteractions(outEl.shadowRoot);
     outEl.shadowRoot.innerHTML = `<style>${shadowCss}</style>${bgHtmlEval}<div class="chattext markld">${thoughtsHtml}${resolveCssStyleAssets(sanitizeCardHtml(html))}</div>`;
     if (prevMsgInputs.size > 0) {
       outEl.shadowRoot.querySelectorAll("input[type='checkbox'], input[type='radio']").forEach((el, idx) => {
@@ -7836,7 +7932,7 @@ function renderBackgroundDom() {
     `;
 
     if (!host.shadowRoot) host.attachShadow({ mode: "open" });
-    bindShadowInteractions(host.shadowRoot, -1);
+    bindShadowInteractions(host.shadowRoot);
     host.shadowRoot.innerHTML = `<style>${bgBaseCss}</style><div class="chattext markld risu-bgdom-root">${html}</div>`;
     mirrorXRisuClasses(host.shadowRoot);
     resolveShadowAssetNodes(host.shadowRoot);
@@ -8860,6 +8956,12 @@ function onChatInputResize() {
   updateComposerButtonMode();
 }
 function onChatInputKeydown(ev) {
+  if (ev.isComposing || ev.keyCode === 229) return;
+  if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) {
+    ev.preventDefault();
+    onChatPrimaryAction();
+    return;
+  }
   if (STATE.uiOpts && STATE.uiOpts.sendOnEnter && ev.key === "Enter" && !ev.shiftKey) {
     ev.preventDefault();
     onChatPrimaryAction();
@@ -9469,29 +9571,32 @@ function openLoreInspectorModal() {
   root.appendChild(bd);
 }
 
-function extractCleanFirstMesForAIS() {
-  const m0 = (STATE.chatMessages || [])[0];
-  const rawSrc = (m0 && m0.role === "model" && (m0.raw || "").trim())
-    ? m0.raw
-    : (STATE.scenario.firstMes || "");
-  if (!rawSrc.trim()) return "";
-
-  const ctx = buildContext(77, { isFirstMsg: true, chatIndex: -1, chatRole: "char" });
-  let txt = evalCBS(rawSrc, ctx);
-
-  // Run RisuAI editprocess regexes (many cards use editprocess to strip UI menus before sending to LLM!)
-  const activeScripts = [];
+// Prepare a request-only copy. Never replace stored chat text with editprocess output.
+function makeRequestProcessor() {
+  const scripts = [];
   if (STATE.aisOpts.runCharRegex) {
-    activeScripts.push(...(STATE.charCard.customScripts || []));
+    scripts.push(...(STATE.charCard.customScripts || []));
     for (const mod of (STATE.extraModules || [])) {
-      if (mod.enabled && Array.isArray(mod.regex)) activeScripts.push(...mod.regex);
+      if (mod.enabled && Array.isArray(mod.regex)) scripts.push(...mod.regex);
     }
   }
-  for (const rx of activeScripts) {
-    if (rx.type !== "editprocess") continue;
-    txt = applyRisuRegex(txt, rx, ctx).text;
-  }
+  const rules = scripts.filter(rx => rx.type === "editprocess");
+  const base = buildContext(77);
+  return (raw, chatIndex, chatRole) => {
+    const ctx = { ...base, tvars: {}, slots: { "": "" }, isFirstMsg: chatIndex === -1, chatIndex, chatRole };
+    let text = evalCBS(String(raw ?? ""), ctx);
+    for (const rx of rules) text = applyRisuRegex(text, rx, ctx).text;
+    return text;
+  };
+}
 
+function processOpeningForAIS() {
+  const first = STATE.chatMessages?.[0];
+  const raw = first?.isFirstMes ? first.raw : STATE.scenario.firstMes;
+  return raw ? makeRequestProcessor()(raw, -1, "char") : "";
+}
+
+function extractCleanFirstMesForAIS(txt = processOpeningForAIS()) {
   // Strip interactive HTML dashboard chrome (styles, buttons, inputs, forms) while preserving real story prose & tags!
   txt = txt
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "")
@@ -9542,7 +9647,7 @@ function buildLiveTurnPayload(userText, opts = {}) {
      (!bridgeHb || Number(bridgeHb.turns || 0) === 0));
 
   if (isTurn1Sync && !opts.suppressFirstMes) {
-    const cleanFm = extractCleanFirstMesForAIS();
+    const cleanFm = extractCleanFirstMesForAIS(opts.opening);
     if (cleanFm) {
       carriedFirstMes = true;
       preBlocks.push(
@@ -9598,35 +9703,53 @@ async function sendUserTextToAIS(userText, opts = {}) {
   // 0. Fire RisuAI Lua listenEdit('editInput') before pushing
   if (STATE.aisOpts.enableLuaEngine && hasAnyLuaTrigger()) {
     try {
-      const editedIn = await runLuaEditInput(cleanText, { index: getRisuChatArray().length });
+      const chat = getRisuChatArray();
+      const editedIn = await runLuaEditInput(cleanText, { index: opts.existingUser ? chat.indexOf(opts.existingUser) : chat.length });
       if (typeof editedIn === "string" && editedIn.trim()) cleanText = editedIn.trim();
     } catch {}
   }
 
   // 1. Push user message FIRST (official RisuAI parity so getChat(id, getChatLength(id)-1) sees the user message in BOTH onInput and onStart!)
   let pushedUserMsg = null;
+  const previousText = opts.existingUser?.raw;
   if (!opts.skipPushUserMsg) {
     pushedUserMsg = { id: "u_" + Date.now(), role: "user", raw: cleanText, thought: "", status: "done", ts: Date.now() };
     STATE.chatMessages.push(pushedUserMsg);
+  } else if (opts.existingUser) {
+    opts.existingUser.raw = cleanText;
   }
 
   // 2. Fire RisuAI onInput & onStart triggers (roll back pushedUserMsg if trigger calls stopChat())
-  if (getAllActiveTriggers().length > 0) {
+  function rollbackUser() {
+    if (pushedUserMsg) STATE.chatMessages = STATE.chatMessages.filter(m => m.id !== pushedUserMsg.id);
+    if (opts.existingUser) opts.existingUser.raw = previousText;
+  }
+  const hasTriggers = getAllActiveTriggers().length > 0;
+  if (hasTriggers) {
     const inRes = await runRisuTrigger("input", { data: cleanText }).catch(() => ({ stopSending: false, mutated: false }));
     if (inRes && inRes.stopSending) {
-      if (pushedUserMsg) STATE.chatMessages = STATE.chatMessages.filter(m => m.id !== pushedUserMsg.id);
+      rollbackUser();
       showToast("🛑 카드 트리거에 의해 전송이 중지되었습니다.");
       return;
     }
+  }
+  // RisuAI prepares the greeting before onStart, then processes the updated chat.
+  let opening = !STATE.aisSync.syncedFirstMes ? processOpeningForAIS() : undefined;
+  if (hasTriggers) {
     const stRes = await runRisuTrigger("start", { data: cleanText }).catch(() => ({ stopSending: false, mutated: false }));
     if (stRes && stRes.stopSending) {
-      if (pushedUserMsg) STATE.chatMessages = STATE.chatMessages.filter(m => m.id !== pushedUserMsg.id);
+      rollbackUser();
       showToast("🛑 카드 시작 트리거에 의해 전송이 중지되었습니다.");
       return;
     }
   }
 
-  let effectiveUserText = pushedUserMsg ? String(pushedUserMsg.raw || cleanText) : cleanText;
+  const processMessage = makeRequestProcessor();
+  const currentUser = pushedUserMsg || opts.existingUser;
+  const rawMsgs = STATE.chatMessages || [];
+  const currentIdx = currentUser ? rawMsgs.indexOf(currentUser) : -1;
+  let effectiveUserText = processMessage(currentUser?.raw ?? cleanText,
+    currentIdx < 0 ? getRisuChatArray().length : toRisuChatIndex(currentIdx), "user");
   compileForAIS();
 
   // 2B. Run RisuAI Lua listenEdit('editRequest') BEFORE building AIS turn payload!
@@ -9634,14 +9757,19 @@ async function sendUserTextToAIS(userText, opts = {}) {
   // so base system text can NEVER leak into user turns, and deduplicate static notes across turns!
   let editRequestSystemNotes = [];
   let suppressFirstMes = false;
-  if (STATE.aisOpts.enableLuaEngine && hasAnyLuaTrigger()) {
+  if (STATE.aisOpts.enableLuaEngine && [...luaEngineCache.values()].some(entry => entry.editListeners.has("editRequest"))) {
     try {
+      opening ??= processOpeningForAIS();
       const BASE_SYS_SENTINEL = "__SOAKMA_BASE_SYS__";
-      const rawMsgs = STATE.chatMessages || [];
       const reqIn = [
         { role: "system", content: BASE_SYS_SENTINEL },
-        ...rawMsgs.map(m => ({ role: m.role === "user" ? "user" : "assistant", content: String(m.raw || "") }))
+        ...rawMsgs.map((m, i) => ({
+          role: m.role === "user" ? "user" : "assistant",
+          content: m.isFirstMes ? opening : i === currentIdx ? effectiveUserText :
+            processMessage(m.raw, toRisuChatIndex(i), m.role === "user" ? "user" : "char")
+        }))
       ];
+      if (currentIdx < 0) reqIn.push({ role: "user", content: effectiveUserText });
       const reqOut = await runLuaEditRequest(reqIn, {});
       if (Array.isArray(reqOut) && reqOut.length > 0) {
         if (!STATE.aisSync.injectedEditReqHashes || typeof STATE.aisSync.injectedEditReqHashes !== "object") {
@@ -9664,14 +9792,12 @@ async function sendUserTextToAIS(userText, opts = {}) {
         }
         // 2. Check if editRequest rewrote the latest user message (e.g. "/시작" -> "Begin the roleplay using the confirmed session setup.")
         const lastUserOut = [...reqOut].reverse().find(m => m && m.role === "user" && typeof m.content === "string");
-        if (lastUserOut && lastUserOut.content.trim() && lastUserOut.content.trim() !== effectiveUserText.trim()) {
-          effectiveUserText = lastUserOut.content.trim();
-        }
-        // 3. Check if editRequest stripped the first UI greeting message (e.g. Bishoujo '✳️' starter screen!)
-        const firstRaw = rawMsgs[0] && rawMsgs[0].isFirstMes ? String(rawMsgs[0].raw || "") : "";
-        if (firstRaw) {
-          const stillHasFirst = reqOut.some(m => m && m.role === "assistant" && m.content === firstRaw);
-          if (!stillHasFirst) suppressFirstMes = true;
+        if (lastUserOut) effectiveUserText = lastUserOut.content.trim();
+        // 3. Preserve a rewritten greeting, but respect removal of the onboarding UI.
+        if (rawMsgs[0]?.isFirstMes) {
+          const first = reqOut.find(m => m?.role === "assistant" || m?.role === "user");
+          opening = first?.role === "assistant" && typeof first.content === "string" ? first.content : "";
+          suppressFirstMes = !opening.trim();
         }
       }
     } catch (e) {
@@ -9681,6 +9807,7 @@ async function sendUserTextToAIS(userText, opts = {}) {
 
   const { payload, carriedFirstMes } = buildLiveTurnPayload(effectiveUserText, {
     editRequestSystemNotes,
+    opening,
     suppressFirstMes
   });
 
@@ -10209,7 +10336,10 @@ async function loadStateAsync() {
     try {
       const db = await openAssetDB();
       try { raw = await idbGetOne(db, IDB_STATE_KEY); } finally { try { db.close(); } catch {} }
-    } catch { STATE_IDB_OK = false; }
+    } catch (err) {
+      // A blocked or timed-out read must not disable subsequent IndexedDB writes.
+      if (err?.name === "SecurityError" || err?.message === "no idb") STATE_IDB_OK = false;
+    }
   }
   if (!raw || typeof raw !== "string") return false;
   const ok = applyLoadedStateJson(raw);
@@ -10431,15 +10561,77 @@ function showToast(msg) { const el=document.getElementById("toast"); el.textCont
 function escHtml(s) { return String(s||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;"); }
 function escAttr(s) { return String(s||"").replace(/\\/g,"\\\\").replace(/'/g,"\\'").replace(/"/g,"&quot;"); }
 
+function initPcDesktopHelpers() {
+  // 1. Window-wide Drag & Drop (.charx / CharX-JPEG / .png / .risum / .json) on PC!
+  let dropOv = document.getElementById("pcDropOverlay");
+  if (!dropOv) {
+    dropOv = document.createElement("div");
+    dropOv.id = "pcDropOverlay";
+    dropOv.className = "pc-drop-overlay";
+    dropOv.innerHTML = `<div class="pc-drop-box"><div style="font-size:40px;margin-bottom:8px;">🎭🧩</div><div style="font-size:17px;font-weight:800;margin-bottom:6px;">여기에 파일을 놓아 바로 불러오기</div><div style="font-size:12.5px;color:#cbd5e1;line-height:1.5;">캐릭터 카드 (<code>.charx</code> · <code>.jpeg</code> · <code>.png</code> · <code>.json</code>)<br>또는 추가 모듈 (<code>.risum</code> · <code>.module.charx</code>) 자동 인식</div></div>`;
+    document.body.appendChild(dropOv);
+  }
+  let dragDepth = 0;
+  const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files");
+  window.addEventListener("dragenter", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth++;
+    dropOv.classList.add("show");
+  });
+  window.addEventListener("dragover", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+  });
+  window.addEventListener("dragleave", (e) => {
+    if (!hasFiles(e)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) dropOv.classList.remove("show");
+  });
+  window.addEventListener("drop", async (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth = 0;
+    dropOv.classList.remove("show");
+    const dropped = Array.from(e.dataTransfer.files || []);
+    if (!dropped.length) return;
+    const modFiles = dropped.filter(f => /\.(risum|module\.charx)$/i.test(f.name));
+    const cardFiles = dropped.filter(f => !/\.(risum|module\.charx)$/i.test(f.name));
+    if (cardFiles.length) await handleCharCardUpload([cardFiles[0]]);
+    if (modFiles.length) await handleExtraModuleUpload(modFiles);
+  });
+
+  // 2. PC Esc shortcut closes open drawers / quick menus
+  window.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    const qm = document.getElementById("risuQuickMenu");
+    if (qm && qm.classList.contains("open")) { closeQuickMenu(); return; }
+    const sd = document.getElementById("risuStudioDrawer");
+    if (sd && sd.classList.contains("open")) { closeStudioDrawer(); return; }
+    const ld = document.getElementById("risuLeftDrawer");
+    if (ld && ld.classList.contains("open")) { closeLeftDrawer(); return; }
+  });
+}
+
 // ============================================================
 // 12. INIT
 // ============================================================
-(async function init() {
+const viewerReady = (async function init() {
   // Ask browser to keep our IndexedDB data persistent (not auto-evicted under storage pressure)
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch {}
   const hadSaved = await loadStateAsync();
   rebuildToggleGroups();
-  if (!hadSaved) applyProfile("gem4");
+  if (!hadSaved) {
+    applyProfile("gem4");
+    // On PC desktop fresh launch, default Enter-to-send ON (Shift+Enter for newline)
+    try {
+      if (window.matchMedia && window.matchMedia("(pointer: fine)").matches && window.innerWidth >= 900) {
+        STATE.uiOpts.sendOnEnter = true;
+      }
+    } catch {}
+  }
+  initPcDesktopHelpers();
   applyTheme();
   applyUiOpts();
   syncAisOptCheckboxes();
