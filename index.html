@@ -6748,7 +6748,7 @@ function deleteState(id, name)
   setChatVar(id, "__" .. tostring(name), "")
 end
 
-local function runListeners(eventType, id, value, meta)
+local function runListeners(eventType, id, value, meta, trackRequest)
   local realMeta = meta
   if type(realMeta) ~= "table" then
     local okm, pm = pcall(json.decode, meta or "{}")
@@ -6774,9 +6774,20 @@ local function runListeners(eventType, id, value, meta)
 
   local realValue = type(value) == "table" and value or json.decode(value)
   if eventType == 'editRequest' then
+    -- A listener can discard older turns and rewrite the current message.
+    -- Track table identity privately. No extra fields enter the card's rows.
+    local sources = {}
+    if trackRequest then
+      for i, row in ipairs(realValue) do sources[row] = i end
+    end
     for _, func in ipairs(editRequestFuncs) do
       local output = runOne(func, realValue)
       if type(output) == 'table' then realValue = output end
+    end
+    if trackRequest then
+      local indices = {}
+      for i, row in ipairs(realValue) do indices[i] = sources[row] or 0 end
+      return json.encode({messages=realValue, indices=indices})
     end
   elseif eventType == 'editInput' then
     for _, func in ipairs(editInputFuncs) do
@@ -6797,13 +6808,13 @@ end
 callListenMain = async(runListeners)
 local originalListener = callListenMain
 local dispatchEdit = coroutineWrapper(runListeners, true)
-function __dispatchRisuEdit(eventType, id, value, meta, longDisplay)
+function __dispatchRisuEdit(eventType, id, value, meta, longDisplay, trackRequest)
   if callListenMain ~= originalListener then
     if type(value) == "table" then value = json.encode(value) end
     return callListenMain(eventType, id, value, json.encode(meta))
   end
   reads = longDisplay and 0 or nil
-  local result = dispatchEdit(eventType, id, value, meta)
+  local result = dispatchEdit(eventType, id, value, meta, trackRequest)
   reads = nil
   return result
 end
@@ -7305,8 +7316,15 @@ async function invokeLuaScript(cacheKey, code, opts) {
           const rows=mode==="editRequest" && Array.isArray(opts.data) &&
             opts.data.every(m=>m && typeof m.content==="string" && typeof m.role==="string" && Object.keys(m).length===2);
           const val = direct ? String(opts.data ?? "") : rows ? opts.data : JSON.stringify(opts.data);
-          const out = await fn(mode, accessKey, val, opts.meta || {},direct && STATE.chatMessages.length>=16);
+          const tracking=mode==="editRequest" && !!opts.trackRows;
+          const out = await fn(mode, accessKey, val, opts.meta || {},direct && STATE.chatMessages.length>=16,tracking);
           res = direct ? (typeof out === "string" ? out : opts.data) : JSON.parse(out);
+          if(tracking){
+            // A custom callListenMain can still return a plain JSON array.
+            const indices=Array.isArray(res?.indices) ? res.indices : null;
+            if(indices && Array.isArray(res.messages))res=res.messages;
+            if(Array.isArray(res))opts.trackRows(opts.data,res,indices);
+          }
         }
       }
     } else {
@@ -7982,7 +8000,24 @@ async function runLuaEditOutput(text, meta = {}) {
   return cur;
 }
 
-async function runLuaEditRequest(messages, meta = {}, checkpoint=null) {
+// Follow surviving Lua tables across filters and reordering. Copies from a
+// plugin or a rebuilt table have no identity, so keep the original ordinal
+// policy for those rows. Never guess that the last history row is new.
+function remapRequestTurn(before, after, selected, indices) {
+  const users=[];
+  for(const [i,row] of before.entries())if(row?.role==="user")users.push(selected[i]);
+  const sameCount=after.filter(m=>m?.role==="user").length===users.length;
+  const history=users.filter(active=>!active).length;
+  let ordinal=0;
+  return after.map((row,i)=>{
+    if(row?.role!=="user")return false;
+    const pos=ordinal++, source=indices?.[i];
+    if(Number.isInteger(source) && source>0)return !!selected[source-1];
+    return sameCount ? users[pos] : pos>=history;
+  });
+}
+
+async function runLuaEditRequest(messages, meta = {}, checkpoint=null, trackRows=null) {
   if (!STATE.aisOpts.enableLuaEngine || !hasAnyLuaTrigger()) return messages;
   const triggers = getAllActiveTriggers();
   let cur = messages;
@@ -7990,7 +8025,7 @@ async function runLuaEditRequest(messages, meta = {}, checkpoint=null) {
     const tr = triggers[ti];
     const ef = tr.effect && tr.effect[0];
     if (!ef || ef.type !== "triggerlua" || !ef.code || !ef.code.trim()) continue;
-    const r = await runLuaScripted(`${tr._src}_${ti}`, ef.code, { accessPath:[tr._src], mode: "editRequest", data: cur, meta });
+    const r = await runLuaScripted(`${tr._src}_${ti}`, ef.code, { accessPath:[tr._src], mode: "editRequest", data: cur, meta, trackRows });
     if (Array.isArray(r.res)) cur = r.res;
     if(checkpoint && !(await checkpoint()))return null;
   }
@@ -8272,6 +8307,23 @@ function renderRisuMarkdown(input, renderAssets = true) {
   if (!input) return "";
   if(!cardMarkdown){
     const md=window.markdownit({html:true,breaks:true,linkify:false,typographer:true});
+    // #when trims the space in e.g. class="menu"{{#when::...}} open{{/when}}.
+    // Browsers accept the joined attributes in HTML blocks. Inline markdown
+    // escapes the opener and leaves the summary and panel as orphan siblings.
+    // Only handle otherwise rejected start tags, never code or quoted text.
+    const joinedTag=/<[a-z][\w-]*(?:\s+[a-z_:][\w:.-]*(?:\s*=\s*(?:(?:"[^"]*"|'[^']*')(?:open|checked|selected|disabled|readonly|required|multiple|hidden)?|[^\s"'=<>\x60]+))?)+\s*\/?>/iy;
+    md.inline.ruler.after("html_inline","card_boolean_attributes",(state,silent)=>{
+      if(state.src[state.pos]!=="<" || !state.md.options.html)return false;
+      joinedTag.lastIndex=state.pos;
+      const match=joinedTag.exec(state.src);
+      if(!match || joinedTag.lastIndex>state.posMax)return false;
+      const tag=match[0].replace(/("[^"]*"|'[^']*')([a-z]?)/gi,
+        (_,value,next)=>next ? value+" "+next : value);
+      if(tag===match[0])return false;
+      if(!silent)state.push("html_inline","",0).content=tag;
+      state.pos=joinedTag.lastIndex;
+      return true;
+    });
     for(const [name,cls] of Object.entries({
       table_open:"risu-table",blockquote_open:"risu-quote",hr:"risu-hr",link_open:"risu-link",
       image:"risu-img",code_inline:"risu-code"
@@ -11382,16 +11434,14 @@ async function prepareUserTurn(userText, opts, checkpoint) {
   const processMessage = makeRequestProcessor();
   const currentUser = pushedUserMsg || opts.existingUser;
   const rawMsgs = STATE.chatMessages || [];
-  const turnIndexes=new Map(), userMask=[];
+  const turnIndexes=new Map();
   for(const [i,m] of rawMsgs.entries()){
     if(m.role!=="user")continue;
     const include=m===currentUser || isNewRow(m);
-    userMask.push(include);
     if(include)turnIndexes.set(i,processMessage(m.raw,toRisuChatIndex(i),"user"));
   }
   // A synthetic "continue" command has no backing history row.
   if(!currentUser){
-    userMask.push(true);
     turnIndexes.set(-1,processMessage(cleanText,risuChatLength(),"user"));
   }
   let effectiveUserText=[...turnIndexes.values()].join("\n\n").trim();
@@ -11422,10 +11472,20 @@ async function prepareUserTurn(userText, opts, checkpoint) {
         for (const m of reqIn) if (m.role !== "system") m.content = await plugins.pipe("script:process",m.content);
       }
       if(checkpoint && !(await checkpoint()))return;
-      let reqOut = await runLuaEditRequest(reqIn, {}, checkpoint);
+      // reqIn starts with the system placeholder, followed by chat rows
+      // and, only for a synthetic continuation, one extra user row.
+      let selected=reqIn.map((m,i)=>m.role==="user" && turnIndexes.has(i>rawMsgs.length ? -1 : i-1));
+      const trackRows=(before,after,indices)=>{
+        selected=remapRequestTurn(before,after,selected,indices);
+      };
+      let reqOut = await runLuaEditRequest(reqIn, {}, checkpoint, trackRows);
       if(checkpoint && !(await checkpoint()))return;
       if (requestTrigger) reqOut = (await runRisuTrigger("request", {data:reqOut})).data ?? reqOut;
-      if (pluginRequest) reqOut = await plugins.before(reqOut);
+      if (pluginRequest) {
+        const next=await plugins.before(reqOut);
+        if(Array.isArray(next))trackRows(reqOut,next,null);
+        reqOut=next;
+      }
       if (Array.isArray(reqOut)) {
         // A hook can copy or relabel the placeholder. Strip it before selecting any role.
         for (const msg of reqOut) {
@@ -11450,9 +11510,7 @@ async function prepareUserTurn(userText, opts, checkpoint) {
         }
         // 2. Request hooks receive only role/content. Retain their edits in
         // order, skipping prior turns even when a hook removes a new log.
-        const users=reqOut.filter(m=>m?.role==="user");
-        const latest=users.length===userMask.length ? users.filter((m,i)=>userMask[i])
-          : users.slice(userMask.length-turnIndexes.size);
+        const latest=reqOut.filter((m,i)=>m?.role==="user" && selected[i]);
         effectiveUserText=latest.map(m=>typeof m.content==="string" ? m.content.trim() : "")
           .filter(Boolean).join("\n\n");
         // 3. Respect edits/removals of both the UI greeting and the playable scene.
