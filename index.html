@@ -750,6 +750,12 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
 }
 .roster-ava img { width: 100%; height: 100%; object-fit: cover; }
 .roster-info { min-width: 0; flex: 1; }
+.chat-json-actions { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 7px; }
+.chat-json-actions .btn { font-size: 12px; min-height: 40px; padding: 8px 3px; }
+.chat-json-note { color: var(--text2); font-size: 11.5px; margin: 7px 2px 13px; line-height: 1.5; }
+.roster-item.chat-room { gap: 5px; padding: 9px 6px; }
+.chat-room .risu-tool-btn { width: 32px; height: 36px; flex-shrink: 0; }
+.chat-room .roster-ava { width: 32px; height: 32px; font-size: 16px; }
 .roster-name { font-size: 13.5px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .roster-meta { font-size: 11px; color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
@@ -943,6 +949,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
     <button class="risu-dtab" data-ltab="bookmarks" onclick="switchLeftTab('bookmarks', this)">🔖 북마크</button>
   </div>
   <div class="risu-drawer-body" id="leftDrawerBody"></div>
+  <input type="file" id="chatJsonFile" accept=".json,application/json" hidden onchange="importChatJson(this.files[0]);this.value=''">
 </aside>
 
 <!-- ==================== RIGHT SLIDE-OVER RISU STUDIO DRAWER (All v1-v4 Power Tools!) ==================== -->
@@ -3344,7 +3351,6 @@ async function handleCharCardUpload(files) {
   const compressAssets = Boolean(STATE.aisOpts.compressAssetsOptIn);
   try {
     showToast(skipAssets ? `🪶 "${file.name}" 경량 로드 중...` : `⏳ "${file.name}" 스트리밍 분석 중...`);
-    revokeRuntimeAssets();
     let cardObj = null;
     let pngPortraitBlob = null;
     const pngAssetBlobs = [];
@@ -3356,6 +3362,16 @@ async function handleCharCardUpload(files) {
     const isJpegMagic = headBytes.length >= 3 && headBytes[0] === 0xFF && headBytes[1] === 0xD8 && headBytes[2] === 0xFF;
     const isCharxContainer = isZipMagic || lower.endsWith(".charx") || lower.endsWith(".zip") || ((lower.endsWith(".jpeg") || lower.endsWith(".jpg") || isJpegMagic) && await hasZipEocdTail(file));
 
+    // The PC drop target also accepts chat files. Identify them before
+    // revoking any URLs owned by the current character.
+    if(!isCharxContainer && lower.endsWith(".json")){
+      cardObj=JSON.parse(await file.text());
+      if(cardObj?.format===CHAT_JSON_FORMAT || lower.endsWith(".chat.json")){
+        document.getElementById("charFileInput").value="";
+        return importChatJson(file,cardObj);
+      }
+    }
+    revokeRuntimeAssets();
     if (isCharxContainer) {
       const zipDir = await parseZipDirectoryFromFile(file, (done, tot) => showToast(`⏳ 목록 스캔 중... ${done}/${tot}`));
       const cardEntry = findZipEntry(zipDir, "card.json");
@@ -3459,9 +3475,7 @@ async function handleCharCardUpload(files) {
         }
         for(const [idx,encoded] of chunks)if(!used.has(idx))addPngAsset(idx,encoded);
       }
-    } else if (lower.endsWith(".json")) {
-      cardObj = JSON.parse(await file.text());
-    } else {
+    } else if (!cardObj) {
       throw new Error(".charx, .png, .json 파일만 지원합니다.");
     }
 
@@ -10012,6 +10026,9 @@ function commitStateToActiveChar() {
   chat.chatVars = STATE.chatVars || {};
   chat.localLore = STATE.localLore || [];
   chat.aisSyncedFirstMes = Boolean(STATE.aisSync.syncedFirstMes);
+  chat.selectedGreeting = ch.selectedGreeting;
+  chat.injectedLoreLog = STATE.aisSync.injectedLoreLog;
+  chat.injectedEditReqHashes = STATE.aisSync.injectedEditReqHashes;
   chat.updatedAt = Date.now();
 }
 
@@ -10086,8 +10103,9 @@ function upsertActiveCharRecord(charId, createFreshChat = true) {
 function hydrateStateFromActiveChar() {
   const ch = getActiveCharRecord();
   if (!ch) return;
+  const chat = getActiveChatRecord(ch);
   const gs = Array.isArray(ch.greetings) && ch.greetings.length ? ch.greetings : [""];
-  const gIdx = Math.min(gs.length - 1, Math.max(0, Number(ch.selectedGreeting || 0)));
+  const gIdx = Math.min(gs.length - 1, Math.max(0, Number(chat?.selectedGreeting ?? ch.selectedGreeting ?? 0)));
   STATE.scenario.char = ch.name || "캐릭터";
   STATE.scenario.charDesc = ch.charDesc || "";
   STATE.scenario.charSystemPrompt = ch.charSystemPrompt || "";
@@ -10107,11 +10125,12 @@ function hydrateStateFromActiveChar() {
     assetNames: (ch.assetNames || []).slice(0, 80),
     assetCount: Number(ch.assetCount || (ch.assetNames || []).length || 0)
   };
-  const chat = getActiveChatRecord(ch);
   STATE.chatMessages = chat && Array.isArray(chat.messages) ? chat.messages : [];
   STATE.chatVars = chat && chat.chatVars ? chat.chatVars : { ...(ch.defaultVariables || {}) };
   STATE.localLore = chat && Array.isArray(chat.localLore) ? chat.localLore : [];
   STATE.aisSync.syncedFirstMes = Boolean(chat && chat.aisSyncedFirstMes);
+  STATE.aisSync.injectedLoreLog = chat?.injectedLoreLog || {};
+  STATE.aisSync.injectedEditReqHashes = chat?.injectedEditReqHashes || {};
 }
 
 async function switchActiveCharacter(charId) {
@@ -10221,12 +10240,19 @@ function switchChatSession(chatId) {
   commitStateToActiveChar();
   const target = (ch.chats || []).find(c => c.id === chatId);
   if (!target) return;
-  ch.activeChatId = chatId;
+  activateChatSession(ch, target);
+  showToast(`💬 "${target.title}" 채팅방으로 전환됨!`);
+}
+
+function activateChatSession(ch, target) {
+  ch.activeChatId = target.id;
   activeStreamReqId = null;
   editingMsgIdx = -1;
   dismissPendingLuaUserMsg();
   resetLuaEngines();
   hydrateStateFromActiveChar();
+  document.getElementById("greetingSelect").value=String(STATE.scenario.selectedGreeting);
+  document.getElementById("scFirstMes").value=STATE.scenario.firstMes;
   ensureInitialChatMessage();
   saveState();
   compileForAIS();
@@ -10236,7 +10262,138 @@ function switchChatSession(chatId) {
   updateBridgeStatusUI();
   renderLeftDrawer();
   closeLeftDrawer();
-  showToast(`💬 "${target.title}" 채팅방으로 전환됨!`);
+}
+
+// A room backup is portable between installations of the same card. Keep
+// the file boundary explicit in both directions: no settings, request IDs,
+// executable card definitions, live stream state or other rooms.
+const CHAT_JSON_FORMAT = "soakma-ais-chat";
+function portableChat(room) {
+  const record=v=>v!==null && typeof v==="object" && !Array.isArray(v);
+  const check=(ok,field)=>{ if(!ok)throw Error(field+" 형식이 올바르지 않습니다."); };
+  check(record(room) && typeof room.title==="string" && Array.isArray(room.messages),"채팅방");
+  const ids=new Set();
+  function textPair(row,field) {
+    check(record(row) && typeof row.raw==="string" && (row.thought==null || typeof row.thought==="string"),field);
+    return {raw:row.raw,thought:row.thought ?? ""};
+  }
+  const messages=room.messages.map((row,i)=>{
+    const field=(i+1)+"번째 메시지";
+    const m=textPair(row,field);
+    check(row.role==="user" || row.role==="model",field+" 역할");
+    check(row.isFirstMes==null || typeof row.isFirstMes==="boolean",field);
+    check(!row.isFirstMes || (i===0 && row.role==="model"),"첫 대화 위치");
+    // Scripts may reference message IDs. They are scoped to their room.
+    const safeId=typeof row.id==="string" && /^[\w.:-]+$/.test(row.id) &&
+      !ids.has(row.id) && (row.isFirstMes || !row.id.startsWith("msg_first_"));
+    m.id=safeId ? row.id : "msg_"+crypto.randomUUID();
+    ids.add(m.id);
+    m.role=row.role;
+    m.status=row.status==="error" ? "error" : "done";
+    m.ts=Number.isFinite(row.ts) ? row.ts : Date.now();
+    if(row.isFirstMes)m.isFirstMes=true;
+    if(row.bookmarked===true)m.bookmarked=true;
+    if(row.swipes!=null){
+      check(Array.isArray(row.swipes),field+" 답변 버전");
+      if(row.swipes.length){
+        m.swipes=row.swipes.map(s=>textPair(s,field+" 답변 버전"));
+        m.swipeIdx=row.swipeIdx ?? 0;
+        check(Number.isInteger(m.swipeIdx) && m.swipeIdx>=0 && m.swipeIdx<m.swipes.length,field+" 버전 번호");
+      }
+    }
+    return m;
+  });
+  check(record(room.chatVars),"채팅 변수");
+  const chatVars={};
+  for(const [k,v] of Object.entries(room.chatVars)){
+    check(!["__proto__","constructor","prototype"].includes(k) &&
+      (typeof v==="string" || typeof v==="boolean" || Number.isFinite(v)),"채팅 변수");
+    chatVars[k]=v;
+  }
+  check(Array.isArray(room.localLore),"로컬 로어북");
+  const localLore=room.localLore.map(b=>{
+    check(record(b) && typeof b.content==="string","로컬 로어북 항목");
+    const item={content:b.content};
+    for(const k of ["id","name","key","keys","secondary_keys","constant","enabled","order","selective","use_regex"]){
+      const value=b[k];
+      if(value==null)continue;
+      if(k==="keys" || k==="secondary_keys")check(Array.isArray(value) && value.every(s=>typeof s==="string"),"로어북 키");
+      else if(k==="order")check(Number.isFinite(value),"로어북 순서");
+      else if(["id","name","key"].includes(k))check(typeof value==="string","로어북 이름");
+      else check(typeof value==="boolean","로어북 옵션");
+      item[k]=value;
+    }
+    return item;
+  });
+  return {title:room.title,createdAt:Number.isFinite(room.createdAt)?room.createdAt:Date.now(),
+    messages,chatVars,localLore,aisSyncedFirstMes:room.aisSyncedFirstMes===true,
+    selectedGreeting:Number.isInteger(room.selectedGreeting)?room.selectedGreeting:0};
+}
+
+function chatTransferBusy() {
+  return !!(activeStreamReqId || preparingTurn || pendingOutputs || activeImpersonateReqId || luaCalls.size);
+}
+
+function exportChatJson(chatId) {
+  const ch=getActiveCharRecord();
+  const room=chatId ? ch?.chats?.find(c=>c.id===chatId) : getActiveChatRecord(ch);
+  if(!room)return showToast("내보낼 채팅방을 먼저 선택하세요.");
+  if(room===getActiveChatRecord(ch)){
+    if(chatTransferBusy())return showToast("응답과 카드 처리가 끝나면 다시 내보내세요.");
+    commitStateToActiveChar();
+  }
+  try {
+    const backup={format:CHAT_JSON_FORMAT,version:1,character:ch.name,exportedAt:Date.now(),chat:portableChat(room)};
+    const blob=new Blob([JSON.stringify(backup)],{type:"application/json;charset=utf-8"});
+    const filename=(ch.name+"_"+room.title).replace(/[\\/:*?"<>|\x00-\x1f]/g,"_").slice(0,70);
+    const link=document.createElement("a");
+    link.download=filename+"_"+backup.exportedAt+".chat.json";
+    link.href=URL.createObjectURL(blob);
+    document.body.appendChild(link);
+    try { link.click(); }
+    finally { link.remove(); setTimeout(()=>URL.revokeObjectURL(link.href),30000); }
+    showToast("📤 채팅방 JSON 다운로드를 시작했습니다.");
+  } catch(e) { showToast("❌ 내보내기 실패 · "+e.message); }
+}
+
+let importingChat=false;
+async function importChatJson(file, parsed) {
+  if(!file || importingChat)return;
+  if(!/\.json$/i.test(file.name))return showToast("채팅방 JSON 파일을 선택하세요.");
+  const ch=getActiveCharRecord(), prior=getActiveChatRecord(ch);
+  if(!ch || !prior)return showToast("먼저 채팅방에 사용할 캐릭터 카드를 불러오세요.");
+  const canOpen=()=>{
+    if(ch!==getActiveCharRecord() || prior!==getActiveChatRecord(ch))throw Error("선택한 방이 바뀌었습니다. 다시 시도하세요.");
+    if(chatTransferBusy())throw Error("응답과 카드 처리가 끝나면 다시 시도하세요.");
+    if(editingMsgIdx!==-1 || pendingLuaUserMsg)throw Error("진행 중인 편집이나 선택을 먼저 마무리하세요.");
+  };
+  importingChat=true;
+  try {
+    canOpen();
+    const data=parsed ?? JSON.parse(await file.text());
+    if(data?.format!==CHAT_JSON_FORMAT)throw Error("이 뷰어에서 내보낸 채팅방 JSON을 선택하세요.");
+    if(data.version!==1)throw Error("지원하지 않는 채팅방 파일 버전입니다.");
+    if(typeof data.character!=="string")throw Error("원본 캐릭터 이름이 없습니다.");
+    const room=portableChat(data.chat);
+    const base=room.title.trim() || "가져온 채팅";
+    const titles=new Set(ch.chats.map(c=>c.title));
+    room.title=base;
+    for(let n=1;titles.has(room.title);n++)room.title=base+(n===1?" (가져옴)":" (가져옴 "+n+")");
+    const mismatch=data.character!==ch.name;
+    const summary=(mismatch ? "⚠ 원본 캐릭터와 이름이 다릅니다. 변수나 에셋이 맞지 않을 수 있습니다.\n원본 · "+data.character+"\n" : "")+
+      "캐릭터 · "+ch.name+"\n새 채팅방 · "+room.title+"\n메시지 "+room.messages.length+"개 · 로컬 로어북 "+room.localLore.length+"개"+
+      "\n\n기존 방은 그대로 유지됩니다. AIS 웹 대화 기록은 별도로 열어야 합니다.\n이 파일을 새 채팅방으로 열까요?";
+    if(!await showRisuModal({mode:"confirm",title:"채팅방 JSON 가져오기",message:summary}))return;
+    canOpen();
+    room.id="chat_"+crypto.randomUUID();
+    room.updatedAt=Date.now();
+    commitStateToActiveChar();
+    ch.chats.unshift(room);
+    activateChatSession(ch,room);
+    showToast("📥 새 채팅방으로 가져왔습니다.");
+  } catch(e) {
+    showToast("❌ "+(e instanceof SyntaxError ? "JSON 파일을 읽을 수 없습니다." : e.message));
+  } finally { importingChat=false; }
 }
 
 function renameChatSession(chatId, ev) {
@@ -10436,16 +10593,22 @@ function renderLeftDrawer() {
     if (!ch || !(ch.chats || []).length) {
       html += `<div style="font-size:12.5px;color:var(--text2);text-align:center;padding:20px 8px;">먼저 캐릭터를 불러오면 여러 채팅방을 관리할 수 있습니다.</div>`;
     } else {
+      html += `<div class="chat-json-actions">
+        <button type="button" class="btn btn-secondary" id="exportChatJsonBtn" onclick="exportChatJson()">현재 방 내보내기</button>
+        <button type="button" class="btn btn-secondary" id="importChatJsonBtn" onclick="document.getElementById('chatJsonFile').click()">JSON 가져오기</button>
+      </div>
+      <div class="chat-json-note">채팅방별 JSON 백업 · 가져오면 이 캐릭터에 새 방이 생깁니다. 카드와 에셋은 별도로 준비하세요.</div>`;
       html += ch.chats.map(c => {
         const active = c.id === ch.activeChatId;
         const cnt = (c.messages || []).length;
         const preview = (c.messages && c.messages.length ? (c.messages[c.messages.length - 1].raw || "") : "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").slice(0, 32);
-        return `<div class="roster-item ${active ? "active" : ""}" onclick="switchChatSession('${c.id}')">
-          <div class="roster-ava" style="width:36px;height:36px;font-size:16px;">💬</div>
+        return `<div class="roster-item chat-room ${active ? "active" : ""}" onclick="switchChatSession('${c.id}')">
+          <div class="roster-ava">💬</div>
           <div class="roster-info">
             <div class="roster-name">${escHtml(c.title || "채팅")}</div>
             <div class="roster-meta">${cnt}메시지${preview ? " · " + escHtml(preview) : ""}</div>
           </div>
+          <button type="button" class="risu-tool-btn chat-export" onclick="event.stopPropagation();exportChatJson('${c.id}')" aria-label="${escHtml(c.title || "채팅")} JSON 내보내기" title="이 방을 JSON으로 내보내기">📤</button>
           <button class="risu-tool-btn" onclick="renameChatSession('${c.id}', event)" title="이름 변경">✏️</button>
           <button class="risu-tool-btn" onclick="deleteChatSession('${c.id}', event)" title="삭제">✕</button>
         </div>`;
@@ -12352,6 +12515,7 @@ async function importAllSettings(files) {
   if (!files || !files.length) return;
   try {
     const obj = JSON.parse(await files[0].text());
+    if(obj?.format===CHAT_JSON_FORMAT)return importChatJson(files[0],obj);
     if (obj.state) { STATE = Object.assign(STATE, obj.state); saveState(); }
     rebuildToggleGroups();
     if (obj.profiles) localStorage.setItem(PROFILES_KEY, JSON.stringify(obj.profiles));
