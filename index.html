@@ -1018,7 +1018,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       <div class="ais-opt" style="padding:6px 2px 2px;">
         <div class="ais-opt-info">
           <div class="ais-opt-name" style="font-size:12.5px;">🔓 저수준 접근 허용 (Low Level Access) <span class="badge badge-ais">리스AI 호환</span></div>
-          <div class="ais-opt-sub" style="font-size:11px;">Lua·트리거의 <code>axLLM</code>·<code>LLM</code>·<code>similarity</code>·<code>generateImage</code>·카드/로어북 동적 수정을 허용합니다. 신뢰할 수 없는 봇일 때만 끄세요.</div>
+          <div class="ais-opt-sub" style="font-size:11px;">Lua·트리거의 보조 모델, 이미지 생성, HTTPS 요청, 유사도 계산과 카드·로어북 수정을 허용합니다. 전체 허용 시에도 카드와 추가 모듈에서 각각 끌 수 있습니다. 신뢰하는 파일에만 허용하세요.</div>
         </div>
         <label class="sw"><input type="checkbox" id="optLowLevelAccess" checked onchange="onAisOptChange()"><span class="sw-track"></span></label>
       </div>
@@ -2199,6 +2199,47 @@ function decodeBase64Utf8(b64) {
   return new TextDecoder("utf-8").decode(arr);
 }
 
+// Resolve a card's logical names independently of the storage format. PNG
+// metadata uses __asset:N, while a CharX entry normally refers to a ZIP path.
+function* cardAssetRows(data,risu) {
+  for (const a of Array.isArray(data.assets)?data.assets:[]) {
+    if (!a || typeof a.uri!=="string")continue;
+    yield {name:a.name || a.uri.split("/").pop(),uri:a.uri,ext:a.ext,kind:a.type};
+  }
+  for(const [rows,kind] of [[risu.additionalAssets,"x-risu-asset"],[risu.emotions,"emotion"]]){
+    for(const a of Array.isArray(rows)?rows:[]) {
+      if(Array.isArray(a)&&a[0]&&typeof a[1]==="string")yield {name:a[0],uri:a[1],ext:a[2],kind};
+    }
+  }
+}
+function mediaExt(ext,source="") {
+  return String(ext||source.match(/\.([a-z0-9]{2,6})$/i)?.[1]||"png").split(".").pop().toLowerCase();
+}
+function compactFormats(formats,total) {
+  const assetFormat=formats.size===total && total ? formats.values().next().value : "";
+  return {assetFormat,assetFormats:Object.fromEntries([...formats].filter(([,ext])=>ext!==assetFormat))};
+}
+function cardMediaIndex(data,risu,bundle,names) {
+  const available=new Set(names), formats=new Map(), emotions=[], icons=[];
+  for (const a of cardAssetRows(data,risu)) {
+    if(!available.has(a.name) || formats.has(a.name))continue;
+    formats.set(a.name,mediaExt(a.ext,a.uri));
+    if(a.kind==="emotion")emotions.push(a.name);
+    if(a.kind==="icon")icons.push(a.name);
+  }
+  for (const a of Array.isArray(bundle?.assets)?bundle.assets:[]) {
+    if(Array.isArray(a) && available.has(a[0]) && !formats.has(a[0]))formats.set(a[0],mediaExt(a[2],a[0]));
+  }
+  return {...compactFormats(formats,names.length),emotions,icons};
+}
+function mediaExtension(index,name) {
+  return Object.hasOwn(index?.assetFormats||{},name) ? index.assetFormats[name] : index?.assetFormat || mediaExt("",name);
+}
+function cardMediaNames() {
+  const index=STATE.charCard.mediaIndex;
+  const excluded=new Set([...(index?.emotions||[]),...(index?.icons||[])]);
+  return RUNTIME_ASSETS.list.filter(a=>!excluded.has(a.name)).map(a=>a.name);
+}
 function guessMime(ext) {
   const e = (ext || "").toLowerCase().replace(".", "");
   if (e === "png") return "image/png";
@@ -2212,6 +2253,10 @@ function guessMime(ext) {
   if (e === "m4a") return "audio/mp4";
   if (e === "aac") return "audio/aac";
   if (e === "flac") return "audio/flac";
+  if (e === "mp4" || e === "m4v") return "video/mp4";
+  if (e === "webm") return "video/webm";
+  if (e === "mov") return "video/quicktime";
+  if (e === "ogv") return "video/ogg";
   return "image/png";
 }
 
@@ -2575,26 +2620,22 @@ function getAssetIndex() {
     if (kbg.length >= 2 && !norm.has(kbg)) norm.set(kbg, val);
     allEntries.push([k, val]);
   };
-  // 1. Loaded blob: URLs take priority over lazy keys
-  for (const [k, u] of RUNTIME_ASSETS.map.entries()) addEntry(k, u);
+  // Hydrating an image in a plugin must not change which pack wins a name collision.
+  const videos=new Set();
+  const addPack=(loaded,lazy,formats)=>{
+    const add=(k,url)=>{
+      if(exact.has(k))return;
+      addEntry(k,url);
+      if(guessMime(mediaExtension(formats,k)).startsWith("video/"))videos.add(url);
+    };
+    if(lazy)for(const [k,key] of lazy)add(k,loaded?.get(k)||"risu-lazy://"+encodeURIComponent(key));
+    if(loaded)for(const [k,url] of loaded)if(!lazy?.has(k))add(k,url);
+  };
+  addPack(RUNTIME_ASSETS.map,LAZY_CHAR_ASSETS,STATE.charCard.mediaIndex);
   for (const mod of (STATE.extraModules || [])) {
-    if (!mod.enabled) continue;
-    const entry = MODULE_ASSETS.get(mod.id);
-    if (entry) for (const [k, u] of entry.map.entries()) addEntry(k, u);
+    if(mod.enabled)addPack(MODULE_ASSETS.get(mod.id)?.map,LAZY_MOD_ASSETS.get(mod.id),mod);
   }
-  // 2. Lazy IndexedDB keys (returns risu-lazy:// marker hydrated on-demand!)
-  for (const [k, idbKey] of LAZY_CHAR_ASSETS.entries()) {
-    if (!RUNTIME_ASSETS.map.has(k)) addEntry(k, "risu-lazy://" + encodeURIComponent(idbKey));
-  }
-  for (const mod of (STATE.extraModules || [])) {
-    if (!mod.enabled) continue;
-    const lMap = LAZY_MOD_ASSETS.get(mod.id);
-    const mMap = MODULE_ASSETS.get(mod.id)?.map;
-    if (lMap) for (const [k, idbKey] of lMap.entries()) {
-      if (!mMap || !mMap.has(k)) addEntry(k, "risu-lazy://" + encodeURIComponent(idbKey));
-    }
-  }
-  ASSET_INDEX = { exact, lower, noExt, dots, norm, allEntries };
+  ASSET_INDEX = { exact, lower, noExt, dots, norm, allEntries, videos };
   ASSET_INDEX_DIRTY = false;
   return ASSET_INDEX;
 }
@@ -3038,7 +3079,7 @@ async function handleExtraModuleUpload(files) {
               lorebook: cbEntries,
               regex: Array.isArray(cardRisu.customScripts) ? cardRisu.customScripts : [],
               backgroundEmbedding: String(cardRisu.backgroundHTML || cardRisu.backgroundEmbedding || ""),
-              customModuleToggle: String(cardRisu.customModuleToggle || ""),
+              customModuleToggle: cardToggleSource(cardRisu),
               trigger: Array.isArray(cardRisu.triggerscript) ? cardRisu.triggerscript : []
             };
             if (!mod) mod = cardAsMod;
@@ -3112,16 +3153,14 @@ async function handleExtraModuleUpload(files) {
       for (const row of Array.isArray(mod.assets) ? mod.assets : []) {
         if (Array.isArray(row) && row[0] && row[2] && !formats.has(row[0])) formats.set(row[0],String(row[2]).toLowerCase());
       }
-      const assetFormat = formats.size === savedAssetNames.length ? formats.values().next().value : "";
       STATE.extraModules.push({
         id: modId,
         namespace: mod.namespace || "",
-        assetFormat,
-        assetFormats: Object.fromEntries([...formats].filter(([,ext])=>ext!==assetFormat)),
+        ...compactFormats(formats,savedAssetNames.length),
         name: mod.name || fallbackName,
         description: mod.description || "",
         enabled: true,
-        customModuleToggle: String(mod.customModuleToggle || ""),
+        customModuleToggle: cardToggleSource(mod),
         backgroundEmbedding: String(mod.backgroundEmbedding || ""),
         lorebook,
         regex,
@@ -3183,6 +3222,24 @@ function removeExtraModule(id) {
   showToast(`🧩 "${m.name}" 해제됨`);
 }
 
+function sourceLowLevelControl(owner,source) {
+  if (!owner.triggers?.length) return "";
+  const master = STATE.aisOpts.lowLevelAccess !== false;
+  const on = master && !owner.blockLowLevel;
+  const label = !master ? "전체 차단" : on ? "허용" : "차단";
+  return '<label class="badge '+(on?'badge-warn':'badge-wash')+'" style="display:inline-flex;align-items:center;cursor:pointer;gap:4px;min-height:26px">' +
+    '<input type="checkbox" data-low-source="'+escAttr(source)+'" onchange="changeSourceLowLevel(this)" '+
+    (on?'checked ':'')+(master?'':'disabled')+'>저수준 '+label+'</label>';
+}
+function changeSourceLowLevel(input) {
+  const src = input.dataset.lowSource;
+  const owner = src === "char" ? STATE.charCard : STATE.extraModules.find(m=>"mod:"+m.id===src);
+  if (!owner || STATE.aisOpts.lowLevelAccess === false) return;
+  owner.blockLowLevel = !input.checked;
+  saveState();
+  if (src === "char") renderCharCardUI();
+  else renderExtraModulesUI();
+}
 function renderExtraModulesUI() {
   const list = STATE.extraModules || [];
   document.getElementById("extraModCnt").textContent = list.length;
@@ -3211,7 +3268,7 @@ function renderExtraModulesUI() {
           ${hasCss ? `<span class="badge badge-wash">CSS</span>` : ""}
           ${hasToggles ? `<span class="badge badge-warn">전용토글</span>` : ""}
           ${(m.triggers && m.triggers.length) ? `<span class="badge badge-ais">${m.hasLuaTrigger ? "🌙 Lua·트리거" : "⚡ 트리거"} ${m.triggers.length}</span>` : ""}
-          ${m.lowLevelAccess ? `<span class="badge badge-warn">🔓 저수준</span>` : ""}
+          ${sourceLowLevelControl(m,"mod:"+m.id)}
         </div>
       </div>
     `;
@@ -3329,23 +3386,31 @@ async function handleCharCardUpload(files) {
       cardObj = JSON.parse(decodeBase64Utf8(rawB64));
       pngPortraitBlob = new Blob([ab], { type: "image/png" });
       RUNTIME_ASSETS.portraitUrl = URL.createObjectURL(pngPortraitBlob);
-      // Check CCv3 PNG embedded assets (chara-ext-asset_:)
+      // Both CCv2 and CCv3 PNG exports use numbered asset chunks.
       if (!skipAssets) {
-        for (const [k, v] of Object.entries(texts)) {
-          if (k.startsWith("chara-ext-asset_:")) {
-            const idx = k.slice("chara-ext-asset_:".length);
-            try {
-              const bin = atob(v);
-              const u8 = new Uint8Array(bin.length);
-              for (let i=0;i<bin.length;i++) u8[i] = bin.charCodeAt(i);
-              const blob = new Blob([u8], { type: "image/png" });
-              const url = URL.createObjectURL(blob);
-              RUNTIME_ASSETS.map.set(idx, url);
-              RUNTIME_ASSETS.list.push({ name: idx, url });
-              pngAssetBlobs.push({ name: idx, blob });
-            } catch {}
+        const data=cardObj.data||cardObj, chunks=new Map(), seen=new Set(), used=new Set();
+        for(const [key,value] of Object.entries(texts)) {
+          const m=key.match(/^chara-ext-asset_:?(.+)$/);
+          if(m)chunks.set(m[1],value);
+        }
+        function addPngAsset(name,encoded,ext) {
+          if(!name || !encoded || seen.has(name))return;
+          try {
+            const blob=base64ToBlob(encoded,guessMime(mediaExt(ext,name)));
+            pngAssetBlobs.push({name,blob});
+            seen.add(name);
+          } catch {}
+        }
+        for(const a of cardAssetRows(data,data.extensions?.risuai||{})) {
+          const idx=a.uri.match(/^__asset:(.+)$/)?.[1];
+          if(idx) {
+            used.add(idx);
+            addPngAsset(a.name,chunks.get(idx),a.ext);
+          } else if(a.uri.startsWith("data:") && a.uri.includes(";base64,")) {
+            addPngAsset(a.name,a.uri.split(";base64,")[1],a.ext);
           }
         }
+        for(const [idx,encoded] of chunks)if(!used.has(idx))addPngAsset(idx,encoded);
       }
     } else if (lower.endsWith(".json")) {
       cardObj = JSON.parse(await file.text());
@@ -3438,6 +3503,8 @@ function applyLoadedCharacterCard(rawCard, zipFiles, pngPortraitBlob = null, png
   }
 
   let finalBgHTML = backgroundHTML;
+  const toggleSources = new Set([cardToggleSource(risu)]);
+  let bundledMetadata;
   const triggers = [];
   if (Array.isArray(risu.triggerscript)) {
     for (const tr of risu.triggerscript) if (tr) triggers.push(tr);
@@ -3446,6 +3513,8 @@ function applyLoadedCharacterCard(rawCard, zipFiles, pngPortraitBlob = null, png
 
   const mergeBundledMod = (bMod) => {
     if (!bMod) return;
+    bundledMetadata=bMod;
+    toggleSources.add(cardToggleSource(bMod));
     if (bMod.backgroundEmbedding) finalBgHTML = (finalBgHTML ? finalBgHTML + "\n" : "") + String(bMod.backgroundEmbedding);
     if (Array.isArray(bMod.trigger)) {
       for (const tr of bMod.trigger) if (tr) triggers.push(tr);
@@ -3592,6 +3661,8 @@ function applyLoadedCharacterCard(rawCard, zipFiles, pngPortraitBlob = null, png
     loaded: true,
     name,
     backgroundHTML: finalBgHTML,
+    customModuleToggle: [...toggleSources].filter(Boolean).join("\n"),
+    mediaIndex: cardMediaIndex(data,risu,bundledMetadata,fullAssetNames),
     lorebook,
     customScripts,
     triggers,
@@ -3680,6 +3751,10 @@ function clearLoadedCard() {
 
 function renderCharCardUI() {
   const cc = STATE.charCard;
+  if (lastToggleCard !== cc || lastCardToggleSource !== cc.customModuleToggle) {
+    rebuildToggleGroups();
+    renderToggles();
+  }
   const wrap = document.getElementById("charBannerWrap");
   if (cc.loaded) {
     wrap.style.display = "block";
@@ -3693,7 +3768,7 @@ function renderCharCardUI() {
       `<span class="badge badge-wash">키워드로어 ${kwCnt}</span>` +
       `<span class="badge badge-warn">정규식 ${cc.customScripts.length}</span>` +
       (trigCnt ? `<span class="badge badge-ais">${luaCnt ? "🌙 Lua·트리거" : "⚡ 트리거"} ${trigCnt}</span>` : "") +
-      (cc.lowLevelAccess ? `<span class="badge badge-warn">🔓 저수준</span>` : "") +
+      sourceLowLevelControl(cc,"char") +
       `<span class="badge badge-ais">에셋 ${RUNTIME_ASSETS.list.length || cc.assetCount || 0}</span>`;
     const thumb = document.getElementById("charThumbBox");
     if (RUNTIME_ASSETS.portraitUrl) {
@@ -4194,12 +4269,21 @@ function selectKeywordLoreForAIS(scanText, ctx, commit = false) {
 // ============================================================
 // 4. TOGGLE SCHEMA & FAITHFUL RISUAI CBS EVALUATOR
 // ============================================================
+let lastToggleCard, lastCardToggleSource;
+function cardToggleSource(obj) {
+  return [obj?.toggles, obj?.customModuleToggle].find(s=>typeof s==="string" && s.trim()) || "";
+}
 function rebuildToggleGroups() {
+  lastToggleCard=STATE.charCard;
+  lastCardToggleSource=STATE.charCard?.customModuleToggle;
   parsedGroups = parseToggleDefinitions(PRESET.customPromptTemplateToggle || "");
   for (const mod of (STATE.extraModules || [])) {
     if (!mod.enabled || !mod.customModuleToggle || !mod.customModuleToggle.trim()) continue;
     const modGroups = parseToggleDefinitionsAppend(mod.customModuleToggle, `🧩 [모듈] ${mod.name}`);
     parsedGroups.push(...modGroups);
+  }
+  if(lastCardToggleSource) {
+    parsedGroups.push(...parseToggleDefinitionsAppend(lastCardToggleSource, "🎭 [캐릭터] "+STATE.charCard.name));
   }
 }
 
@@ -4210,30 +4294,29 @@ function parseToggleDefinitionsAppend(raw, defaultTitle) {
   for (let line of lines) {
     line = line.trim();
     if (!line) continue;
-    if (line.startsWith("=")) {
-      const parts = line.split("=");
+    const parts = line.split("=");
+    const typeRaw = (parts[2] || "bool").trim().toLowerCase();
+    if (line.startsWith("=") || ["group","groupend","divider","caption"].includes(typeRaw)) {
       const label = (parts[1] || "").trim();
-      const kind = (parts[2] || "").trim().toLowerCase();
+      const kind = typeRaw;
       if (kind === "group") {
         if (curGroup.items.length > 0) groups.push(curGroup);
         curGroup = { title: label || defaultTitle, items: [] };
       } else if (kind === "groupend") {
         if (curGroup.items.length > 0) groups.push(curGroup);
         curGroup = { title: defaultTitle, items: [] };
-      } else if (kind === "divider" && label) curGroup.items.push({ kind: "divider", label });
+      } else if (kind === "divider") curGroup.items.push({ kind: "divider", label });
       else if (kind === "caption" && label) curGroup.items.push({ kind: "caption", label });
       continue;
     }
-    const parts = line.split("=");
     const key = (parts[0] || "").trim();
-    if (!key) continue;
+    if (!key || key==="__proto__") continue;
     const label = (parts[1] || key).trim();
-    const typeRaw = (parts[2] || "bool").trim().toLowerCase();
     if (typeRaw === "select") {
       const item = { kind: "toggle", key, label, type: "select", options: parts.slice(3).join("=").split(",").map(s => s.trim()) };
       curGroup.items.push(item); toggleSchema[key] = item;
-    } else if (typeRaw === "text") {
-      const item = { kind: "toggle", key, label, type: "text" };
+    } else if (typeRaw === "text" || typeRaw === "textarea") {
+      const item = { kind: "toggle", key, label, type: typeRaw };
       curGroup.items.push(item); toggleSchema[key] = item;
     } else {
       const item = { kind: "toggle", key, label, type: "bool" };
@@ -4245,8 +4328,13 @@ function parseToggleDefinitionsAppend(raw, defaultTitle) {
 }
 
 function parseToggleDefinitions(raw) {
-  toggleSchema = {};
+  toggleSchema = Object.create(null);
   return parseToggleDefinitionsAppend(raw, "기본 토글");
+}
+function textToggle(def) { return def.type==="text" || def.type==="textarea"; }
+function toggleIsActive(def) {
+  const value=String(STATE.toggles[def.key] ?? "");
+  return textToggle(def) ? !!value.trim() : !!value && value!=="0";
 }
 
 function isTruthy(val) {
@@ -4434,6 +4522,43 @@ function splitTopLevelElse(body) {
   return [body, null];
 }
 
+function cbsArray(raw) {
+  if (raw.startsWith("[")) {
+    try {const items=JSON.parse(raw); if (Array.isArray(items))return items;} catch {}
+  }
+  return raw.split("§");
+}
+function cbsValue(item) {
+  return item==null ? "null" : typeof item==="object" ? JSON.stringify(item) : String(item);
+}
+function evalEach(barg,body,ctx) {
+  let spec=barg.trim();
+  const keep=/^::keep\s/.test(spec);
+  if(keep)spec=spec.slice(6).trim();
+  const match=spec.match(/^([\s\S]+?)\s+(?:(as)\s+)?([^\s{}[\]]+)$/);
+  const key=match?.[3] || "item";
+  const raw=evalCBS(match?.[1] ?? spec,ctx).trim();
+  // Older local presets use a numeric counter with the shorthand form.
+  const items=!match?.[2] && /^-?\d+$/.test(raw)
+    ? Array.from({length:Math.min(50,Math.max(0,Number(raw)))},(_,i)=>i)
+    : cbsArray(raw);
+  const prev=ctx.slots[key], template=keep?body:body.trim();
+  const outer=ctx.loopBudget===undefined;
+  if(outer)ctx.loopBudget=100000;
+  let result="";
+  try {
+    for(const item of items) {
+      if(ctx.loopBudget--<=0)break;
+      ctx.slots[key]=cbsValue(item);
+      result+=evalCBS(template,ctx);
+    }
+  } finally {
+    if(prev===undefined)delete ctx.slots[key]; else ctx.slots[key]=prev;
+    if(outer)delete ctx.loopBudget;
+  }
+  return result;
+}
+
 function evalCBS(text, ctx) {
   if (!text) return "";
   let out = "", i = 0, n = text.length;
@@ -4482,23 +4607,13 @@ function evalCBS(text, ctx) {
         if (btype === "when" && !/::keep\b/i.test(barg)) branchOut = branchOut.trim();
         out += branchOut;
       }
-      else if (btype === "each") {
-        const bargTrim = barg.trim();
-        const lastSp = bargTrim.search(/\s+\S+$/);
-        const arrExpr = lastSp !== -1 ? bargTrim.slice(0, lastSp).trim() : bargTrim;
-        const varName = lastSp !== -1 ? bargTrim.slice(lastSp).trim() : "item";
-        const arrVal = evalCBS(arrExpr, ctx).trim();
-        let items = [];
-        if (arrVal.startsWith("[")) { try { items = JSON.parse(arrVal); } catch {} }
-        else { const cnt = Math.min(50, Math.max(0, parseInt(arrVal, 10) || 0)); for (let q=0;q<cnt;q++) items.push(String(q)); }
-        const prev = ctx.slots[varName];
-        for (const el of items) { ctx.slots[varName] = String(el); out += evalCBS(body, ctx); }
-        if (prev === undefined) delete ctx.slots[varName]; else ctx.slots[varName] = prev;
-      }
+      else if (btype === "each") out+=evalEach(barg,body,ctx);
       continue;
     }
     if (inner.startsWith("//") || inner.startsWith("/") || inner.trim() === ":else") { i = j; continue; }
-    i = j; out += evalMacro(inner, ctx);
+    // Some older cards used asset as a URL in an existing image/CSS declaration.
+    const inlineUrl=/^asset::/i.test(inner) && /(?:\b(?:src|poster|href)\s*=\s*|url\(\s*)["']?$/i.test(text.slice(Math.max(0,idx-48),idx));
+    i = j; out += evalMacro(inlineUrl?"path"+inner.slice(5):inner, ctx);
   }
   return out;
 }
@@ -4589,31 +4704,49 @@ function evalMacro(inner, ctx) {
     case "chat_index": return String(ctx.chatIndex != null ? ctx.chatIndex : (ctx.lastmessageid || 0));
     case "cbr":
     case "br": return "<br>";
-    case "assetlist":
-    case "emotionlist": {
-      const names = new Set();
-      for (const mp of getAllActiveAssetMaps()) { for (const k of mp.keys()) names.add(k); }
-      for (const k of LAZY_CHAR_ASSETS.keys()) names.add(k);
-      for (const m of (STATE.extraModules || [])) {
-        if (!m.enabled) continue;
-        const lm = LAZY_MOD_ASSETS.get(m.id);
-        if (lm) for (const k of lm.keys()) names.add(k);
-      }
-      return JSON.stringify(Array.from(names));
+    case "assetlist": case "asset_list": return JSON.stringify(cardMediaNames());
+    case "emotionlist": case "emotion_list": return JSON.stringify(STATE.charCard.mediaIndex?.emotions||[]);
+    case "moduleenabled": case "module_enabled":
+    case "moduleassetlist": case "module_assetlist": {
+      const ns=evalCBS(args[0]||"",ctx).trim();
+      const mod=ns && STATE.extraModules.find(m=>m.enabled && m.namespace===ns);
+      if(cmd.endsWith("enabled"))return mod?"1":"0";
+      return mod ? JSON.stringify((MODULE_ASSETS.get(mod.id)?.list||[]).map(a=>a.name)) : "";
     }
-    case "array": return JSON.stringify(args.map(a => evalCBS(a, ctx)));
+    case "makearray": case "a": case "array": return JSON.stringify(args.map(a => evalCBS(a, ctx)));
+    case "d": case "o": case "object": case "dict": case "makeobject": case "makedict": {
+      const obj=Object.create(null);
+      for(const part of args){
+        const entry=evalCBS(part,ctx), i=entry.indexOf("=");
+        if(i>=0)obj[entry.slice(0,i)]=entry.slice(i+1);
+      }
+      return JSON.stringify(obj);
+    }
+    case "range": {
+      const a=cbsArray(evalCBS(args[0]||"0",ctx)).map(Number);
+      const start=a.length>1?a[0]:0, end=a.length>1?a[1]:a[0], step=a[2]??1;
+      const count=Math.ceil((end-start)/step);
+      if(!Number.isFinite(count)||count<=0||step<=0||count>100000)return "[]";
+      return JSON.stringify(Array.from({length:count},(_,i)=>String(start+i*step)));
+    }
+    case "filter": {
+      const a=cbsArray(evalCBS(args[0]||"[]",ctx)), mode=evalCBS(args[1]||"all",ctx);
+      const kept=mode==="unique"?a:a.filter(v=>v!=="");
+      return JSON.stringify(mode==="nonempty"?kept:[...new Set(kept)]);
+    }
     case "split": return JSON.stringify((args[0]?evalCBS(args[0],ctx):"").split(args[1]?evalCBS(args[1],ctx):","));
     case "join": {
-      try { const arr = JSON.parse(args[0]?evalCBS(args[0],ctx):"[]"); return Array.isArray(arr) ? arr.join(args[1]?evalCBS(args[1],ctx):",") : ""; } catch { return ""; }
+      return cbsArray(evalCBS(args[0]||"[]",ctx)).join(args.length>1?evalCBS(args[1],ctx):",");
     }
     case "arraylength": {
-      try { const arr = JSON.parse(args[0]?evalCBS(args[0],ctx):"[]"); return String(Array.isArray(arr) ? arr.length : 0); } catch { return "0"; }
+      return String(cbsArray(evalCBS(args[0]||"[]",ctx)).length);
     }
     case "arraypush": {
       try { const arr = JSON.parse(args[0]?evalCBS(args[0],ctx):"[]"); if (Array.isArray(arr)) arr.push(args[1]?evalCBS(args[1],ctx):""); return JSON.stringify(arr); } catch { return "[]"; }
     }
     case "arrayelement": {
-      try { const arr = JSON.parse(args[0]?evalCBS(args[0],ctx):"[]"); const idx = parseInt(args[1]?evalCBS(args[1],ctx):"0",10)||0; return arr[idx]!==undefined?String(arr[idx]):""; } catch { return ""; }
+      const arr=cbsArray(evalCBS(args[0]||"[]",ctx));
+      return cbsValue(arr.at(Number(evalCBS(args[1]||"0",ctx))));
     }
     case "dictelement":
     case "objectelement": {
@@ -4627,6 +4760,11 @@ function evalMacro(inner, ctx) {
     case "min": return String(Math.min(...args.map(a => Number(evalCBS(a,ctx))||0)));
     case "max": return String(Math.max(...args.map(a => Number(evalCBS(a,ctx))||0)));
     case "remaind": return String((Number(args[0]?evalCBS(args[0],ctx):0)||0) % (Number(args[1]?evalCBS(args[1],ctx):1)||1));
+    case "u":case "ue":case "unicodedecodefromhex":case "unicodeencodefromhex":
+      return String.fromCharCode(parseInt(evalCBS(args[0]||"",ctx),16));
+    case "unicodeencode":case "unicode_encode":
+      return String(evalCBS(args[0]||"",ctx).charCodeAt(Number(evalCBS(args[1]||"0",ctx))));
+    case "unicodedecode":case "unicode_decode":
     case "chr": return String.fromCharCode(Number(args[0]?evalCBS(args[0],ctx):0)||0);
     case "ord": return String((args[0]?evalCBS(args[0],ctx):" ").charCodeAt(0)||0);
     case "hash": return quickHashStr(args[0]?evalCBS(args[0],ctx):"");
@@ -4663,8 +4801,9 @@ function evalMacro(inner, ctx) {
     }
     case "message_count": return String((STATE.chatMessages || []).length);
     case "char_message_count": return String((STATE.chatMessages || []).filter(m => m.role !== "user").length);
-    case "screen_width": return String(typeof window !== "undefined" ? window.innerWidth : 412);
-    case "is_mobile": return "1";
+    case "screenwidth": case "screen_width": return String(window.innerWidth);
+    case "screenheight": case "screen_height": return String(window.innerHeight);
+    case "ismobile": case "is_mobile": return window.matchMedia("(pointer:coarse), (max-width: 720px)").matches?"1":"0";
     case "previous_chat_log": return "";
     case "comment": return `<div class="risu-comment">${args[0]?evalCBS(args[0],ctx):""}</div>`;
     case "hidden_key": return "";
@@ -4677,8 +4816,13 @@ function evalMacro(inner, ctx) {
         ? '<span hidden data-risu-bgm="' + escAttr(name) + '"></span>'
         : '<audio controls loop preload="none" style="max-width:100%" data-risu-audio="' + escAttr(name) + '"></audio>';
     }
+    case "source": {
+      if(!ctx.renderMedia)return "";
+      const source=evalCBS(args[0]||"",ctx).trim().toLowerCase();
+      return source==="char" ? RUNTIME_ASSETS.portraitUrl||"" : source==="user" ? personaImageUrl() : "";
+    }
     case "raw":
-    case "asset": {
+    case "path": {
       const k = args[0] ? evalCBS(args[0], ctx).trim() : "";
       return resolveAssetUrl(k) || resolveAssetUrlFuzzy([k]);
     }
@@ -4693,12 +4837,27 @@ function evalMacro(inner, ctx) {
     }
     case "img":
     case "image":
+    case "asset":
+    case "video":
+    case "video-img":
     case "emotion":
     case "inlay":
     case "inlayed": {
       const k = args[0] ? evalCBS(args[0], ctx).trim() : "";
+      if(cmd==="inlay" || cmd==="inlayed"){
+        if(isInlayId(k))return ctx.renderMedia ? '<img class="risu-img" alt="" data-risu-inlay="'+k+'">' : "";
+        const portrait=portraitSource(k);
+        if(portrait!==null)return ctx.renderMedia && portrait ? '<img class="risu-img" src="'+escAttr(portrait)+'" alt="">' : "";
+      }
       const url = resolveAssetUrl(k) || resolveAssetUrlFuzzy([k]);
-      return url ? `<img class="risu-img" src="${url}" alt="${escHtml(k)}">` : "";
+      if(!url)return "";
+      if(cmd==="video" || cmd==="video-img" || (cmd==="asset" && getAssetIndex().videos.has(url))){
+        if(!ctx.renderMedia)return "";
+        const mode=cmd==="video"?"controls":"muted";
+        return '<video '+mode+' autoplay playsinline loop preload="metadata" style="max-width:100%" src="'+escAttr(url)+'"></video>';
+      }
+      const img='<img class="risu-img" src="'+escAttr(url)+'" alt="'+escAttr(k)+'">';
+      return cmd==="image"?'<div class="risu-inlay-image">'+img+'</div>':img;
     }
     case "blank": return "";
     default: return "";
@@ -4742,7 +4901,7 @@ function buildContext(seed = 20261210, extra = {}) {
   const gvars = {};
   for (const [k, def] of Object.entries(toggleSchema)) {
     const val = STATE.toggles[k];
-    gvars["toggle_" + k] = def.type === "text" ? (val != null ? String(val) : "") : (val != null && val !== "" ? String(val) : "0");
+    gvars["toggle_" + k] = textToggle(def) ? (val != null ? String(val) : "") : (val != null && val !== "" ? String(val) : "0");
   }
   for (const [k, val] of Object.entries(STATE.toggles || {})) {
     if (val === undefined) continue;
@@ -4755,7 +4914,7 @@ function buildContext(seed = 20261210, extra = {}) {
     gvars,
     defaultGvar: k => {
       const def = toggleSchema[k.startsWith("toggle_") ? k.slice(7) : k];
-      return !def ? "null" : (def.type === "text" ? "" : "0");
+      return !def ? "null" : (textToggle(def) ? "" : "0");
     },
     tvars: {},
     persistVars: Boolean(extra.persistVars),
@@ -4764,7 +4923,7 @@ function buildContext(seed = 20261210, extra = {}) {
     isBackgroundDom: Boolean(extra.isBackgroundDom),
     chatRole: extra.chatRole || "char",
     chatIndex: extra.chatIndex !== undefined ? extra.chatIndex : (getRisuChatArray().length - 1),
-    slots: { "": "" },
+    slots: Object.assign(Object.create(null), { "": "" }),
     positions: { ep1: memText, ep2: "", ep3: "", ep4: "" },
     user: (STATE.scenario.user || "유저").trim(),
     char: (STATE.scenario.char || "캐릭터").trim(),
@@ -5435,8 +5594,16 @@ function normalizeAuxMessages(promptInput) {
     const trimmed = raw.trim();
     if ((trimmed.startsWith("[") && trimmed.endsWith("]")) || (trimmed.startsWith("{") && trimmed.endsWith("}"))) {
       try { raw = JSON.parse(trimmed); } catch {}
+    } else if(trimmed.startsWith("<|im_start|>")) {
+      raw=trimmed.split("<|im_start|>").filter(Boolean).map(block=>{
+        const head=block.match(/^(user|system|assistant)(?:<\|im_sep\|>|\s+)/);
+        const content=block.slice(head?.[0].length||0).trim().replace(/<\|im_end\|>$/,"")
+          .replace(/<Thoughts>[\s\S]*?<\/Thoughts>/gi,"");
+        return {role:head?.[1]||"user",content};
+      });
     }
   }
+  if(Array.isArray(raw?.messages))raw=raw.messages;
   const sysParts = [];
   const turns = [];
   const pushItem = (roleRaw, contentRaw) => {
@@ -5782,11 +5949,16 @@ async function autoSummarizeHypaWithAux() {
 // 6A-3. RISUAI LOW-LEVEL ACCESS GATE, LOCAL SIMILARITY & GENERATEIMAGE ENGINE
 // ============================================================
 let lastLowLevelBlockToastAt = 0;
-function checkLowLevelAccess(apiName = "lowLevelAccess") {
-  if (STATE.aisOpts && STATE.aisOpts.lowLevelAccess !== false) return true;
+function lowLevelSourceAllowed(src) {
+  if (src==="char") return !STATE.charCard?.blockLowLevel;
+  if (src?.startsWith("mod:")) return STATE.extraModules.some(m=>"mod:"+m.id===src && m.enabled && !m.blockLowLevel);
+  return true;
+}
+function checkLowLevelAccess(apiName = "lowLevelAccess", accessPath = []) {
+  if (STATE.aisOpts && STATE.aisOpts.lowLevelAccess !== false && accessPath.every(lowLevelSourceAllowed)) return true;
   if (Date.now() - lastLowLevelBlockToastAt > 5000) {
     lastLowLevelBlockToastAt = Date.now();
-    showToast(`🔒 저수준 접근(Low Level Access)이 꺼져 있어 ${apiName} 호출이 차단되었습니다. [🎭 캐릭터]에서 켜주세요.`);
+    showToast(`🔒 ${apiName} 호출을 차단했습니다. 캐릭터와 모듈의 저수준 접근 설정을 확인하세요.`);
   }
   return false;
 }
@@ -6055,6 +6227,9 @@ let currentActiveTriggerId = null;
 let wasmoonFactory = null;
 let wasmoonLoadingPromise = null;
 const luaEngineCache = new Map(); // key -> { code, engine, editListeners: Set }
+// Each Wasmoon instance has one mutable invocation context. Serialize calls
+// including first-time initialization, even while an async listener yields.
+let luaCalls = new Map();
 let pendingLuaUserMsg = null;
 
 function setLuaBadgeState(state, detail = "") {
@@ -6080,6 +6255,7 @@ function setLuaBadgeState(state, detail = "") {
 }
 
 function resetLuaEngines() {
+  luaCalls = new Map();
   resetCardBgm();
   for (const entry of luaEngineCache.values()) {
     try { entry.engine && entry.engine.global && entry.engine.global.close(); } catch {}
@@ -6306,6 +6482,8 @@ function loadLoreBooks(id, reserve)
 end
 local __auxResMt = { __index = { await = function(self) return self end } }
 function string:await() return self end
+function getCharacterImage(id) return getCharacterImageMain(id):await() end
+function getPersonaImage(id) return getPersonaImageMain(id):await() end
 function request(id, url, options)
   if url == nil then url = id end
   local raw = requestMain(id, tostring(url or ""), options and json.encode(options) or nil):await()
@@ -6464,20 +6642,33 @@ ${code}
 `;
 }
 
-async function getOrCreateLuaEntry(cacheKey, code) {
+async function getOrCreateLuaEntry(cacheKey, code, accessPath = []) {
+  const generation=luaCalls;
   const existing = luaEngineCache.get(cacheKey);
-  if (existing && existing.code === code && existing.engine) return existing;
+  if (existing && existing.code === code && existing.engine) {
+    existing.accessPath=accessPath;
+    return existing;
+  }
   const factory = await ensureWasmoonFactory();
-  if (!factory) return null;
+  if (!factory || generation!==luaCalls) return null;
 
   if (existing && existing.engine) {
     try { existing.engine.global.close(); } catch {}
   }
   const engine = await factory.createEngine({ injectObjects: true, enableProxy: false });
+  // A character or module switch can finish while Wasmoon is starting.
+  const obsolete=()=>{
+    if (generation===luaCalls) return false;
+    try { engine.global.close(); } catch {}
+    return true;
+  };
+  if (obsolete()) return null;
   const editListeners = new Set();
   const entry = { code, engine, editListeners, runtime: { mutated: false, reloadDisplay: false, stopSending: false, triggerAiPrompt: false, addedUserMsgs: [] } };
 
   const rt = () => entry.runtime;
+  entry.accessPath=accessPath;
+  const allowLua = name=>checkLowLevelAccess(name,entry.accessPath);
   const mapMsg = m => ({ role: m.role === "user" ? "user" : "char", data: m.raw || "", time: m.ts || 0, chatId: m.id || "" });
 
   engine.global.set("__registerEditListener", etype => editListeners.add(String(etype)));
@@ -6488,7 +6679,8 @@ async function getOrCreateLuaEntry(cacheKey, code) {
   engine.global.set("setChatVarChanged", (_id, key, val) => {
     const ch = setChatVarValue(key, val);
     if (ch) rt().mutated = true;
-    return ch;
+    // Lua reserves an explicit false from an entry point for stopSending.
+    return ch ? true : undefined;
   });
   engine.global.set("getGlobalVar", (_id, key) => {
     const ctx = buildContext(123);
@@ -6498,14 +6690,14 @@ async function getOrCreateLuaEntry(cacheKey, code) {
     return ctx.defaultGvar(k);
   });
   engine.global.set("setGlobalVar", (_id, key, val) => {
-    if (!checkLowLevelAccess("setGlobalVar")) return false;
+    if (!allowLua("setGlobalVar")) return false;
     const k = String(key || "").trim().replace(/^toggle_/, "");
     if (k) { STATE.toggles[k] = String(val ?? ""); rt().mutated = true; return true; }
     return false;
   });
   engine.global.set("stopChat", () => { rt().stopSending = true; });
   engine.global.set("sendAIprompt", () => {
-    if (!checkLowLevelAccess("sendAIprompt")) return false;
+    if (!allowLua("sendAIprompt")) return false;
     rt().triggerAiPrompt = true;
     rt().mutated = true;
     return true;
@@ -6623,16 +6815,23 @@ async function getOrCreateLuaEntry(cacheKey, code) {
   engine.global.set("setFullChatMain", (_id, jsonStr) => {
     try {
       const arr = JSON.parse(jsonStr);
-      if (!Array.isArray(arr)) return;
-      const mapped = arr.map((v, i) => ({
-        id: v.chatId || ("fc_" + Date.now() + "_" + i),
-        role: v.role === "user" ? "user" : "model",
-        raw: String(v.data ?? ""),
-        thought: "",
-        status: "done",
-        isFirstMes: false,
-        ts: v.time || Date.now()
-      }));
+      if (!Array.isArray(arr) || arr.some(v=>!v || typeof v!=="object")) return;
+      const original=new Map(getRisuChatArray().map(m=>[m.id,m]));
+      const used=new Set(STATE.chatMessages.map(m=>m.id));
+      const mapped = arr.map(v=>{
+        const prior=original.get(v.chatId);
+        const role=v.role==="user"?"user":"model", raw=String(v.data??"");
+        if(prior){
+          original.delete(v.chatId);
+          prior.role=role; prior.raw=raw;
+          const swipe=prior.swipes?.[prior.swipeIdx||0];
+          if(swipe)swipe.raw=raw;
+          return prior;
+        }
+        const id=v.chatId && !used.has(v.chatId)?v.chatId:"fc_"+crypto.randomUUID();
+        used.add(id);
+        return {id,role,raw,thought:"",status:"done",isFirstMes:false,ts:v.time || Date.now()};
+      });
       replaceRisuChatArray(mapped);
       rt().mutated = true;
     } catch {}
@@ -6659,18 +6858,18 @@ async function getOrCreateLuaEntry(cacheKey, code) {
   });
   engine.global.set("getName", () => STATE.scenario.char || "캐릭터");
   engine.global.set("setName", (_id, name) => {
-    if (!checkLowLevelAccess("setName")) return false;
+    if (!allowLua("setName")) return false;
     STATE.scenario.char = String(name || ""); rt().mutated = true; return true;
   });
   engine.global.set("getDescription", () => STATE.scenario.charDesc || "");
   engine.global.set("setDescription", (_id, desc) => {
-    if (!checkLowLevelAccess("setDescription")) return false;
+    if (!allowLua("setDescription")) return false;
     STATE.scenario.charDesc = String(desc || ""); rt().mutated = true; return true;
   });
   engine.global.set("getCharacterFirstMessage", () => STATE.scenario.firstMes || "");
   engine.global.set("getChatFirstMessage", () => STATE.scenario.firstMes || "");
   engine.global.set("setCharacterFirstMessage", (_id, val) => {
-    if (!checkLowLevelAccess("setCharacterFirstMessage")) return false;
+    if (!allowLua("setCharacterFirstMessage")) return false;
     const s = String(val ?? "");
     STATE.scenario.firstMes = s;
     if (!STATE.scenario.greetings) STATE.scenario.greetings = [""];
@@ -6682,21 +6881,21 @@ async function getOrCreateLuaEntry(cacheKey, code) {
   engine.global.set("getPersonaName", () => STATE.scenario.user || "유저");
   engine.global.set("getUserName", () => STATE.scenario.user || "유저");
   engine.global.set("setPersonaName", (_id, val) => {
-    if (!checkLowLevelAccess("setPersonaName")) return false;
+    if (!allowLua("setPersonaName")) return false;
     STATE.scenario.user = String(val ?? ""); rt().mutated = true; return true;
   });
   engine.global.set("getPersonaDescription", () => evalCBS(STATE.scenario.persona || "", buildContext(123)));
   engine.global.set("setPersonaDescription", (_id, val) => {
-    if (!checkLowLevelAccess("setPersonaDescription")) return false;
+    if (!allowLua("setPersonaDescription")) return false;
     STATE.scenario.persona = String(val ?? ""); rt().mutated = true; return true;
   });
   engine.global.set("getAuthorsNote", () => STATE.scenario.authorNote || "");
   engine.global.set("setAuthorsNote", (_id, val) => {
-    if (!checkLowLevelAccess("setAuthorsNote")) return false;
+    if (!allowLua("setAuthorsNote")) return false;
     STATE.scenario.authorNote = String(val ?? ""); rt().mutated = true; return true;
   });
-  engine.global.set("getCharacterImage", () => RUNTIME_ASSETS.portraitUrl || "");
-  engine.global.set("getPersonaImage", () => "");
+  engine.global.set("getCharacterImageMain", async () => portraitInlay("char"));
+  engine.global.set("getPersonaImageMain", async () => portraitInlay("user"));
   engine.global.set("getAsset", (_id, name) => resolveAssetUrl(String(name || "")) || "");
   engine.global.set("getAssetsMain", () => {
     const names = new Set();
@@ -6710,7 +6909,7 @@ async function getOrCreateLuaEntry(cacheKey, code) {
   });
   engine.global.set("getBackgroundEmbedding", () => STATE.charCard.backgroundHTML || "");
   engine.global.set("setBackgroundEmbedding", (_id, val) => {
-    if (!checkLowLevelAccess("setBackgroundEmbedding")) return false;
+    if (!allowLua("setBackgroundEmbedding")) return false;
     STATE.charCard.backgroundHTML = String(val ?? ""); rt().mutated = true; return true;
   });
   engine.global.set("getLoreBooksMain", (_id, search) => {
@@ -6734,7 +6933,7 @@ async function getOrCreateLuaEntry(cacheKey, code) {
     return JSON.stringify(found);
   });
   engine.global.set("deleteLoreBook", (_id, name) => {
-    if (!checkLowLevelAccess("deleteLoreBook")) return false;
+    if (!allowLua("deleteLoreBook")) return false;
     if (!STATE.localLore) return false;
     const before = STATE.localLore.length;
     STATE.localLore = STATE.localLore.filter(b => b.name !== name);
@@ -6742,7 +6941,7 @@ async function getOrCreateLuaEntry(cacheKey, code) {
     return false;
   });
   engine.global.set("upsertLocalLoreBook", (_id, name, content, options) => {
-    if (!checkLowLevelAccess("upsertLocalLoreBook")) return false;
+    if (!allowLua("upsertLocalLoreBook")) return false;
     const opt = options || {};
     const toArr = v => Array.isArray(v) ? v : (typeof v === "string" ? v.split(",").map(s => s.trim()).filter(Boolean) : []);
     if (!STATE.localLore) STATE.localLore = [];
@@ -6787,34 +6986,35 @@ async function getOrCreateLuaEntry(cacheKey, code) {
     return JSON.stringify(merged);
   });
   engine.global.set("requestMain", async (_id, urlText, optJson) => {
+    if (!allowLua("request")) return "";
     let opts = {};
     try { if (optJson) opts = JSON.parse(optJson) || {}; } catch {}
     return await callLowLevelRequest(urlText, opts);
   });
   engine.global.set("axLLMMain", async (_id, promptJson, _useMultimodal, optJson) => {
-    if (!checkLowLevelAccess("axLLM")) return JSON.stringify({ success: false, result: "저수준 접근(Low Level Access)이 꺼져 있습니다." });
+    if (!allowLua("axLLM")) return JSON.stringify({ success: false, result: "저수준 접근(Low Level Access)이 꺼져 있습니다." });
     let opts = {};
     try { if (optJson) opts = JSON.parse(optJson) || {}; } catch {}
-    const res = await callAuxLLM(promptJson, opts);
+    const res = await callAuxLLM(JSON.parse(promptJson), opts);
     if (res.success) rt().mutated = true;
     return JSON.stringify(res);
   });
   engine.global.set("LLMMain", async (_id, promptJson, _useMultimodal, optJson) => {
-    if (!checkLowLevelAccess("LLM")) return JSON.stringify({ success: false, result: "저수준 접근(Low Level Access)이 꺼져 있습니다." });
+    if (!allowLua("LLM")) return JSON.stringify({ success: false, result: "저수준 접근(Low Level Access)이 꺼져 있습니다." });
     let opts = {};
     try { if (optJson) opts = JSON.parse(optJson) || {}; } catch {}
-    const res = await callAuxLLM(promptJson, opts);
+    const res = await callAuxLLM(JSON.parse(promptJson), opts);
     if (res.success) rt().mutated = true;
     return JSON.stringify(res);
   });
   engine.global.set("simpleLLMMain", async (_id, promptText) => {
-    if (!checkLowLevelAccess("simpleLLM")) return JSON.stringify({ success: false, result: "저수준 접근(Low Level Access)이 꺼져 있습니다." });
+    if (!allowLua("simpleLLM")) return JSON.stringify({ success: false, result: "저수준 접근(Low Level Access)이 꺼져 있습니다." });
     const res = await callAuxLLM(String(promptText ?? ""));
     if (res.success) rt().mutated = true;
     return JSON.stringify(res);
   });
   engine.global.set("similarityMain", async (_id, sourceText, valuesJson) => {
-    if (!checkLowLevelAccess("similarity")) return "[]";
+    if (!allowLua("similarity")) return "[]";
     let arr = [];
     try {
       const parsed = JSON.parse(valuesJson);
@@ -6823,6 +7023,7 @@ async function getOrCreateLuaEntry(cacheKey, code) {
     return JSON.stringify(rankTextsBySimilarity(sourceText, arr));
   });
   engine.global.set("generateImageMain", async (_id, promptText, negText, optJson) => {
+    if (!allowLua("generateImage")) return "";
     let opts = {};
     try { if (optJson) opts = JSON.parse(optJson) || {}; } catch {}
     const tag = await callLowLevelGenerateImage(promptText, negText, opts);
@@ -6835,13 +7036,30 @@ async function getOrCreateLuaEntry(cacheKey, code) {
   } catch (err) {
     console.warn("[RisuLua] Init error:", err);
   }
+  if (obsolete()) return null;
   luaEngineCache.set(cacheKey, entry);
   return entry;
 }
 
 async function runLuaScripted(cacheKey, code, opts = {}) {
-  const entry = await getOrCreateLuaEntry(cacheKey, code);
-  if (!entry) return { res: opts.data, mutated: false, stopSending: false, triggerAiPrompt: false, addedUserMsgs: [] };
+  const queue=luaCalls, previous=queue.get(cacheKey);
+  let release;
+  const turn=new Promise(resolve=>{release=resolve;});
+  queue.set(cacheKey,turn);
+  try {
+    if(previous)await previous;
+    if(queue!==luaCalls)return {res:opts.data,addedUserMsgs:[]};
+    return await invokeLuaScript(cacheKey,code,opts);
+  } finally {
+    release();
+    if(queue.get(cacheKey)===turn)queue.delete(cacheKey);
+  }
+}
+
+async function invokeLuaScript(cacheKey, code, opts) {
+  const generation=luaCalls;
+  const entry = await getOrCreateLuaEntry(cacheKey, code, opts.accessPath);
+  if (!entry || generation!==luaCalls) return { res: opts.data, mutated: false, stopSending: false, triggerAiPrompt: false, addedUserMsgs: [] };
   entry.runtime = { mutated: false, reloadDisplay: false, stopSending: false, triggerAiPrompt: false, addedUserMsgs: [] };
   const mode = opts.mode || "manual";
   const accessKey = "tk_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
@@ -6889,7 +7107,224 @@ async function runLuaScripted(cacheKey, code, opts = {}) {
   };
 }
 
-// --- Full RisuAI V1 + V2 + Lua Trigger Dispatcher ---
+// V2 collection variables contain JSON strings, including in local scopes.
+// Only the operations with varType="value" explicitly accept a literal list/dict.
+function runValueEffect(ef,valOf,gVar,sVar) {
+  const arg=key=>valOf(ef[key],ef[key+"Type"]||"value");
+  const output=value=>sVar(valOf(ef.outputVar,"value"),cbsValue(value));
+  const target=()=>valOf(ef.var,"value");
+  const parse=(raw,fallback)=>{try{return JSON.parse(raw);}catch{return fallback;}};
+  const validIndex=i=>Number.isInteger(i) && i>=0 && i<100000;
+  switch(ef.type) {
+    case "v2GetCharacterDesc":return output(STATE.scenario.charDesc||"");
+    case "v2GetPersonaDesc":return output(STATE.scenario.persona||"");
+    case "v2GetAuthorNote":return output(STATE.scenario.authorNote||"");
+    case "v2GetReplaceGlobalNote":return output(STATE.scenario.charPHI||"");
+    case "v2QuickSearchChat":{
+      const depth=Number(arg("depth")), value=arg("value");
+      if(!Number.isFinite(depth))return output("0");
+      const chat=getRisuChatArray().slice(-depth).map(m=>m.raw).join(" ");
+      let found=false;
+      if(ef.condition==="strict")found=chat.split(" ").includes(value);
+      if(ef.condition==="loose")found=chat.toLowerCase().includes(value.toLowerCase());
+      if(ef.condition==="regex")try{found=new RegExp(value).test(chat);}catch{}
+      return output(found?"1":"0");
+    }
+    case "v2GetLastUserMessage":case "v2GetLastCharMessage":{
+      const user=ef.type==="v2GetLastUserMessage";
+      return output(getRisuChatArray().findLast(m=>(m.role==="user")===user)?.raw);
+    }
+    case "v2GetMessageAtIndex":return output(getRisuChatArray()[Number(arg("index"))]?.raw);
+    case "v2GetLastMessage":return output(getRisuChatArray().at(-1)?.raw);
+    case "v2Tokenize":return output(estimateTokens(arg("value")));
+    case "v2GetCharAt":return output(arg("source")[Number(arg("index"))]);
+    case "v2GetCharCount":return output(arg("source").length);
+    case "v2ToLowerCase":return output(arg("source").toLowerCase());
+    case "v2ToUpperCase":return output(arg("source").toUpperCase());
+    case "v2SetCharAt":{
+      const chars=arg("source").split(""), i=Number(arg("index"));
+      if(validIndex(i))chars[i]=arg("value");
+      return output(chars.join(""));
+    }
+    case "v2RegexTest":{
+      let matched=false;
+      try { matched=new RegExp(arg("regex"),arg("flags")).test(arg("value")); } catch {}
+      return output(matched?"1":"0");
+    }
+    case "v2SplitString":{
+      const text=arg("source"), delim=arg("delimiter");
+      if(ef.delimiterType!=="regex")return output(text.split(delim));
+      const literal=delim.match(/^\/(.+)\/([gimsuy]*)$/);
+      let re;
+      try {re=literal?new RegExp(literal[1],literal[2]):new RegExp(delim);}catch{return output([text]);}
+      return output(text.split(re));
+    }
+    case "v2MakeArrayVar":return sVar(target(),"[]");
+    case "v2MakeDictVar":case "v2ClearDict":return sVar(target(),"{}");
+  }
+  if(ef.type.includes("ArrayVar")){
+    const name=target(), literal=ef.type==="v2JoinArrayVar" && ef.varType==="value";
+    const parsed=parse(literal?name:gVar(name),null);
+    const arr=Array.isArray(parsed)?parsed:[];
+    switch(ef.type){
+      case "v2JoinArrayVar":return output(arr.join(arg("delimiter")));
+      case "v2GetArrayVarLength":return output(arr.length);
+      case "v2GetArrayVar":return output(arr[Number(arg("index"))]);
+      case "v2SetArrayVar":{
+        const i=Number(arg("index"));
+        if(!validIndex(i))return;
+        arr[i]=arg("value");break;
+      }
+      case "v2PushArrayVar":arr.push(arg("value"));break;
+      case "v2UnshiftArrayVar":arr.unshift(arg("value"));break;
+      case "v2PopArrayVar":output(arr.pop());break;
+      case "v2ShiftArrayVar":output(arr.shift());break;
+      case "v2SpliceArrayVar":arr.splice(Number(arg("start")),0,arg("item"));break;
+      case "v2SliceArrayVar":return output(arr.slice(Number(arg("start")),Number(arg("end"))));
+      case "v2GetIndexOfValueInArrayVar":return output(arr.indexOf(arg("value")));
+      case "v2RemoveIndexFromArrayVar":arr.splice(Number(arg("index")),1);break;
+      default:return;
+    }
+    return sVar(name,JSON.stringify(arr));
+  }
+  if(ef.type.includes("Dict")){
+    const name=target(), literal=ef.varType==="value";
+    const parsed=parse(literal?name:gVar(name),null);
+    const dict=parsed && typeof parsed==="object" && !Array.isArray(parsed)?parsed:Object.create(null);
+    const key=arg("key");
+    switch(ef.type) {
+      case "v2GetDictVar":return output(Object.hasOwn(dict,key)?dict[key]:null);
+      case "v2HasDictKey":return output(Object.hasOwn(dict,key)?"1":"0");
+      case "v2GetDictSize":return output(Object.keys(dict).length);
+      case "v2GetDictKeys":return output(Object.keys(dict));
+      case "v2GetDictValues":return output(Object.values(dict));
+      case "v2SetDictVar":
+        if(literal)return;
+        Object.defineProperty(dict,key,{value:arg("value"),enumerable:true,configurable:true,writable:true});
+        break;
+      case "v2DeleteDictKey":if(literal)return;delete dict[key];break;
+      default:return;
+    }
+    return sVar(name,JSON.stringify(dict));
+  }
+}
+
+// Risu's V2 indices refer to character lore, without the chat-local and module
+// entries that are also searched by Lua. Return true only for a mutation.
+function runLoreEffect(ef,valOf,sVar,accessPath) {
+  const list=STATE.charCard?.lorebook;
+  if(!Array.isArray(list))return false;
+  const arg=k=>valOf(ef[k],ef[k+"Type"]);
+  const out=value=>{sVar(valOf(ef.outputVar),cbsValue(value));return false;};
+  const index=()=>Number(arg("index"));
+  const byName=key=>list.findIndex(b=>b.name===key);
+  switch(ef.type){
+    case "v2GetLorebookCount":case "v2GetLorebookCountNew":return out(list.length);
+    case "v2GetAllLorebooks":return out(list.map(b=>b.content));
+    case "v2GetLorebook":return out(list[byName(arg("target"))]?.content);
+    case "v2GetLorebookIndexViaName":return out(byName(arg("name")));
+    case "v2GetLorebookEntry":case "v2GetLorebookByIndex":return out(list[index()]?.content);
+    case "v2GetLorebookByName":{
+      let pattern;
+      try {pattern=new RegExp(arg("name"),"i");} catch {return out([]);}
+      return out(list.flatMap((b,i)=>pattern.test(b.name||"")?[i]:[]));
+    }
+  }
+  if(!checkLowLevelAccess(ef.type,accessPath))return false;
+  const keys=raw=>raw.split(",").map(s=>s.trim()).filter(Boolean);
+  if(ef.type==="v2CreateLorebook"){
+    const order=Number(arg("insertOrder"));
+    list.push({id:"card_lb_"+crypto.randomUUID(),name:arg("name"),keys:keys(arg("key")),
+      content:arg("content"),order:ef.insertOrder!=null && Number.isFinite(order)?order:100,
+      secondary_keys:[],selective:false,constant:false,enabled:true,use_regex:false});
+    return true;
+  }
+  const i=ef.type==="v2ModifyLorebook"?byName(arg("target")):index();
+  if(!Number.isInteger(i) || i<0 || i>=list.length)return false;
+  const current=list[i];
+  switch(ef.type){
+    case "v2ModifyLorebook":current.content=arg("value");break;
+    case "v2DeleteLorebookByIndex":list.splice(i,1);break;
+    case "v2SetLorebookAlwaysActive":case "v2SetLorebookActivation":
+      current.constant=isTruthy(arg("value"));break;
+    case "v2ModifyLorebookByIndex":{
+      // Reserve slot for this edit. Don't re-evaluate CBS from the old entry.
+      const field=(k,original)=>{
+        if(ef[k]==null)return original;
+        const marker="\u0001risu-slot\u0002";
+        const raw=String(ef[k]).replaceAll("{{slot}}",marker);
+        return valOf(raw,ef[k+"Type"]).replaceAll(marker,()=>original).replaceAll("{{slot}}",()=>original);
+      };
+      current.name=field("name",current.name);
+      current.keys=keys(field("key",(current.keys||[]).join(", ")));
+      current.content=field("content",current.content);
+      const order=Number(field("insertOrder",String(current.order??100)));
+      if(Number.isFinite(order))current.order=order;
+      break;
+    }
+    default:return false;
+  }
+  return true;
+}
+
+// The display and request passes only transform their own data. In particular
+// they may not dispatch other triggers, write history, call a model or fetch.
+const viewValueEffects = new Set([
+  "v2SetVar","v2DeclareLocalVar","v2If","v2IfAdvanced","v2Else","v2EndIndent",
+  "v2LoopNTimes","v2BreakLoop","v2StopTrigger","v2Random","v2ExtractRegex","v2RegexTest",
+  "v2GetCharAt","v2GetCharCount","v2ToLowerCase","v2ToUpperCase","v2SetCharAt",
+  "v2SplitString","v2JoinArrayVar","v2ConcatString","v2MakeArrayVar","v2GetArrayVarLength",
+  "v2GetArrayVar","v2SetArrayVar","v2PushArrayVar","v2PopArrayVar","v2ShiftArrayVar",
+  "v2UnshiftArrayVar","v2SpliceArrayVar","v2SliceArrayVar","v2GetIndexOfValueInArrayVar",
+  "v2RemoveIndexFromArrayVar","v2Calculate"
+]);
+function hasStateTrigger(mode) {
+  return STATE.aisOpts.runCharRegex && getAllActiveTriggers().some(t=>t.type===mode &&
+    Array.isArray(t.effect) && t.effect.some(e=>typeof e?.type==="string" && e.type.startsWith("v2")));
+}
+function passesV2Condition(op,source,target) {
+  const a=Number(source), b=Number(target), numeric=!Number.isNaN(a)&&!Number.isNaN(b);
+  const contains=(value,item)=>{
+    try {return JSON.parse(value).includes(item);}catch{return false;}
+  };
+  switch(op){
+    case "=":return numeric?a===b:source===target;
+    case "!=":return numeric?a!==b:source!==target;
+    case ">":return a>b;
+    case "<":return a<b;
+    case ">=":return a>=b;
+    case "<=":return a<=b;
+    case "∈":return contains(target,source);
+    case "∉":return !contains(target,source);
+    case "∋":return contains(source,target);
+    case "∌":return !contains(source,target);
+    case "≒":return numeric ? Math.abs(a-b)<0.0001 :
+      source.toLowerCase().replaceAll(" ","")===target.toLowerCase().replaceAll(" ","");
+    case "≡":return ["true","false"].includes(target) ?
+      (source==="true" || source==="1")===(target==="true") : source===target;
+    case "similar":return source.toLowerCase().includes(target.toLowerCase());
+    case "in":return target.includes(source);
+    case "notin":return !target.includes(source);
+    case "truthy":return isTruthy(source);
+    default:return source===target;
+  }
+}
+function v2BlockEnd(effects,from) {
+  // Risu exports an end marker at child indent, followed by an optional else.
+  // Count pairs so older exports with the parent's indent also work.
+  let depth=0;
+  for(let i=from+1;i<effects.length;i++){
+    const type=effects[i]?.type;
+    if(type==="v2Else" && !depth)return i;
+    if(type==="v2EndIndent"){
+      if(!depth)return i;
+      depth--;
+    } else if(["v2If","v2IfAdvanced","v2LoopNTimes","v2Loop","v2Else"].includes(type))depth++;
+  }
+  return effects.length;
+}
+
+// --- RisuAI V1 + V2 + Lua Trigger Dispatcher ---
 async function runRisuTrigger(mode, opts = {}) {
   const triggers = getAllActiveTriggers();
   if (!triggers.length) return { matched: false, mutated: false, stopSending: false, triggerAiPrompt: false, addedUserMsgs: [] };
@@ -6900,13 +7335,19 @@ async function runRisuTrigger(mode, opts = {}) {
   let matchedAny = false, mutatedAny = false, stopSending = false, triggerAiPrompt = false;
   const addedUserMsgs = [];
   const depth = opts.recursiveCount || 0;
+  const scoped=mode==="display" || mode==="request";
+  const turnNotes=opts.turnNotes;
+  const temporary=Object.create(null);
+  let data=mode==="request" ? (opts.data||[]).map(m=>({...m})) : opts.data;
 
   try {
     for (let ti = 0; ti < triggers.length; ti++) {
       const trigger = triggers[ti];
+      const accessPath = [...(opts.accessPath || []), trigger._src];
       const effects = Array.isArray(trigger.effect) ? trigger.effect : [];
       const isLua = effects[0] && (effects[0].type === "triggerlua" || effects[0].type === "triggercode");
 
+      if(scoped && (isLua || trigger.type!==mode))continue;
       if (!isLua) {
         if (opts.manualName) {
           if (trigger.comment !== opts.manualName) continue;
@@ -6916,7 +7357,9 @@ async function runRisuTrigger(mode, opts = {}) {
       }
 
       // Evaluate V1 trigger conditions
-      const ctx = buildContext(123, { triggerId: currentActiveTriggerId });
+      const ctx = buildContext(123, { triggerId: currentActiveTriggerId,chatIndex:opts.meta?.index,
+        chatRole:opts.meta?.role,isFirstMsg:opts.meta?.isFirstMes,isBackgroundDom:opts.meta?.isBackgroundDom });
+      if(scoped)ctx.tvars=temporary;
       let pass = true;
       for (const cond of (trigger.conditions || [])) {
         if (cond.type === "var" || cond.type === "chatindex" || cond.type === "value") {
@@ -6949,28 +7392,56 @@ async function runRisuTrigger(mode, opts = {}) {
       if (!isLua) matchedAny = true;
 
       // Local variable stack & V2 execution helpers
-      const localVars = {};
-      const gVar = k => (k in localVars) ? localVars[k] : getChatVarValue(k, buildContext(123));
+      const locals=new Map();
+      const localFor=k=>locals.get(k)?.at(-1);
+      const clearLocals=indent=>{
+        for(const [key,stack] of locals) {
+          while(stack.length && stack.at(-1).indent>=indent)stack.pop();
+          if(!stack.length)locals.delete(key);
+        }
+      };
+      const gVar = k => localFor(k)?.value ?? getChatVarValue(k,ctx);
       const sVar = (k, val) => {
         const sv = (val === null || val === undefined) ? "null" : String(val);
-        if (k in localVars) { localVars[k] = sv; return; }
+        if (localFor(k)) {localFor(k).value=sv;return;}
+        if(scoped){temporary[k]=sv;return;}
         if (setChatVarValue(k, sv)) mutatedAny = true;
       };
       const valOf = (raw, type) => {
-        const ev = evalCBS(String(raw ?? ""), buildContext(123));
+        const src=String(raw??"");
+        const ev = src.includes("{{") ? evalCBS(src,ctx) : src;
         return type === "var" ? gVar(ev) : ev;
       };
       const loopStack = [];
-      let lastIfResult = true;
+      let steps=0;
 
       for (let ei = 0; ei < effects.length; ei++) {
         const ef = effects[ei];
-        if (!ef || !ef.type) continue;
+        if (typeof ef?.type!=="string") continue;
+        if(++steps>100000)break;
+        if(scoped && !viewValueEffects.has(ef.type)){
+          const output=v=>sVar(valOf(ef.outputVar),v);
+          if(mode==="display"){
+            if(ef.type==="v2GetDisplayState")output(data);
+            if(ef.type==="v2SetDisplayState")data=valOf(ef.value,ef.valueType);
+          } else if(ef.type==="v2GetRequestStateLength")output(data.length);
+          else if(/^v2(Get|Set)RequestState(Role)?$/.test(ef.type)){
+            const index=Number(valOf(ef.index,ef.indexType));
+            const m=Number.isInteger(index) ? data[index] : undefined;
+            const field=ef.type.endsWith("Role")?"role":"content";
+            if(ef.type.startsWith("v2Get"))output(m?.[field] ?? "null");
+            else if(m){
+              const value=valOf(ef.value,ef.valueType);
+              if(field==="content" || ["user","assistant","system"].includes(value))m[field]=value;
+            }
+          }
+          continue;
+        }
 
         if (ef.type === "triggerlua") {
           if (STATE.aisOpts.enableLuaEngine && ef.code && ef.code.trim()) {
             const luaMode = mode === "manual" ? opts.manualName : mode;
-            const r = await runLuaScripted(`${trigger._src}_${ti}`, ef.code, { mode: luaMode, data: opts.data, meta: opts.meta });
+            const r = await runLuaScripted(`${trigger._src}_${ti}`, ef.code, { accessPath, mode: luaMode, data: opts.data, meta: opts.meta });
             if (r.mutated) { mutatedAny = true; matchedAny = true; }
             if (r.stopSending) stopSending = true;
             if (r.triggerAiPrompt) triggerAiPrompt = true;
@@ -6981,7 +7452,7 @@ async function runRisuTrigger(mode, opts = {}) {
 
         // V1 Effects
         if (ef.type === "setvar") {
-          const k = evalCBS(ef.var, buildContext(123));
+          const k = valOf(ef.var);
           const ev = evalCBS(ef.value, buildContext(123));
           const orig = Number(gVar(k)) || 0;
           let nv = ev;
@@ -7003,6 +7474,11 @@ async function runRisuTrigger(mode, opts = {}) {
           const en = Number(evalCBS(ef.end, buildContext(123)));
           replaceRisuChatArray(getRisuChatArray().slice(st, Number.isNaN(en) ? undefined : en));
           mutatedAny = true;
+        } else if (ef.type === "systemprompt" || ef.type === "v2SystemPrompt") {
+          if(turnNotes && ["start","historyend","promptend"].includes(ef.location)){
+            const note=valOf(ef.value,ef.valueType).trim();
+            if(note)turnNotes[ef.location].add(note);
+          }
         } else if (ef.type === "impersonate") {
           const val = evalCBS(ef.value, buildContext(123));
           const r = ef.role === "user" ? "user" : "model";
@@ -7012,10 +7488,10 @@ async function runRisuTrigger(mode, opts = {}) {
         } else if (ef.type === "stop" || ef.type === "v2StopPromptSending") {
           stopSending = true;
         } else if (ef.type === "sendAIprompt" || ef.type === "v2SendAIprompt") {
-          if (checkLowLevelAccess(ef.type)) { triggerAiPrompt = true; mutatedAny = true; }
+          if (checkLowLevelAccess(ef.type,accessPath)) { triggerAiPrompt = true; mutatedAny = true; }
         } else if (ef.type === "runtrigger") {
           if (depth < 10) {
-            const sub = await runRisuTrigger("manual", { manualName: ef.value, recursiveCount: depth + 1 });
+            const sub = await runRisuTrigger("manual", { accessPath, turnNotes, manualName: ef.value, recursiveCount: depth + 1 });
             if (sub.mutated) mutatedAny = true;
             if (sub.stopSending) stopSending = true;
           }
@@ -7038,81 +7514,53 @@ async function runRisuTrigger(mode, opts = {}) {
         }
         // V2 Effects
         else if (ef.type === "v2SetVar") {
-          const k = evalCBS(ef.var, buildContext(123));
+          const k = valOf(ef.var);
           const ev = valOf(ef.value, ef.valueType || "value");
           const orig = Number(gVar(k)) || 0;
           let nv = ev;
           if (ef.operator === "+=") nv = String(orig + (Number(ev) || 0));
           else if (ef.operator === "-=") nv = String(orig - (Number(ev) || 0));
           else if (ef.operator === "*=") nv = String(orig * (Number(ev) || 0));
-          else if (ef.operator === "/=") nv = String((Number(ev) || 1) ? orig / Number(ev) : 0);
-          else if (ef.operator === "%=") nv = String((Number(ev) || 1) ? orig % Number(ev) : 0);
+          else if (ef.operator === "/=") nv = String(orig / Number(ev));
+          else if (ef.operator === "%=") nv = String(orig % Number(ev));
           sVar(k, nv);
         } else if (ef.type === "v2DeclareLocalVar") {
-          const k = evalCBS(ef.var, buildContext(123));
-          localVars[k] = valOf(ef.value, ef.valueType || "value");
+          const k = valOf(ef.var);
+          const stack=locals.get(k)||[];
+          const value=valOf(ef.value, ef.valueType || "value");
+          stack.push({value,indent:ef.indent??0});locals.set(k,stack);
         } else if (ef.type === "v2If" || ef.type === "v2IfAdvanced") {
-          const lhs = ef.type === "v2If" ? gVar(evalCBS(ef.target, buildContext(123))) : valOf(ef.target, ef.targetType || "var");
-          const rhs = valOf(ef.source, ef.sourceType || "value");
-          let ok = false;
-          switch (ef.condition) {
-            case "=": ok = lhs === rhs; break;
-            case "!=": ok = lhs !== rhs; break;
-            case ">": ok = Number(lhs) > Number(rhs); break;
-            case "<": ok = Number(lhs) < Number(rhs); break;
-            case ">=": ok = Number(lhs) >= Number(rhs); break;
-            case "<=": ok = Number(lhs) <= Number(rhs); break;
-            case "similar": ok = lhs.toLowerCase().includes(rhs.toLowerCase()); break;
-            case "in": ok = rhs.includes(lhs); break;
-            case "notin": ok = !rhs.includes(lhs); break;
-            case "truthy": ok = isTruthy(lhs); break;
-            default: ok = lhs === rhs; break;
-          }
-          lastIfResult = ok;
-          if (!ok) {
-            const targetIndent = ef.indent ?? 0;
-            while (ei + 1 < effects.length) {
-              const nxt = effects[ei + 1];
-              if ((nxt.type === "v2EndIndent" || nxt.type === "v2Else") && (nxt.indent ?? 0) <= targetIndent) {
-                if (nxt.type === "v2Else") ei++; // enter else block
-                break;
-              }
-              ei++;
-            }
+          const source=valOf(ef.source,ef.type==="v2If"?"var":ef.sourceType);
+          const target=valOf(ef.target,ef.targetType);
+          if(!passesV2Condition(ef.condition,source,target)){
+            ei=v2BlockEnd(effects,ei);
+            if(effects[ei]?.type==="v2EndIndent" && effects[ei+1]?.type==="v2Else" &&
+              (effects[ei+1].indent??0)===(ef.indent??0))ei++;
           }
         } else if (ef.type === "v2Else") {
-          if (lastIfResult) {
-            const targetIndent = ef.indent ?? 0;
-            while (ei + 1 < effects.length) {
-              const nxt = effects[ei + 1];
-              if (nxt.type === "v2EndIndent" && (nxt.indent ?? 0) <= targetIndent) break;
-              ei++;
-            }
-          }
-        } else if (ef.type === "v2LoopNTimes") {
-          const times = Math.min(200, Math.max(0, Number(valOf(ef.value, ef.valueType || "value")) || 0));
-          if (times > 0) loopStack.push({ startIdx: ei, remaining: times - 1, indent: ef.indent ?? 0 });
-          else {
-            const targetIndent = ef.indent ?? 0;
-            while (ei + 1 < effects.length && !(effects[ei + 1].type === "v2EndIndent" && (effects[ei + 1].indent ?? 0) <= targetIndent)) ei++;
-          }
+          ei=v2BlockEnd(effects,ei);
+        } else if (ef.type === "v2LoopNTimes" || ef.type==="v2Loop") {
+          const times=ef.type==="v2Loop"?200:Math.min(200,Math.floor(Number(valOf(ef.value,ef.valueType))));
+          const end=v2BlockEnd(effects,ei);
+          if(times>0 && end<effects.length)loopStack.push({startIdx:ei,end,remaining:times-1,indent:ef.indent??0});
+          else ei=end;
         } else if (ef.type === "v2EndIndent") {
+          clearLocals(ef.indent??0);
           const top = loopStack[loopStack.length - 1];
-          if (top && top.indent === (ef.indent ?? 0)) {
+          if (top && top.end===ei) {
             if (top.remaining > 0) { top.remaining--; ei = top.startIdx; }
             else loopStack.pop();
           }
         } else if (ef.type === "v2BreakLoop") {
           const top = loopStack.pop();
-          if (top) {
-            while (ei + 1 < effects.length && !(effects[ei + 1].type === "v2EndIndent" && (effects[ei + 1].indent ?? 0) <= top.indent)) ei++;
-          }
+          if(top){clearLocals(top.indent+1);ei=top.end;}
         } else if (ef.type === "v2StopTrigger") {
           break;
         } else if (ef.type === "v2RunTrigger") {
           if (depth < 10) {
-            const sub = await runRisuTrigger("manual", { manualName: ef.target, recursiveCount: depth + 1 });
+            const sub = await runRisuTrigger("manual", { accessPath, turnNotes, manualName: ef.target, recursiveCount: depth + 1 });
             if (sub.mutated) mutatedAny = true;
+            if (sub.stopSending) stopSending = true;
           }
         } else if (ef.type === "v2ModifyChat") {
           const idx = Number(valOf(ef.index, ef.indexType || "value"));
@@ -7123,35 +7571,36 @@ async function runRisuTrigger(mode, opts = {}) {
             mutatedAny = true;
           }
         } else if (ef.type === "v2RunLLM" || ef.type === "v2RunAxLLM" || ef.type === "v2SimpleLLM" || ef.type === "runLLM" || ef.type === "runAxLLM") {
-          if (checkLowLevelAccess(ef.type)) {
+          if (checkLowLevelAccess(ef.type,accessPath)) {
             const pText = valOf(ef.value ?? ef.prompt ?? "", ef.valueType || "value");
-            const outVar = evalCBS(ef.outputVar || ef.inputVar || ef.var || "", buildContext(123));
+            const outVar = valOf(ef.outputVar || ef.inputVar || ef.var || "");
             const llmRes = await callAuxLLM(pText);
-            if (outVar) sVar(outVar, llmRes.success ? llmRes.result : "");
+            if (outVar) sVar(outVar, llmRes.success ? llmRes.result : ef.type==="v2RunLLM"?"null":"");
           }
         } else if (ef.type === "v2CheckSimilarity" || ef.type === "checkSimilarity") {
-          if (checkLowLevelAccess(ef.type)) {
+          if (checkLowLevelAccess(ef.type,accessPath)) {
             const src = valOf(ef.source ?? ef.value ?? "", ef.sourceType || "value");
             const rawList = valOf(ef.value ?? ef.targets ?? "", ef.valueType || "value");
-            const outVar = evalCBS(ef.outputVar || ef.inputVar || "", buildContext(123));
+            const outVar = valOf(ef.outputVar || ef.inputVar || "");
             let arr = [];
-            try { const p = JSON.parse(rawList); arr = Array.isArray(p) ? p : [rawList]; } catch { arr = String(rawList).split(/\r?\n|\|/).filter(Boolean); }
+            const sectionList=String(rawList).includes("§") && !String(rawList).trimStart().startsWith("[");
+            try { const p = JSON.parse(rawList); arr = Array.isArray(p) ? p : [rawList]; } catch { arr = String(rawList).split(sectionList?"§":/\r?\n|\|/).filter(Boolean); }
             const ranked = rankTextsBySimilarity(src, arr);
-            if (outVar) sVar(outVar, JSON.stringify(ranked));
+            if (outVar) sVar(outVar, sectionList ? ranked.join("§") : JSON.stringify(ranked));
           }
-        } else if (ef.type === "v2GenerateImage" || ef.type === "runImgGen") {
-          if (checkLowLevelAccess(ef.type)) {
+        } else if (ef.type === "v2ImgGen" || ef.type === "v2GenerateImage" || ef.type === "runImgGen") {
+          if (checkLowLevelAccess(ef.type,accessPath)) {
             const posP = valOf(ef.value ?? ef.prompt ?? "", ef.valueType || "value");
             const negP = valOf(ef.negValue ?? ef.negative ?? "", ef.negValueType || "value");
-            const outVar = evalCBS(ef.outputVar || ef.inputVar || "", buildContext(123));
+            const outVar = valOf(ef.outputVar || ef.inputVar || "");
             const tag = await callLowLevelGenerateImage(posP, negP);
-            if (outVar) sVar(outVar, tag);
+            if (outVar) sVar(outVar, ef.type==="v2ImgGen" ? (tag?tag.replace("{{raw::","{{inlay::"):"null") : tag);
             if (tag) mutatedAny = true;
           }
         } else if (ef.type === "v2Request" || ef.type === "v2Fetch") {
-          if (checkLowLevelAccess(ef.type)) {
+          if (checkLowLevelAccess(ef.type,accessPath)) {
             const reqUrl = valOf(ef.url ?? ef.value ?? "", ef.urlType || ef.valueType || "value");
-            const outVar = evalCBS(ef.outputVar || ef.inputVar || "", buildContext(123));
+            const outVar = valOf(ef.outputVar || ef.inputVar || "");
             const respJson = await callLowLevelRequest(reqUrl, { method: ef.method || "GET", body: ef.body });
             if (outVar && respJson != null) sVar(outVar, respJson);
           }
@@ -7162,7 +7611,7 @@ async function runRisuTrigger(mode, opts = {}) {
             const flg = valOf(ef.flags || "", ef.flagsType || "value");
             const resTpl = valOf(ef.result || "$0", ef.resultType || "value");
             const m = new RegExp(pat, flg).exec(src);
-            const outVar = evalCBS(ef.outputVar || ef.inputVar || "", buildContext(123));
+            const outVar = valOf(ef.outputVar || ef.inputVar || "");
             if (outVar) sVar(outVar, m ? resTpl.replace(/\$(\d+)/g, (_, d) => m[Number(d)] ?? "").replace(/\$&/g, m[0] ?? "") : "");
           } catch {}
         } else if (ef.type === "v2AddChat" || ef.type === "v2Impersonate") {
@@ -7182,68 +7631,73 @@ async function runRisuTrigger(mode, opts = {}) {
           const en = Number(valOf(ef.end, ef.endType || "value"));
           replaceRisuChatArray(getRisuChatArray().slice(st, Number.isNaN(en) ? undefined : en));
           mutatedAny = true;
-        } else if (ef.type === "v2SetDescription") {
-          if (checkLowLevelAccess(ef.type)) { STATE.scenario.charDesc = valOf(ef.value, ef.valueType || "value"); mutatedAny = true; }
+        } else if (ef.type === "v2SetDescription" || ef.type === "v2SetCharacterDesc") {
+          if (checkLowLevelAccess(ef.type,accessPath)) { STATE.scenario.charDesc = valOf(ef.value, ef.valueType || "value"); mutatedAny = true; }
         } else if (ef.type === "v2SetFirstMessage") {
-          if (checkLowLevelAccess(ef.type)) {
+          if (checkLowLevelAccess(ef.type,accessPath)) {
             const fm = valOf(ef.value, ef.valueType || "value");
             STATE.scenario.firstMes = fm;
             if (STATE.chatMessages.length > 0 && STATE.chatMessages[0].isFirstMes) STATE.chatMessages[0].raw = fm;
             mutatedAny = true;
           }
-        } else if (ef.type === "v2SetAuthorsNote") {
-          if (checkLowLevelAccess(ef.type)) { STATE.scenario.authorNote = valOf(ef.value, ef.valueType || "value"); mutatedAny = true; }
+        } else if (ef.type === "v2SetPersonaDesc") {
+          if (checkLowLevelAccess(ef.type,accessPath)) { STATE.scenario.persona = valOf(ef.value,ef.valueType); mutatedAny = true; }
+        } else if (ef.type === "v2SetAuthorsNote" || ef.type === "v2SetAuthorNote") {
+          if (checkLowLevelAccess(ef.type,accessPath)) { STATE.scenario.authorNote = valOf(ef.value, ef.valueType || "value"); mutatedAny = true; }
         } else if (ef.type === "v2SetName") {
-          if (checkLowLevelAccess(ef.type)) { STATE.scenario.char = valOf(ef.value, ef.valueType || "value"); mutatedAny = true; }
+          if (checkLowLevelAccess(ef.type,accessPath)) { STATE.scenario.char = valOf(ef.value, ef.valueType || "value"); mutatedAny = true; }
         } else if (ef.type === "v2GetCharImage") {
-          sVar(evalCBS(ef.outputVar || "", buildContext(123)), RUNTIME_ASSETS.portraitUrl || "");
+          sVar(valOf(ef.outputVar || ""), RUNTIME_ASSETS.portraitUrl || "");
         } else if (ef.type === "v2GetPersonaImage") {
-          sVar(evalCBS(ef.outputVar || "", buildContext(123)), "");
+          sVar(valOf(ef.outputVar || ""), portraitInlay("user"));
         } else if (ef.type === "v2ShowAlert") {
           await risuAlertNormal(valOf(ef.value, ef.valueType || "value"));
         } else if (ef.type === "v2GetAlertInput") {
           const disp = valOf(ef.display, ef.displayType || "value");
-          sVar(evalCBS(ef.outputVar, buildContext(123)), await risuAlertInput(disp));
+          sVar(valOf(ef.outputVar), await risuAlertInput(disp));
         } else if (ef.type === "v2GetAlertSelect") {
           const disp = valOf(ef.display, ef.displayType || "value");
           const optsStr = valOf(ef.value, ef.valueType || "value");
-          sVar(evalCBS(ef.outputVar, buildContext(123)), await risuAlertSelect(optsStr.split("|"), disp));
+          sVar(valOf(ef.outputVar), await risuAlertSelect(optsStr.split("|"), disp));
         } else if (ef.type === "v2Calculate") {
-          const expr = valOf(ef.expression, ef.expressionType || "value");
-          sVar(evalCBS(ef.outputVar, buildContext(123)), evalCalc(expr));
+          const expr = valOf(ef.expression, ef.expressionType || "value").replace(/\$([a-zA-Z0-9_]+)/g,(_,k)=>String(parseFloat(gVar(k))||0));
+          sVar(valOf(ef.outputVar), evalCalc(expr));
         } else if (ef.type === "v2Random") {
           const mn = Number(valOf(ef.min, ef.minType || "value")) || 0;
-          const mx = Number(valOf(ef.max, ef.maxType || "value")) || 100;
-          sVar(evalCBS(ef.outputVar, buildContext(123)), String(Math.floor(Math.random() * (mx - mn + 1)) + mn));
+          const mx = Number(valOf(ef.max ?? "100", ef.maxType || "value"));
+          sVar(valOf(ef.outputVar), String(Math.floor(Math.random() * (mx - mn + 1)) + mn));
         } else if (ef.type === "v2ConcatString") {
           const a = valOf(ef.source1, ef.source1Type || "value");
           const b = valOf(ef.source2, ef.source2Type || "value");
-          sVar(evalCBS(ef.outputVar, buildContext(123)), a + b);
+          sVar(valOf(ef.outputVar), a + b);
         } else if (ef.type === "v2ReplaceString") {
           const src = valOf(ef.source, ef.sourceType || "value");
           const pat = valOf(ef.regex, ef.regexType || "value");
           const rep = valOf(ef.replacement ?? ef.result, ef.replacementType || ef.resultType || "value");
           const flg = valOf(ef.flags || "g", ef.flagsType || "value");
-          try { sVar(evalCBS(ef.outputVar, buildContext(123)), src.replace(new RegExp(pat, flg), rep)); } catch {}
+          try { sVar(valOf(ef.outputVar), src.replace(new RegExp(pat, flg), rep)); } catch {}
         } else if (ef.type === "v2GetFirstMessage") {
-          sVar(evalCBS(ef.outputVar, buildContext(123)), STATE.scenario.firstMes || "");
+          sVar(valOf(ef.outputVar), STATE.scenario.firstMes || "");
         } else if (ef.type === "v2GetMessageCount") {
-          sVar(evalCBS(ef.outputVar, buildContext(123)), String(getRisuChatArray().length));
-        } else if (ef.type === "v2GetLastMessage") {
-          const last = (STATE.chatMessages || []).at(-1);
-          sVar(evalCBS(ef.outputVar, buildContext(123)), last ? (last.raw || "") : "");
+          sVar(valOf(ef.outputVar), String(getRisuChatArray().length));
+        } else if (ef.type === "v2SetReplaceGlobalNote") {
+          if(checkLowLevelAccess(ef.type,accessPath)){STATE.scenario.charPHI=valOf(ef.value,ef.valueType);mutatedAny=true;}
+        } else if (ef.type.startsWith("v2") && ef.type.includes("Lorebook")) {
+          if(runLoreEffect(ef,valOf,sVar,accessPath))mutatedAny=true;
         } else if (ef.type === "v2UpdateGUI" || ef.type === "v2UpdateChatAt") {
           mutatedAny = true;
         } else if (ef.type === "v2Wait") {
-          const ms = Math.min(5000, Number(valOf(ef.value, ef.valueType || "value")) || 0);
+          const ms = Math.min(5000, 1000 * Number(valOf(ef.value, ef.valueType || "value")) || 0);
           if (ms > 0) await new Promise(r => setTimeout(r, ms));
+        } else if (ef.type?.startsWith("v2")) {
+          runValueEffect(ef,valOf,gVar,sVar);
         }
       }
     }
   } finally {
     currentActiveTriggerId = prevTrigId;
   }
-  return { matched: matchedAny, mutated: mutatedAny, stopSending, triggerAiPrompt, addedUserMsgs };
+  return { matched: matchedAny, mutated: mutatedAny, stopSending, triggerAiPrompt, addedUserMsgs, data };
 }
 
 async function runLuaButtonOrForm(kind, eventKey, meta = {}) {
@@ -7256,7 +7710,7 @@ async function runLuaButtonOrForm(kind, eventKey, meta = {}) {
     const tr = triggers[ti];
     const ef = tr.effect && tr.effect[0];
     if (!ef || ef.type !== "triggerlua" || !ef.code || !ef.code.trim()) continue;
-    const r = await runLuaScripted(`${tr._src}_${ti}`, ef.code, { mode, data: eventKey, meta });
+    const r = await runLuaScripted(`${tr._src}_${ti}`, ef.code, { accessPath:[tr._src], mode, data: eventKey, meta });
     if (r.mutated) mutated = true;
     if (r.triggerAiPrompt) triggerAiPrompt = true;
     if (r.addedUserMsgs && r.addedUserMsgs.length) addedUserMsgs.push(...r.addedUserMsgs);
@@ -7264,7 +7718,11 @@ async function runLuaButtonOrForm(kind, eventKey, meta = {}) {
   return { mutated, triggerAiPrompt, addedUserMsgs };
 }
 
+function hasDisplayEdits() {
+  return hasStateTrigger("display") || (STATE.aisOpts.enableLuaEngine && hasAnyLuaTrigger());
+}
 async function runLuaEditDisplay(text, meta = {}) {
+  if (hasStateTrigger("display")) text = (await runRisuTrigger("display", {data:text, meta})).data ?? text;
   if (!STATE.aisOpts.enableLuaEngine || !hasAnyLuaTrigger()) return text;
   const triggers = getAllActiveTriggers();
   let cur = text;
@@ -7272,7 +7730,7 @@ async function runLuaEditDisplay(text, meta = {}) {
     const tr = triggers[ti];
     const ef = tr.effect && tr.effect[0];
     if (!ef || ef.type !== "triggerlua" || !ef.code || !ef.code.trim()) continue;
-    const r = await runLuaScripted(`${tr._src}_${ti}`, ef.code, { mode: "editDisplay", data: cur, meta });
+    const r = await runLuaScripted(`${tr._src}_${ti}`, ef.code, { accessPath:[tr._src], mode: "editDisplay", data: cur, meta });
     if (typeof r.res === "string") cur = r.res;
   }
   return cur;
@@ -7286,7 +7744,7 @@ async function runLuaEditInput(text, meta = {}) {
     const tr = triggers[ti];
     const ef = tr.effect && tr.effect[0];
     if (!ef || ef.type !== "triggerlua" || !ef.code || !ef.code.trim()) continue;
-    const r = await runLuaScripted(`${tr._src}_${ti}`, ef.code, { mode: "editInput", data: cur, meta });
+    const r = await runLuaScripted(`${tr._src}_${ti}`, ef.code, { accessPath:[tr._src], mode: "editInput", data: cur, meta });
     if (typeof r.res === "string") cur = r.res;
   }
   return cur;
@@ -7300,7 +7758,7 @@ async function runLuaEditOutput(text, meta = {}) {
     const tr = triggers[ti];
     const ef = tr.effect && tr.effect[0];
     if (!ef || ef.type !== "triggerlua" || !ef.code || !ef.code.trim()) continue;
-    const r = await runLuaScripted(`${tr._src}_${ti}`, ef.code, { mode: "editOutput", data: cur, meta });
+    const r = await runLuaScripted(`${tr._src}_${ti}`, ef.code, { accessPath:[tr._src], mode: "editOutput", data: cur, meta });
     if (typeof r.res === "string") cur = r.res;
   }
   return cur;
@@ -7314,7 +7772,7 @@ async function runLuaEditRequest(messages, meta = {}) {
     const tr = triggers[ti];
     const ef = tr.effect && tr.effect[0];
     if (!ef || ef.type !== "triggerlua" || !ef.code || !ef.code.trim()) continue;
-    const r = await runLuaScripted(`${tr._src}_${ti}`, ef.code, { mode: "editRequest", data: cur, meta });
+    const r = await runLuaScripted(`${tr._src}_${ti}`, ef.code, { accessPath:[tr._src], mode: "editRequest", data: cur, meta });
     if (Array.isArray(r.res)) cur = r.res;
   }
   return cur;
@@ -7789,14 +8247,16 @@ function mountCardAudio(host) {
 }
 
 function resolveShadowAssetNodes(shadowRoot) {
-  if (!shadowRoot || !hasAnyKnownAssets()) return 0;
+  if (!shadowRoot)return 0;
+  for(const image of shadowRoot.querySelectorAll("img[data-risu-inlay]"))mountImageInlay(image);
+  if (!hasAnyKnownAssets()) return 0;
   let hits = 0;
   const lazyImgNodes = [];   // { el, key }
   const lazyStyleNodes = []; // { el, keys: [] }
   const lazyCssNodes = [];   // { el, keys: [] }
 
   // 1. Resolve <img src="..."> (both bare asset names AND risu-lazy:// on-demand IDB markers!)
-  const imgs = shadowRoot.querySelectorAll("img[src]");
+  const imgs = shadowRoot.querySelectorAll("img[src],video[src],source[src]");
   for (const img of imgs) {
     const rawSrc = (img.getAttribute("src") || "").trim();
     if (!rawSrc) continue;
@@ -7859,7 +8319,10 @@ function resolveShadowAssetNodes(shadowRoot) {
     hydrateLazyIdbKeys(allKeys).then(urlMap => {
       for (const item of lazyImgNodes) {
         const u = urlMap.get(item.key);
-        if (u && item.el.isConnected) item.el.setAttribute("src", u);
+        if (u && item.el.isConnected) {
+          item.el.setAttribute("src", u);
+          if(item.el.localName==="source")item.el.parentElement?.load?.();
+        }
       }
       for (const item of lazyStyleNodes) {
         if (!item.el.isConnected) continue;
@@ -7896,6 +8359,38 @@ function sanitizeCardHtml(htmlStr) {
     });
 }
 
+// Match independent checkboxes even if they all have the implicit value "on".
+// Restore a radio group as one choice. Changed markup defaults (e.g. CBS)
+// take precedence over a previous local click.
+function eachToggleGroup(root,visit) {
+  if(!root)return;
+  const groups=new Map(), forms=new Map();
+  for(const el of root.querySelectorAll('input[type="checkbox"],input[type="radio"]')) {
+    const form=el.form;
+    if(form && !forms.has(form))forms.set(form,form.id || form.getAttribute("risu-form") || forms.size);
+    const radio=el.type==="radio" && el.name;
+    const key=JSON.stringify([forms.get(form),el.type,el.name,radio?null:el.id,radio?null:el.getAttribute("value")]);
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(el);
+  }
+  for(const [key,els] of groups) {
+    const defaults=els.map(el=>[el.id,el.getAttribute("value"),el.defaultChecked]);
+    visit(key+JSON.stringify(defaults),els);
+  }
+}
+function snapshotToggles(root) {
+  const saved=new Map();
+  eachToggleGroup(root,(key,els)=>saved.set(key,els.map(el=>el.checked)));
+  return saved;
+}
+function restoreToggles(root,saved) {
+  if(!saved?.size)return;
+  eachToggleGroup(root,(key,els)=>{
+    const states=saved.get(key);
+    if(states)els.forEach((el,i)=>{if(el.checked!==states[i])el.checked=states[i];});
+  });
+}
+
 function renderRisuIntoShadow(outEl, raw, opts = {}) {
   const stripThoughts = opts.stripThoughts !== false;
   const fixCliche = opts.fixCliche !== false;
@@ -7911,6 +8406,7 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
   const risuIdx = toRisuChatIndex(msgIdx, isFirstMes);
   const ctx = buildContext(123, { isFirstMsg: isFirstMes, chatIndex: risuIdx, chatRole: "char" });
   ctx.renderAudio = renderAssets && msgIdx >= 0;
+  ctx.renderMedia = renderAssets;
 
   // 1. External Thinking (from AIS ms-thought-chunk!) + inline <Thoughts> tags
   let thoughtsHtml = "";
@@ -8174,26 +8670,13 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
     `;
 
     // Preserve radio/checkbox state (e.g., open EXIT 8 ARCHIVE / tab drawers inside chat message!) across re-renders
-    const prevMsgInputs = new Map();
-    if (opts.msgId && MSG_INPUT_STATE.has(opts.msgId)) {
-      for (const [k, v] of MSG_INPUT_STATE.get(opts.msgId).entries()) prevMsgInputs.set(k, v);
-    }
-    if (outEl.shadowRoot) {
-      outEl.shadowRoot.querySelectorAll("input[type='checkbox'], input[type='radio']").forEach((el, idx) => {
-        const key = el.id || (el.name ? `${el.name}:${el.value || idx}` : `idx_${idx}`);
-        prevMsgInputs.set(key, el.checked);
-      });
-    }
+    const prevMsgInputs = new Map(opts.savedToggles);
+    for (const [key,values] of snapshotToggles(outEl.shadowRoot)) prevMsgInputs.set(key,values);
     if (!outEl.shadowRoot) outEl.attachShadow({ mode: "open" });
     outEl.removeAttribute("data-plugin-controls");
     bindShadowInteractions(outEl.shadowRoot);
     outEl.shadowRoot.innerHTML = `<style>${shadowCss}</style>${bgHtmlEval}<div class="chattext markld">${thoughtsHtml}${resolveCssStyleAssets(sanitizeCardHtml(html))}</div>`;
-    if (prevMsgInputs.size > 0) {
-      outEl.shadowRoot.querySelectorAll("input[type='checkbox'], input[type='radio']").forEach((el, idx) => {
-        const key = el.id || (el.name ? `${el.name}:${el.value || idx}` : `idx_${idx}`);
-        if (prevMsgInputs.has(key)) el.checked = prevMsgInputs.get(key);
-      });
-    }
+    restoreToggles(outEl.shadowRoot,prevMsgInputs);
     mirrorXRisuClasses(outEl.shadowRoot);
     plugins.attach(outEl.shadowRoot);
     if (renderAssets) assetHits += resolveShadowAssetNodes(outEl.shadowRoot);
@@ -8206,7 +8689,7 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
   const totalAssetsRendered = Math.max(assetHits, blobImgCount);
 
   // Async Lua listenEdit('editDisplay') pass (EXACT RisuAI order: Lua editDisplay on PRE-REGEX text -> editdisplay regexes -> CBS -> mount!)
-  if (!opts.skipLuaDisplay && streamStatus !== "sending" && streamStatus !== "thinking" && ((STATE.aisOpts.enableLuaEngine && hasAnyLuaTrigger()) || plugins.has("script:display"))) {
+  if (!opts.skipLuaDisplay && streamStatus !== "sending" && streamStatus !== "thinking" && (hasDisplayEdits() || plugins.has("script:display"))) {
     const rev = (outEl.__luaRenderRev = (outEl.__luaRenderRev || 0) + 1);
     runLuaEditDisplay(preRegexText, { index: risuIdx, isFirstMes }).then(s=>plugins.pipe("script:display",s)).then(luaOut => {
       if (outEl.__luaRenderRev !== rev) return;
@@ -8261,6 +8744,7 @@ function stripStyleTagsOnly(htmlStr) {
 function renderBackgroundDom() {
   const host = document.getElementById("risuBackgroundDomHost");
   if (!host) return;
+  const rev = (host.__luaBgRev = (host.__luaBgRev || 0) + 1);
 
   if (!STATE.aisOpts.runCharRegex) {
     if (host.shadowRoot) host.shadowRoot.innerHTML = "";
@@ -8283,17 +8767,12 @@ function renderBackgroundDom() {
     return;
   }
 
-  // Snapshot existing checkbox/radio states so open modals/tabs survive re-renders!
-  const prevInputs = new Map();
-  if (host.shadowRoot) {
-    host.shadowRoot.querySelectorAll("input[type='checkbox'], input[type='radio']").forEach((el, idx) => {
-      const key = el.id || (el.name ? `${el.name}:${el.value || idx}` : `idx_${idx}`);
-      prevInputs.set(key, el.checked);
-    });
-  }
+  const scope = JSON.stringify([STATE.activeCharId, getActiveChatRecord()?.id,
+    (STATE.extraModules || []).filter(m=>m.enabled && m.backgroundEmbedding).map(m=>m.id)]);
 
   const ctx = buildContext(777, { isFirstMsg: false, isBackgroundDom: true, chatIndex: getRisuChatArray().length - 1, chatRole: "char" });
   ctx.renderAudio = true;
+  ctx.renderMedia = true;
   let text = evalCBS(combinedRaw, ctx);
 
   // Run editdisplay regexes on BackgroundDom (matching RisuAI ParseMarkdown(..., 'back')!)
@@ -8308,6 +8787,8 @@ function renderBackgroundDom() {
   if (text.includes("{{")) text = evalCBS(text, ctx);
 
   const mountBgDom = (srcHtml) => {
+    const prevInputs=host.__toggleScope===scope ? snapshotToggles(host.shadowRoot) : null;
+    host.__toggleScope=scope;
     let html = String(srcHtml || "");
     if (html.includes("{{")) html = evalCBS(html, ctx);
     html = resolveCssStyleAssets(sanitizeCardHtml(html));
@@ -8334,16 +8815,14 @@ function renderBackgroundDom() {
     bindShadowInteractions(host.shadowRoot);
     host.shadowRoot.innerHTML = `<style>${bgBaseCss}</style><div class="chattext markld risu-bgdom-root">${html}</div>`;
     mirrorXRisuClasses(host.shadowRoot);
+    plugins.attach(host.shadowRoot);
     resolveShadowAssetNodes(host.shadowRoot);
     mountCardAudio(host);
 
     // Restore checkbox/radio open state so open Archive/Codex modals & tabs survive re-renders!
     const root = host.shadowRoot.querySelector(".risu-bgdom-root");
     if (root) {
-      root.querySelectorAll("input[type='checkbox'], input[type='radio']").forEach((el, idx) => {
-        const key = el.id || (el.name ? `${el.name}:${el.value || idx}` : `idx_${idx}`);
-        if (prevInputs.has(key)) el.checked = prevInputs.get(key);
-      });
+      restoreToggles(root,prevInputs);
       // Ensure negative-z wallpapers never intercept clicks, while preserving author pointer-events on hidden/open modals!
       root.querySelectorAll("*").forEach(el => {
         const tag = el.tagName.toLowerCase();
@@ -8360,8 +8839,7 @@ function renderBackgroundDom() {
   mountBgDom(text);
 
   // Also run Lua listenEdit('editDisplay') on BackgroundDom if any Lua trigger is active!
-  if (STATE.aisOpts.enableLuaEngine && hasAnyLuaTrigger()) {
-    const rev = (host.__luaBgRev = (host.__luaBgRev || 0) + 1);
+  if (hasDisplayEdits()) {
     runLuaEditDisplay(text, { index: -1, isBackgroundDom: true }).then(luaOut => {
       if (host.__luaBgRev !== rev) return;
       if (typeof luaOut === "string" && luaOut !== text) mountBgDom(luaOut);
@@ -8792,9 +9270,33 @@ function getActiveChatRecord(charRec = getActiveCharRecord()) {
   return charRec.chats.find(c => c.id === charRec.activeChatId) || charRec.chats[0] || null;
 }
 
+function personaImageUrl(persona=getActivePersona()) {
+  const icon=persona?.icon;
+  return typeof icon==="string" && /^(?:data:image\/|blob:)/i.test(icon)?icon:"";
+}
+// Resolve local identifiers only in display contexts so a persona's data URL
+// cannot accidentally be inserted into the AIS system or turn text.
+function portraitSource(key) {
+  if(key==="portrait")return RUNTIME_ASSETS.portraitUrl||"";
+  if(key.startsWith("portrait/")){
+    const id=key.slice(9);
+    return id===STATE.activeCharId ? RUNTIME_ASSETS.portraitUrl||"" : CHAR_PORTRAITS.get(id)||"";
+  }
+  if(key.startsWith("persona/"))return personaImageUrl(STATE.personas.find(p=>p.id===key.slice(8)) || null);
+  return null;
+}
+function portraitInlay(role) {
+  const id=role==="char" ? (STATE.activeCharId ? "portrait/"+STATE.activeCharId : "portrait") : "persona/"+getActivePersona().id;
+  return portraitSource(id)?"{{inlayed::"+id+"}}":"";
+}
 function getActivePersona() {
   const list = Array.isArray(STATE.personas) && STATE.personas.length ? STATE.personas : [{ id: "p_default", name: STATE.scenario.user || "유저", icon: "👤", desc: STATE.scenario.persona || "" }];
   return list.find(p => p.id === STATE.activePersonaId) || list[0];
+}
+
+// Share the compact metadata with roster records. The full manifest stays in IndexedDB.
+function cardExtras(card) {
+  return {customModuleToggle:cardToggleSource(card),mediaIndex:card.mediaIndex,lowLevelAccess:!!card.lowLevelAccess,blockLowLevel:!!card.blockLowLevel};
 }
 
 function commitStateToActiveChar() {
@@ -8807,6 +9309,7 @@ function commitStateToActiveChar() {
   ch.greetings = Array.isArray(STATE.scenario.greetings) ? [...STATE.scenario.greetings] : [STATE.scenario.firstMes || ""];
   ch.selectedGreeting = Number(STATE.scenario.selectedGreeting || 0);
   ch.backgroundHTML = STATE.charCard.backgroundHTML || "";
+  Object.assign(ch,cardExtras(STATE.charCard));
   ch.lorebook = STATE.charCard.lorebook || [];
   ch.customScripts = STATE.charCard.customScripts || [];
   ch.triggers = STATE.charCard.triggers || [];
@@ -8850,6 +9353,7 @@ function upsertActiveCharRecord(charId, createFreshChat = true) {
       greetings: [...(STATE.scenario.greetings || [""])],
       selectedGreeting: Number(STATE.scenario.selectedGreeting || 0),
       backgroundHTML: STATE.charCard.backgroundHTML || "",
+      ...cardExtras(STATE.charCard),
       lorebook: STATE.charCard.lorebook || [],
       customScripts: STATE.charCard.customScripts || [],
       triggers: STATE.charCard.triggers || [],
@@ -8869,6 +9373,7 @@ function upsertActiveCharRecord(charId, createFreshChat = true) {
       greetings: [...(STATE.scenario.greetings || [""])],
       selectedGreeting: Number(STATE.scenario.selectedGreeting || 0),
       backgroundHTML: STATE.charCard.backgroundHTML || "",
+      ...cardExtras(STATE.charCard),
       lorebook: STATE.charCard.lorebook || [],
       customScripts: STATE.charCard.customScripts || [],
       triggers: STATE.charCard.triggers || [],
@@ -8909,6 +9414,7 @@ function hydrateStateFromActiveChar() {
     loaded: true,
     name: ch.name || "캐릭터",
     backgroundHTML: ch.backgroundHTML || "",
+    ...cardExtras(ch),
     lorebook: ch.lorebook || [],
     customScripts: ch.customScripts || [],
     triggers: ch.triggers || [],
@@ -9635,22 +10141,20 @@ function resetChatSession() {
   showToast("🗑️ 채팅을 초기화했습니다! (다음 전송 시 첫 대화가 AIS에 자동 전달됩니다)");
 }
 
-const MSG_INPUT_STATE = new Map();
+// Forks copy the same message ids. Keep local UI choices on the originating
+// chat and let the browser collect them when that chat is removed.
+const togglesByChat = new WeakMap();
 
 function snapshotMsgInputStates(wrap) {
-  if (!wrap) return;
+  const saved = wrap?.__toggleStates;
+  if (!saved) return;
   wrap.querySelectorAll(".risu-msg[data-msg-id]").forEach(row => {
     const mid = row.dataset.msgId;
     const sr = row.querySelector(".risu-msg-body")?.shadowRoot;
     if (!mid || !sr) return;
-    const inputs = sr.querySelectorAll("input[type='checkbox'], input[type='radio']");
-    if (!inputs.length) return;
-    const mp = new Map();
-    inputs.forEach((el, idx) => {
-      const key = el.id || (el.name ? `${el.name}:${el.value || idx}` : `idx_${idx}`);
-      mp.set(key, el.checked);
-    });
-    MSG_INPUT_STATE.set(mid, mp);
+    const states=snapshotToggles(sr);
+    if(states.size) saved.set(mid,states);
+    else saved.delete(mid);
   });
 }
 
@@ -9660,6 +10164,9 @@ function renderChatStream() {
   snapshotMsgInputStates(wrap);
   applyUiOpts();
   ensureInitialChatMessage();
+  const chat = getActiveChatRecord() || STATE;
+  if(!togglesByChat.has(chat))togglesByChat.set(chat,new Map());
+  const savedToggles = wrap.__toggleStates = togglesByChat.get(chat);
   setLuaBadgeState(wasmoonFactory ? "ready" : "idle");
   updateTopbarCharUI();
   renderBackgroundDom();
@@ -9815,16 +10322,16 @@ function renderChatStream() {
       div.innerHTML = highlightRisuQuotes(safeText);
       body.appendChild(div);
       // RisuAI parity: Lua listenEdit('editDisplay') ALSO runs on user messages (e.g. Bishoujo [PMS_HS_SETUP_V2] -> compact pill)!
-      if (((STATE.aisOpts.enableLuaEngine && hasAnyLuaTrigger()) || plugins.has("script:display")) && rawUser.trim()) {
+      if ((hasDisplayEdits() || plugins.has("script:display")) && rawUser.trim()) {
         const rev = (body.__luaUserRev = (body.__luaUserRev || 0) + 1);
-        runLuaEditDisplay(rawUser, { index: toRisuChatIndex(idx, false), isFirstMes: false }).then(s=>plugins.pipe("script:display",s)).then(luaOut => {
+        runLuaEditDisplay(rawUser, { index: toRisuChatIndex(idx, false), isFirstMes: false, role:"user" }).then(s=>plugins.pipe("script:display",s)).then(luaOut => {
           if (body.__luaUserRev !== rev) return;
           if (typeof luaOut === "string" && luaOut !== rawUser) {
             body.innerHTML = "";
             renderRisuIntoShadow(body, luaOut, {
               isFirstMes: false,
               msgIdx: idx,
-              msgId: m.id,
+              savedToggles: savedToggles.get(String(m.id)),
               skipLuaDisplay: true,
               stripThoughts: false,
               fixCliche: false,
@@ -9841,7 +10348,7 @@ function renderChatStream() {
         waitHint: m.waitHint || "",
         isFirstMes: Boolean(m.isFirstMes),
         msgIdx: idx,
-        msgId: m.id,
+        savedToggles: savedToggles.get(String(m.id)),
         stripThoughts: true,
         fixCliche: !m.isFirstMes,
         renderAssets: true,
@@ -10066,6 +10573,7 @@ function buildLiveTurnPayload(userText, opts = {}) {
   const preBlocks = [];
   const postBlocks = [];
   let carriedFirstMes = false;
+  if(opts.turnNotes)preBlocks.push(...opts.turnNotes.start);
 
   // Smart Turn-1 First Message Auto-Sync (ZERO extra turns, ZERO manual copy-paste!)
   const isTurn1Sync =
@@ -10117,6 +10625,10 @@ ${opts.editRequestSystemNotes.join("\n\n")}`
     postBlocks.push(lastMiniPHI);
   }
 
+  if(opts.turnNotes){
+    preBlocks.push(...opts.turnNotes.historyend);
+    postBlocks.push(...opts.turnNotes.promptend);
+  }
   const parts = [];
   if (preBlocks.length) parts.push(preBlocks.join("\n\n"));
   parts.push(preBlocks.length ? `[User's Message]\n${userText}` : userText);
@@ -10157,8 +10669,9 @@ async function sendUserTextToAIS(userText, opts = {}) {
     if (opts.existingUser) opts.existingUser.raw = previousText;
   }
   const hasTriggers = getAllActiveTriggers().length > 0;
+  const turnNotes={start:new Set(),historyend:new Set(),promptend:new Set()};
   if (hasTriggers) {
-    const inRes = await runRisuTrigger("input", { data: cleanText }).catch(() => ({ stopSending: false, mutated: false }));
+    const inRes = await runRisuTrigger("input", { data: cleanText, turnNotes }).catch(() => ({ stopSending: false, mutated: false }));
     if (inRes && inRes.stopSending) {
       rollbackUser();
       showToast("🛑 카드 트리거에 의해 전송이 중지되었습니다.");
@@ -10168,7 +10681,7 @@ async function sendUserTextToAIS(userText, opts = {}) {
   // RisuAI prepares the greeting before onStart, then processes the updated chat.
   const greeting = !STATE.aisSync.syncedFirstMes ? processGreetingForAIS() : undefined;
   if (hasTriggers) {
-    const stRes = await runRisuTrigger("start", { data: cleanText }).catch(() => ({ stopSending: false, mutated: false }));
+    const stRes = await runRisuTrigger("start", { data: cleanText, turnNotes }).catch(() => ({ stopSending: false, mutated: false }));
     if (stRes && stRes.stopSending) {
       rollbackUser();
       showToast("🛑 카드 시작 트리거에 의해 전송이 중지되었습니다.");
@@ -10191,7 +10704,8 @@ async function sendUserTextToAIS(userText, opts = {}) {
   let suppressFirstMes = false;
   let opening;
   const pluginRequest = plugins.has("replace:beforeRequest") || plugins.has("body");
-  if (pluginRequest || plugins.has("script:process") || (STATE.aisOpts.enableLuaEngine && [...luaEngineCache.values()].some(entry => entry.editListeners.has("editRequest")))) {
+  const requestTrigger = hasStateTrigger("request");
+  if (requestTrigger || pluginRequest || plugins.has("script:process") || (STATE.aisOpts.enableLuaEngine && [...luaEngineCache.values()].some(entry => entry.editListeners.has("editRequest")))) {
     try {
       const BASE_SYS_SENTINEL = "__SOAKMA_BASE_SYS__";
       const reqIn = [
@@ -10207,8 +10721,13 @@ async function sendUserTextToAIS(userText, opts = {}) {
         for (const m of reqIn) if (m.role !== "system") m.content = await plugins.pipe("script:process",m.content);
       }
       let reqOut = await runLuaEditRequest(reqIn, {});
+      if (requestTrigger) reqOut = (await runRisuTrigger("request", {data:reqOut})).data ?? reqOut;
       if (pluginRequest) reqOut = await plugins.before(reqOut);
       if (Array.isArray(reqOut) && reqOut.length > 0) {
+        // A hook can copy or relabel the placeholder. Strip it before selecting any role.
+        for (const msg of reqOut) {
+          if (typeof msg?.content === "string") msg.content = msg.content.replaceAll(BASE_SYS_SENTINEL, "");
+        }
         if (!STATE.aisSync.injectedEditReqHashes || typeof STATE.aisSync.injectedEditReqHashes !== "object") {
           STATE.aisSync.injectedEditReqHashes = {};
         }
@@ -10216,7 +10735,7 @@ async function sendUserTextToAIS(userText, opts = {}) {
         const seenInThisTurn = new Set();
         for (const msg of reqOut) {
           if (!msg || msg.role !== "system" || typeof msg.content !== "string") continue;
-          const cleaned = msg.content.split(BASE_SYS_SENTINEL).join("").trim();
+          const cleaned = msg.content.trim();
           if (!cleaned) continue;
           const h = quickHashStr(cleaned);
           if (seenInThisTurn.has(h)) continue;
@@ -10245,6 +10764,7 @@ async function sendUserTextToAIS(userText, opts = {}) {
     opening = processOpeningForAIS(greeting, processMessage);
   }
   const { payload, carriedFirstMes } = buildLiveTurnPayload(effectiveUserText, {
+    turnNotes,
     editRequestSystemNotes,
     opening,
     suppressFirstMes
@@ -10476,6 +10996,22 @@ function copyDicePrompt() {
 // ============================================================
 function renderToggles() {
   const container = document.getElementById("toggleGroupsContainer");
+  const groups=[], fields=[];
+  function change(key,value) {
+    STATE.toggles[key]=value;
+    for (const [item,input] of fields) {
+      if(item.key!==key)continue;
+      if(item.type==="bool")input.checked=value==="1";
+      else if(input.value!==value)input.value=value;
+    }
+    for(const [group,badge] of groups) {
+      const count=group.items.filter(i=>i.kind==="toggle" && toggleIsActive(i)).length;
+      badge.hidden=!count;
+      badge.textContent=count+" 활성";
+    }
+    saveState();
+    compileForAIS();
+  }
   const q = (document.getElementById("toggleSearch").value || "").trim().toLowerCase();
   container.innerHTML = "";
   parsedGroups.forEach((grp, gIdx) => {
@@ -10483,8 +11019,7 @@ function renderToggles() {
     const matched = [];
     for (const item of grp.items) {
       if (item.kind !== "toggle") { if (!q && !activeOnlyFilter) matched.push(item); continue; }
-      const val = STATE.toggles[item.key];
-      const isAct = item.type === "text" ? Boolean(val && String(val).trim()) : Boolean(val && String(val) !== "0");
+      const isAct = toggleIsActive(item);
       if (isAct) activeInGroup++;
       if (activeOnlyFilter && !isAct) continue;
       if (q && !(item.label + " " + item.key + " " + (item.options||[]).join(" ")).toLowerCase().includes(q)) continue;
@@ -10495,7 +11030,8 @@ function renderToggles() {
     card.className = "group-card" + (gIdx === 0 || q || activeOnlyFilter ? " open" : "");
     const hdr = document.createElement("button");
     hdr.className = "group-header";
-    hdr.innerHTML = `<span>${escHtml(grp.title)}</span><span class="group-meta">${activeInGroup>0?`<span class="group-count">${activeInGroup} 활성</span>`:""}<span class="group-chev">▼</span></span>`;
+    hdr.innerHTML = `<span>${escHtml(grp.title)}</span><span class="group-meta"><span class="group-count" ${activeInGroup?"":"hidden"}>${activeInGroup} 활성</span><span class="group-chev">▼</span></span>`;
+    groups.push([grp,hdr.querySelector(".group-count")]);
     hdr.onclick = () => card.classList.toggle("open");
     card.appendChild(hdr);
     const body = document.createElement("div");
@@ -10504,6 +11040,7 @@ function renderToggles() {
       if (item.kind === "divider") { const d=document.createElement("div"); d.className="t-divider"; d.textContent=item.label; body.appendChild(d); continue; }
       if (item.kind === "caption") { const c=document.createElement("div"); c.className="t-caption"; c.textContent=item.label; body.appendChild(c); continue; }
       const row = document.createElement("div");
+      row.dataset.toggleKey=item.key;
       const isRisu = RISU_ONLY_TOGGLES.has(item.key), isWash = WASHER_LINKED_TOGGLES.has(item.key);
       row.className = "t-row" + (item.type !== "bool" ? " stack" : "") + (isRisu ? " dim" : "");
       const lbl = document.createElement("div");
@@ -10513,20 +11050,27 @@ function renderToggles() {
       if (item.type === "bool") {
         const sw = document.createElement("label"); sw.className = "sw";
         const inp = document.createElement("input"); inp.type = "checkbox"; inp.checked = String(STATE.toggles[item.key]||"0")==="1";
-        inp.onchange = () => { STATE.toggles[item.key] = inp.checked ? "1" : "0"; saveState(); compileForAIS(); };
+        inp.onchange = () => change(item.key,inp.checked ? "1" : "0");
         const tr = document.createElement("span"); tr.className = "sw-track";
         sw.appendChild(inp); sw.appendChild(tr); row.appendChild(sw);
       } else if (item.type === "select") {
         const sel = document.createElement("select"); sel.className = "ctrl";
         const cur = String(STATE.toggles[item.key] || "0");
         item.options.forEach((o, i) => { const op=document.createElement("option"); op.value=String(i); op.textContent=o; if (String(i)===cur) op.selected=true; sel.appendChild(op); });
-        sel.onchange = () => { STATE.toggles[item.key] = sel.value; saveState(); compileForAIS(); };
+        sel.onchange = () => change(item.key,sel.value);
         row.appendChild(sel);
       } else {
-        const inp = document.createElement("input"); inp.type = "text"; inp.className = "ctrl"; inp.placeholder = "비워두면 미적용"; inp.value = STATE.toggles[item.key] || "";
-        inp.oninput = () => { STATE.toggles[item.key] = inp.value; saveState(); compileForAIS(); };
+        const inp = document.createElement(item.type==="textarea"?"textarea":"input");
+        if(item.type==="textarea")inp.rows=4;
+        inp.className = "ctrl"; inp.placeholder = "비워두면 미적용"; inp.value = STATE.toggles[item.key] || "";
+        inp.oninput = () => change(item.key,inp.value);
         row.appendChild(inp);
       }
+      const input=row.querySelector("input,select,textarea");
+      input.setAttribute("aria-label",item.label);
+      fields.push([item,input]);
+      // Re-evaluate CBS in messages and the HUD on commit, not per IME keystroke.
+      input.addEventListener("change",()=>{renderChatStream();updateTurnMatches();});
       body.appendChild(row);
     }
     card.appendChild(body); container.appendChild(card);
@@ -10871,7 +11415,11 @@ function onAisOptChange() {
   const compEl = document.getElementById("optCompressAssetsOnImport");
   if (compEl) STATE.aisOpts.compressAssetsOptIn = compEl.checked;
   const llEl = document.getElementById("optLowLevelAccess");
-  if (llEl) STATE.aisOpts.lowLevelAccess = llEl.checked;
+  if (llEl && llEl.checked !== STATE.aisOpts.lowLevelAccess) {
+    STATE.aisOpts.lowLevelAccess = llEl.checked;
+    renderCharCardUI();
+    renderExtraModulesUI();
+  }
   saveState(); compileForAIS(); updateTurnMatches();
 }
 function syncAisOptCheckboxes() {
@@ -10932,9 +11480,8 @@ function estimateTokens(str) {
 }
 function countActiveToggles() {
   let c = 0;
-  for (const [k, def] of Object.entries(toggleSchema)) {
-    const v = STATE.toggles[k];
-    if (def.type === "text" ? Boolean(v && String(v).trim()) : Boolean(v && String(v) !== "0")) c++;
+  for (const def of Object.values(toggleSchema)) {
+    if (toggleIsActive(def)) c++;
   }
   return c;
 }
@@ -10961,6 +11508,7 @@ async function importAllSettings(files) {
   try {
     const obj = JSON.parse(await files[0].text());
     if (obj.state) { STATE = Object.assign(STATE, obj.state); saveState(); }
+    rebuildToggleGroups();
     if (obj.profiles) localStorage.setItem(PROFILES_KEY, JSON.stringify(obj.profiles));
     syncAisOptCheckboxes(); syncAuxConfigUI(); syncScenarioInputs(); renderCharCardUI(); renderHypaList(); renderToggles(); renderSavedProfiles(); setStartMode(STATE.startMode); compileForAIS();
     showToast("📥 백업 복원 완료!");
@@ -11656,7 +12204,61 @@ SOFTWARE.
 /*! @license DOMPurify 3.3.3 | (c) Cure53 and other contributors | Released under the Apache license 2.0 and Mozilla Public License 2.0 | github.com/cure53/DOMPurify/blob/3.3.3/LICENSE */
 !function(e,t){"object"==typeof exports&&"undefined"!=typeof module?module.exports=t():"function"==typeof define&&define.amd?define(t):(e="undefined"!=typeof globalThis?globalThis:e||self).DOMPurify=t()}(this,(function(){"use strict";const{entries:e,setPrototypeOf:t,isFrozen:n,getPrototypeOf:o,getOwnPropertyDescriptor:r}=Object;let{freeze:i,seal:a,create:l}=Object,{apply:c,construct:s}="undefined"!=typeof Reflect&&Reflect;i||(i=function(e){return e}),a||(a=function(e){return e}),c||(c=function(e,t){for(var n=arguments.length,o=new Array(n>2?n-2:0),r=2;r<n;r++)o[r-2]=arguments[r];return e.apply(t,o)}),s||(s=function(e){for(var t=arguments.length,n=new Array(t>1?t-1:0),o=1;o<t;o++)n[o-1]=arguments[o];return new e(...n)});const u=D(Array.prototype.forEach),m=D(Array.prototype.lastIndexOf),p=D(Array.prototype.pop),f=D(Array.prototype.push),d=D(Array.prototype.splice),h=D(String.prototype.toLowerCase),g=D(String.prototype.toString),T=D(String.prototype.match),y=D(String.prototype.replace),E=D(String.prototype.indexOf),A=D(String.prototype.trim),_=D(Object.prototype.hasOwnProperty),b=D(RegExp.prototype.test),S=(N=TypeError,function(){for(var e=arguments.length,t=new Array(e),n=0;n<e;n++)t[n]=arguments[n];return s(N,t)});var N;function D(e){return function(t){t instanceof RegExp&&(t.lastIndex=0);for(var n=arguments.length,o=new Array(n>1?n-1:0),r=1;r<n;r++)o[r-1]=arguments[r];return c(e,t,o)}}function R(e,o){let r=arguments.length>2&&void 0!==arguments[2]?arguments[2]:h;t&&t(e,null);let i=o.length;for(;i--;){let t=o[i];if("string"==typeof t){const e=r(t);e!==t&&(n(o)||(o[i]=e),t=e)}e[t]=!0}return e}function w(e){for(let t=0;t<e.length;t++){_(e,t)||(e[t]=null)}return e}function C(t){const n=l(null);for(const[o,r]of e(t)){_(t,o)&&(Array.isArray(r)?n[o]=w(r):r&&"object"==typeof r&&r.constructor===Object?n[o]=C(r):n[o]=r)}return n}function O(e,t){for(;null!==e;){const n=r(e,t);if(n){if(n.get)return D(n.get);if("function"==typeof n.value)return D(n.value)}e=o(e)}return function(){return null}}const v=i(["a","abbr","acronym","address","area","article","aside","audio","b","bdi","bdo","big","blink","blockquote","body","br","button","canvas","caption","center","cite","code","col","colgroup","content","data","datalist","dd","decorator","del","details","dfn","dialog","dir","div","dl","dt","element","em","fieldset","figcaption","figure","font","footer","form","h1","h2","h3","h4","h5","h6","head","header","hgroup","hr","html","i","img","input","ins","kbd","label","legend","li","main","map","mark","marquee","menu","menuitem","meter","nav","nobr","ol","optgroup","option","output","p","picture","pre","progress","q","rp","rt","ruby","s","samp","search","section","select","shadow","slot","small","source","spacer","span","strike","strong","style","sub","summary","sup","table","tbody","td","template","textarea","tfoot","th","thead","time","tr","track","tt","u","ul","var","video","wbr"]),k=i(["svg","a","altglyph","altglyphdef","altglyphitem","animatecolor","animatemotion","animatetransform","circle","clippath","defs","desc","ellipse","enterkeyhint","exportparts","filter","font","g","glyph","glyphref","hkern","image","inputmode","line","lineargradient","marker","mask","metadata","mpath","part","path","pattern","polygon","polyline","radialgradient","rect","stop","style","switch","symbol","text","textpath","title","tref","tspan","view","vkern"]),x=i(["feBlend","feColorMatrix","feComponentTransfer","feComposite","feConvolveMatrix","feDiffuseLighting","feDisplacementMap","feDistantLight","feDropShadow","feFlood","feFuncA","feFuncB","feFuncG","feFuncR","feGaussianBlur","feImage","feMerge","feMergeNode","feMorphology","feOffset","fePointLight","feSpecularLighting","feSpotLight","feTile","feTurbulence"]),L=i(["animate","color-profile","cursor","discard","font-face","font-face-format","font-face-name","font-face-src","font-face-uri","foreignobject","hatch","hatchpath","mesh","meshgradient","meshpatch","meshrow","missing-glyph","script","set","solidcolor","unknown","use"]),I=i(["math","menclose","merror","mfenced","mfrac","mglyph","mi","mlabeledtr","mmultiscripts","mn","mo","mover","mpadded","mphantom","mroot","mrow","ms","mspace","msqrt","mstyle","msub","msup","msubsup","mtable","mtd","mtext","mtr","munder","munderover","mprescripts"]),M=i(["maction","maligngroup","malignmark","mlongdiv","mscarries","mscarry","msgroup","mstack","msline","msrow","semantics","annotation","annotation-xml","mprescripts","none"]),U=i(["#text"]),z=i(["accept","action","align","alt","autocapitalize","autocomplete","autopictureinpicture","autoplay","background","bgcolor","border","capture","cellpadding","cellspacing","checked","cite","class","clear","color","cols","colspan","controls","controlslist","coords","crossorigin","datetime","decoding","default","dir","disabled","disablepictureinpicture","disableremoteplayback","download","draggable","enctype","enterkeyhint","exportparts","face","for","headers","height","hidden","high","href","hreflang","id","inert","inputmode","integrity","ismap","kind","label","lang","list","loading","loop","low","max","maxlength","media","method","min","minlength","multiple","muted","name","nonce","noshade","novalidate","nowrap","open","optimum","part","pattern","placeholder","playsinline","popover","popovertarget","popovertargetaction","poster","preload","pubdate","radiogroup","readonly","rel","required","rev","reversed","role","rows","rowspan","spellcheck","scope","selected","shape","size","sizes","slot","span","srclang","start","src","srcset","step","style","summary","tabindex","title","translate","type","usemap","valign","value","width","wrap","xmlns","slot"]),P=i(["accent-height","accumulate","additive","alignment-baseline","amplitude","ascent","attributename","attributetype","azimuth","basefrequency","baseline-shift","begin","bias","by","class","clip","clippathunits","clip-path","clip-rule","color","color-interpolation","color-interpolation-filters","color-profile","color-rendering","cx","cy","d","dx","dy","diffuseconstant","direction","display","divisor","dur","edgemode","elevation","end","exponent","fill","fill-opacity","fill-rule","filter","filterunits","flood-color","flood-opacity","font-family","font-size","font-size-adjust","font-stretch","font-style","font-variant","font-weight","fx","fy","g1","g2","glyph-name","glyphref","gradientunits","gradienttransform","height","href","id","image-rendering","in","in2","intercept","k","k1","k2","k3","k4","kerning","keypoints","keysplines","keytimes","lang","lengthadjust","letter-spacing","kernelmatrix","kernelunitlength","lighting-color","local","marker-end","marker-mid","marker-start","markerheight","markerunits","markerwidth","maskcontentunits","maskunits","max","mask","mask-type","media","method","mode","min","name","numoctaves","offset","operator","opacity","order","orient","orientation","origin","overflow","paint-order","path","pathlength","patterncontentunits","patterntransform","patternunits","points","preservealpha","preserveaspectratio","primitiveunits","r","rx","ry","radius","refx","refy","repeatcount","repeatdur","restart","result","rotate","scale","seed","shape-rendering","slope","specularconstant","specularexponent","spreadmethod","startoffset","stddeviation","stitchtiles","stop-color","stop-opacity","stroke-dasharray","stroke-dashoffset","stroke-linecap","stroke-linejoin","stroke-miterlimit","stroke-opacity","stroke","stroke-width","style","surfacescale","systemlanguage","tabindex","tablevalues","targetx","targety","transform","transform-origin","text-anchor","text-decoration","text-rendering","textlength","type","u1","u2","unicode","values","viewbox","visibility","version","vert-adv-y","vert-origin-x","vert-origin-y","width","word-spacing","wrap","writing-mode","xchannelselector","ychannelselector","x","x1","x2","xmlns","y","y1","y2","z","zoomandpan"]),F=i(["accent","accentunder","align","bevelled","close","columnsalign","columnlines","columnspan","denomalign","depth","dir","display","displaystyle","encoding","fence","frame","height","href","id","largeop","length","linethickness","lspace","lquote","mathbackground","mathcolor","mathsize","mathvariant","maxsize","minsize","movablelimits","notation","numalign","open","rowalign","rowlines","rowspacing","rowspan","rspace","rquote","scriptlevel","scriptminsize","scriptsizemultiplier","selection","separator","separators","stretchy","subscriptshift","supscriptshift","symmetric","voffset","width","xmlns"]),H=i(["xlink:href","xml:id","xlink:title","xml:space","xmlns:xlink"]),B=a(/\{\{[\w\W]*|[\w\W]*\}\}/gm),G=a(/<%[\w\W]*|[\w\W]*%>/gm),W=a(/\$\{[\w\W]*/gm),Y=a(/^data-[\-\w.\u00B7-\uFFFF]+$/),j=a(/^aria-[\-\w]+$/),X=a(/^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix):|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i),q=a(/^(?:\w+script|data):/i),$=a(/[\u0000-\u0020\u00A0\u1680\u180E\u2000-\u2029\u205F\u3000]/g),K=a(/^html$/i),V=a(/^[a-z][.\w]*(-[.\w]+)+$/i);var Z=Object.freeze({__proto__:null,ARIA_ATTR:j,ATTR_WHITESPACE:$,CUSTOM_ELEMENT:V,DATA_ATTR:Y,DOCTYPE_NAME:K,ERB_EXPR:G,IS_ALLOWED_URI:X,IS_SCRIPT_OR_DATA:q,MUSTACHE_EXPR:B,TMPLIT_EXPR:W});const J=1,Q=3,ee=7,te=8,ne=9,oe=function(){return"undefined"==typeof window?null:window};var re=function t(){let n=arguments.length>0&&void 0!==arguments[0]?arguments[0]:oe();const o=e=>t(e);if(o.version="3.3.3",o.removed=[],!n||!n.document||n.document.nodeType!==ne||!n.Element)return o.isSupported=!1,o;let{document:r}=n;const a=r,c=a.currentScript,{DocumentFragment:s,HTMLTemplateElement:N,Node:D,Element:w,NodeFilter:B,NamedNodeMap:G=n.NamedNodeMap||n.MozNamedAttrMap,HTMLFormElement:W,DOMParser:Y,trustedTypes:j}=n,q=w.prototype,$=O(q,"cloneNode"),V=O(q,"remove"),re=O(q,"nextSibling"),ie=O(q,"childNodes"),ae=O(q,"parentNode");if("function"==typeof N){const e=r.createElement("template");e.content&&e.content.ownerDocument&&(r=e.content.ownerDocument)}let le,ce="";const{implementation:se,createNodeIterator:ue,createDocumentFragment:me,getElementsByTagName:pe}=r,{importNode:fe}=a;let de={afterSanitizeAttributes:[],afterSanitizeElements:[],afterSanitizeShadowDOM:[],beforeSanitizeAttributes:[],beforeSanitizeElements:[],beforeSanitizeShadowDOM:[],uponSanitizeAttribute:[],uponSanitizeElement:[],uponSanitizeShadowNode:[]};o.isSupported="function"==typeof e&&"function"==typeof ae&&se&&void 0!==se.createHTMLDocument;const{MUSTACHE_EXPR:he,ERB_EXPR:ge,TMPLIT_EXPR:Te,DATA_ATTR:ye,ARIA_ATTR:Ee,IS_SCRIPT_OR_DATA:Ae,ATTR_WHITESPACE:_e,CUSTOM_ELEMENT:be}=Z;let{IS_ALLOWED_URI:Se}=Z,Ne=null;const De=R({},[...v,...k,...x,...I,...U]);let Re=null;const we=R({},[...z,...P,...F,...H]);let Ce=Object.seal(l(null,{tagNameCheck:{writable:!0,configurable:!1,enumerable:!0,value:null},attributeNameCheck:{writable:!0,configurable:!1,enumerable:!0,value:null},allowCustomizedBuiltInElements:{writable:!0,configurable:!1,enumerable:!0,value:!1}})),Oe=null,ve=null;const ke=Object.seal(l(null,{tagCheck:{writable:!0,configurable:!1,enumerable:!0,value:null},attributeCheck:{writable:!0,configurable:!1,enumerable:!0,value:null}}));let xe=!0,Le=!0,Ie=!1,Me=!0,Ue=!1,ze=!0,Pe=!1,Fe=!1,He=!1,Be=!1,Ge=!1,We=!1,Ye=!0,je=!1,Xe=!0,qe=!1,$e={},Ke=null;const Ve=R({},["annotation-xml","audio","colgroup","desc","foreignobject","head","iframe","math","mi","mn","mo","ms","mtext","noembed","noframes","noscript","plaintext","script","style","svg","template","thead","title","video","xmp"]);let Ze=null;const Je=R({},["audio","video","img","source","image","track"]);let Qe=null;const et=R({},["alt","class","for","id","label","name","pattern","placeholder","role","summary","title","value","style","xmlns"]),tt="http://www.w3.org/1998/Math/MathML",nt="http://www.w3.org/2000/svg",ot="http://www.w3.org/1999/xhtml";let rt=ot,it=!1,at=null;const lt=R({},[tt,nt,ot],g);let ct=R({},["mi","mo","mn","ms","mtext"]),st=R({},["annotation-xml"]);const ut=R({},["title","style","font","a","script"]);let mt=null;const pt=["application/xhtml+xml","text/html"];let ft=null,dt=null;const ht=r.createElement("form"),gt=function(e){return e instanceof RegExp||e instanceof Function},Tt=function(){let e=arguments.length>0&&void 0!==arguments[0]?arguments[0]:{};if(!dt||dt!==e){if(e&&"object"==typeof e||(e={}),e=C(e),mt=-1===pt.indexOf(e.PARSER_MEDIA_TYPE)?"text/html":e.PARSER_MEDIA_TYPE,ft="application/xhtml+xml"===mt?g:h,Ne=_(e,"ALLOWED_TAGS")?R({},e.ALLOWED_TAGS,ft):De,Re=_(e,"ALLOWED_ATTR")?R({},e.ALLOWED_ATTR,ft):we,at=_(e,"ALLOWED_NAMESPACES")?R({},e.ALLOWED_NAMESPACES,g):lt,Qe=_(e,"ADD_URI_SAFE_ATTR")?R(C(et),e.ADD_URI_SAFE_ATTR,ft):et,Ze=_(e,"ADD_DATA_URI_TAGS")?R(C(Je),e.ADD_DATA_URI_TAGS,ft):Je,Ke=_(e,"FORBID_CONTENTS")?R({},e.FORBID_CONTENTS,ft):Ve,Oe=_(e,"FORBID_TAGS")?R({},e.FORBID_TAGS,ft):C({}),ve=_(e,"FORBID_ATTR")?R({},e.FORBID_ATTR,ft):C({}),$e=!!_(e,"USE_PROFILES")&&e.USE_PROFILES,xe=!1!==e.ALLOW_ARIA_ATTR,Le=!1!==e.ALLOW_DATA_ATTR,Ie=e.ALLOW_UNKNOWN_PROTOCOLS||!1,Me=!1!==e.ALLOW_SELF_CLOSE_IN_ATTR,Ue=e.SAFE_FOR_TEMPLATES||!1,ze=!1!==e.SAFE_FOR_XML,Pe=e.WHOLE_DOCUMENT||!1,Be=e.RETURN_DOM||!1,Ge=e.RETURN_DOM_FRAGMENT||!1,We=e.RETURN_TRUSTED_TYPE||!1,He=e.FORCE_BODY||!1,Ye=!1!==e.SANITIZE_DOM,je=e.SANITIZE_NAMED_PROPS||!1,Xe=!1!==e.KEEP_CONTENT,qe=e.IN_PLACE||!1,Se=e.ALLOWED_URI_REGEXP||X,rt=e.NAMESPACE||ot,ct=e.MATHML_TEXT_INTEGRATION_POINTS||ct,st=e.HTML_INTEGRATION_POINTS||st,Ce=e.CUSTOM_ELEMENT_HANDLING||{},e.CUSTOM_ELEMENT_HANDLING&&gt(e.CUSTOM_ELEMENT_HANDLING.tagNameCheck)&&(Ce.tagNameCheck=e.CUSTOM_ELEMENT_HANDLING.tagNameCheck),e.CUSTOM_ELEMENT_HANDLING&&gt(e.CUSTOM_ELEMENT_HANDLING.attributeNameCheck)&&(Ce.attributeNameCheck=e.CUSTOM_ELEMENT_HANDLING.attributeNameCheck),e.CUSTOM_ELEMENT_HANDLING&&"boolean"==typeof e.CUSTOM_ELEMENT_HANDLING.allowCustomizedBuiltInElements&&(Ce.allowCustomizedBuiltInElements=e.CUSTOM_ELEMENT_HANDLING.allowCustomizedBuiltInElements),Ue&&(Le=!1),Ge&&(Be=!0),$e&&(Ne=R({},U),Re=l(null),!0===$e.html&&(R(Ne,v),R(Re,z)),!0===$e.svg&&(R(Ne,k),R(Re,P),R(Re,H)),!0===$e.svgFilters&&(R(Ne,x),R(Re,P),R(Re,H)),!0===$e.mathMl&&(R(Ne,I),R(Re,F),R(Re,H))),_(e,"ADD_TAGS")||(ke.tagCheck=null),_(e,"ADD_ATTR")||(ke.attributeCheck=null),e.ADD_TAGS&&("function"==typeof e.ADD_TAGS?ke.tagCheck=e.ADD_TAGS:(Ne===De&&(Ne=C(Ne)),R(Ne,e.ADD_TAGS,ft))),e.ADD_ATTR&&("function"==typeof e.ADD_ATTR?ke.attributeCheck=e.ADD_ATTR:(Re===we&&(Re=C(Re)),R(Re,e.ADD_ATTR,ft))),e.ADD_URI_SAFE_ATTR&&R(Qe,e.ADD_URI_SAFE_ATTR,ft),e.FORBID_CONTENTS&&(Ke===Ve&&(Ke=C(Ke)),R(Ke,e.FORBID_CONTENTS,ft)),e.ADD_FORBID_CONTENTS&&(Ke===Ve&&(Ke=C(Ke)),R(Ke,e.ADD_FORBID_CONTENTS,ft)),Xe&&(Ne["#text"]=!0),Pe&&R(Ne,["html","head","body"]),Ne.table&&(R(Ne,["tbody"]),delete Oe.tbody),e.TRUSTED_TYPES_POLICY){if("function"!=typeof e.TRUSTED_TYPES_POLICY.createHTML)throw S('TRUSTED_TYPES_POLICY configuration option must provide a "createHTML" hook.');if("function"!=typeof e.TRUSTED_TYPES_POLICY.createScriptURL)throw S('TRUSTED_TYPES_POLICY configuration option must provide a "createScriptURL" hook.');le=e.TRUSTED_TYPES_POLICY,ce=le.createHTML("")}else void 0===le&&(le=function(e,t){if("object"!=typeof e||"function"!=typeof e.createPolicy)return null;let n=null;const o="data-tt-policy-suffix";t&&t.hasAttribute(o)&&(n=t.getAttribute(o));const r="dompurify"+(n?"#"+n:"");try{return e.createPolicy(r,{createHTML:e=>e,createScriptURL:e=>e})}catch(e){return console.warn("TrustedTypes policy "+r+" could not be created."),null}}(j,c)),null!==le&&"string"==typeof ce&&(ce=le.createHTML(""));i&&i(e),dt=e}},yt=R({},[...k,...x,...L]),Et=R({},[...I,...M]),At=function(e){f(o.removed,{element:e});try{ae(e).removeChild(e)}catch(t){V(e)}},_t=function(e,t){try{f(o.removed,{attribute:t.getAttributeNode(e),from:t})}catch(e){f(o.removed,{attribute:null,from:t})}if(t.removeAttribute(e),"is"===e)if(Be||Ge)try{At(t)}catch(e){}else try{t.setAttribute(e,"")}catch(e){}},bt=function(e){let t=null,n=null;if(He)e="<remove><\/remove>"+e;else{const t=T(e,/^[\r\n\t ]+/);n=t&&t[0]}"application/xhtml+xml"===mt&&rt===ot&&(e='<html xmlns="http://www.w3.org/1999/xhtml"><head><\/head><body>'+e+"<\/body><\/html>");const o=le?le.createHTML(e):e;if(rt===ot)try{t=(new Y).parseFromString(o,mt)}catch(e){}if(!t||!t.documentElement){t=se.createDocument(rt,"template",null);try{t.documentElement.innerHTML=it?ce:o}catch(e){}}const i=t.body||t.documentElement;return e&&n&&i.insertBefore(r.createTextNode(n),i.childNodes[0]||null),rt===ot?pe.call(t,Pe?"html":"body")[0]:Pe?t.documentElement:i},St=function(e){return ue.call(e.ownerDocument||e,e,B.SHOW_ELEMENT|B.SHOW_COMMENT|B.SHOW_TEXT|B.SHOW_PROCESSING_INSTRUCTION|B.SHOW_CDATA_SECTION,null)},Nt=function(e){return e instanceof W&&("string"!=typeof e.nodeName||"string"!=typeof e.textContent||"function"!=typeof e.removeChild||!(e.attributes instanceof G)||"function"!=typeof e.removeAttribute||"function"!=typeof e.setAttribute||"string"!=typeof e.namespaceURI||"function"!=typeof e.insertBefore||"function"!=typeof e.hasChildNodes)},Dt=function(e){return"function"==typeof D&&e instanceof D};function Rt(e,t,n){u(e,(e=>{e.call(o,t,n,dt)}))}const wt=function(e){let t=null;if(Rt(de.beforeSanitizeElements,e,null),Nt(e))return At(e),!0;const n=ft(e.nodeName);if(Rt(de.uponSanitizeElement,e,{tagName:n,allowedTags:Ne}),ze&&e.hasChildNodes()&&!Dt(e.firstElementChild)&&b(/<[/\w!]/g,e.innerHTML)&&b(/<[/\w!]/g,e.textContent))return At(e),!0;if(e.nodeType===ee)return At(e),!0;if(ze&&e.nodeType===te&&b(/<[/\w]/g,e.data))return At(e),!0;if(!(ke.tagCheck instanceof Function&&ke.tagCheck(n))&&(!Ne[n]||Oe[n])){if(!Oe[n]&&Ot(n)){if(Ce.tagNameCheck instanceof RegExp&&b(Ce.tagNameCheck,n))return!1;if(Ce.tagNameCheck instanceof Function&&Ce.tagNameCheck(n))return!1}if(Xe&&!Ke[n]){const t=ae(e)||e.parentNode,n=ie(e)||e.childNodes;if(n&&t){for(let o=n.length-1;o>=0;--o){const r=$(n[o],!0);r.__removalCount=(e.__removalCount||0)+1,t.insertBefore(r,re(e))}}}return At(e),!0}return e instanceof w&&!function(e){let t=ae(e);t&&t.tagName||(t={namespaceURI:rt,tagName:"template"});const n=h(e.tagName),o=h(t.tagName);return!!at[e.namespaceURI]&&(e.namespaceURI===nt?t.namespaceURI===ot?"svg"===n:t.namespaceURI===tt?"svg"===n&&("annotation-xml"===o||ct[o]):Boolean(yt[n]):e.namespaceURI===tt?t.namespaceURI===ot?"math"===n:t.namespaceURI===nt?"math"===n&&st[o]:Boolean(Et[n]):e.namespaceURI===ot?!(t.namespaceURI===nt&&!st[o])&&!(t.namespaceURI===tt&&!ct[o])&&!Et[n]&&(ut[n]||!yt[n]):!("application/xhtml+xml"!==mt||!at[e.namespaceURI]))}(e)?(At(e),!0):"noscript"!==n&&"noembed"!==n&&"noframes"!==n||!b(/<\/no(script|embed|frames)/i,e.innerHTML)?(Ue&&e.nodeType===Q&&(t=e.textContent,u([he,ge,Te],(e=>{t=y(t,e," ")})),e.textContent!==t&&(f(o.removed,{element:e.cloneNode()}),e.textContent=t)),Rt(de.afterSanitizeElements,e,null),!1):(At(e),!0)},Ct=function(e,t,n){if(ve[t])return!1;if(Ye&&("id"===t||"name"===t)&&(n in r||n in ht))return!1;if(Le&&!ve[t]&&b(ye,t));else if(xe&&b(Ee,t));else if(ke.attributeCheck instanceof Function&&ke.attributeCheck(t,e));else if(!Re[t]||ve[t]){if(!(Ot(e)&&(Ce.tagNameCheck instanceof RegExp&&b(Ce.tagNameCheck,e)||Ce.tagNameCheck instanceof Function&&Ce.tagNameCheck(e))&&(Ce.attributeNameCheck instanceof RegExp&&b(Ce.attributeNameCheck,t)||Ce.attributeNameCheck instanceof Function&&Ce.attributeNameCheck(t,e))||"is"===t&&Ce.allowCustomizedBuiltInElements&&(Ce.tagNameCheck instanceof RegExp&&b(Ce.tagNameCheck,n)||Ce.tagNameCheck instanceof Function&&Ce.tagNameCheck(n))))return!1}else if(Qe[t]);else if(b(Se,y(n,_e,"")));else if("src"!==t&&"xlink:href"!==t&&"href"!==t||"script"===e||0!==E(n,"data:")||!Ze[e]){if(Ie&&!b(Ae,y(n,_e,"")));else if(n)return!1}else;return!0},Ot=function(e){return"annotation-xml"!==e&&T(e,be)},vt=function(e){Rt(de.beforeSanitizeAttributes,e,null);const{attributes:t}=e;if(!t||Nt(e))return;const n={attrName:"",attrValue:"",keepAttr:!0,allowedAttributes:Re,forceKeepAttr:void 0};let r=t.length;for(;r--;){const i=t[r],{name:a,namespaceURI:l,value:c}=i,s=ft(a),m=c;let f="value"===a?m:A(m);if(n.attrName=s,n.attrValue=f,n.keepAttr=!0,n.forceKeepAttr=void 0,Rt(de.uponSanitizeAttribute,e,n),f=n.attrValue,!je||"id"!==s&&"name"!==s||(_t(a,e),f="user-content-"+f),ze&&b(/((--!?|])>)|<\/(style|script|title|xmp|textarea|noscript|iframe|noembed|noframes)/i,f)){_t(a,e);continue}if("attributename"===s&&T(f,"href")){_t(a,e);continue}if(n.forceKeepAttr)continue;if(!n.keepAttr){_t(a,e);continue}if(!Me&&b(/\/>/i,f)){_t(a,e);continue}Ue&&u([he,ge,Te],(e=>{f=y(f,e," ")}));const d=ft(e.nodeName);if(Ct(d,s,f)){if(le&&"object"==typeof j&&"function"==typeof j.getAttributeType)if(l);else switch(j.getAttributeType(d,s)){case"TrustedHTML":f=le.createHTML(f);break;case"TrustedScriptURL":f=le.createScriptURL(f)}if(f!==m)try{l?e.setAttributeNS(l,a,f):e.setAttribute(a,f),Nt(e)?At(e):p(o.removed)}catch(t){_t(a,e)}}else _t(a,e)}Rt(de.afterSanitizeAttributes,e,null)},kt=function e(t){let n=null;const o=St(t);for(Rt(de.beforeSanitizeShadowDOM,t,null);n=o.nextNode();)Rt(de.uponSanitizeShadowNode,n,null),wt(n),vt(n),n.content instanceof s&&e(n.content);Rt(de.afterSanitizeShadowDOM,t,null)};return o.sanitize=function(e){let t=arguments.length>1&&void 0!==arguments[1]?arguments[1]:{},n=null,r=null,i=null,l=null;if(it=!e,it&&(e="\x3c!--\x3e"),"string"!=typeof e&&!Dt(e)){if("function"!=typeof e.toString)throw S("toString is not a function");if("string"!=typeof(e=e.toString()))throw S("dirty is not a string, aborting")}if(!o.isSupported)return e;if(Fe||Tt(t),o.removed=[],"string"==typeof e&&(qe=!1),qe){if(e.nodeName){const t=ft(e.nodeName);if(!Ne[t]||Oe[t])throw S("root node is forbidden and cannot be sanitized in-place")}}else if(e instanceof D)n=bt("\x3c!----\x3e"),r=n.ownerDocument.importNode(e,!0),r.nodeType===J&&"BODY"===r.nodeName||"HTML"===r.nodeName?n=r:n.appendChild(r);else{if(!Be&&!Ue&&!Pe&&-1===e.indexOf("<"))return le&&We?le.createHTML(e):e;if(n=bt(e),!n)return Be?null:We?ce:""}n&&He&&At(n.firstChild);const c=St(qe?e:n);for(;i=c.nextNode();)wt(i),vt(i),i.content instanceof s&&kt(i.content);if(qe)return e;if(Be){if(Ge)for(l=me.call(n.ownerDocument);n.firstChild;)l.appendChild(n.firstChild);else l=n;return(Re.shadowroot||Re.shadowrootmode)&&(l=fe.call(a,l,!0)),l}let m=Pe?n.outerHTML:n.innerHTML;return Pe&&Ne["!doctype"]&&n.ownerDocument&&n.ownerDocument.doctype&&n.ownerDocument.doctype.name&&b(K,n.ownerDocument.doctype.name)&&(m="<!DOCTYPE "+n.ownerDocument.doctype.name+">\n"+m),Ue&&u([he,ge,Te],(e=>{m=y(m,e," ")})),le&&We?le.createHTML(m):m},o.setConfig=function(){Tt(arguments.length>0&&void 0!==arguments[0]?arguments[0]:{}),Fe=!0},o.clearConfig=function(){dt=null,Fe=!1},o.isValidAttribute=function(e,t,n){dt||Tt({});const o=ft(e),r=ft(t);return Ct(o,r,n)},o.addHook=function(e,t){"function"==typeof t&&f(de[e],t)},o.removeHook=function(e,t){if(void 0!==t){const n=m(de[e],t);return-1===n?void 0:d(de[e],n,1)[0]}return p(de[e])},o.removeHooks=function(e){de[e]=[]},o.removeAllHooks=function(){de={afterSanitizeAttributes:[],afterSanitizeElements:[],afterSanitizeShadowDOM:[],beforeSanitizeAttributes:[],beforeSanitizeElements:[],beforeSanitizeShadowDOM:[],uponSanitizeAttribute:[],uponSanitizeElement:[],uponSanitizeShadowNode:[]}},o}();return re}));
 
-// A SafeDocument sees its own overlay and rendered card messages, never studio controls.
+// Plugin inlays are independent of the active character and its asset manifest.
+const INLAY_PREFIX="__soakma_inlay_v1__:";
+function isInlayId(id) {
+  return typeof id==="string" && /^inlay_[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);
+}
+async function pluginImageBlob(input) {
+  if(typeof input==="string"){
+    if(!/^data:image\/[\w+.-]+[;,]/i.test(input))throw Error("로컬 이미지 데이터만 사용할 수 있습니다.");
+    return (await fetch(input)).blob();
+  }
+  if(input instanceof Blob)return input;
+  if(!ArrayBuffer.isView(input) && !(input instanceof ArrayBuffer))throw Error("이미지 바이트가 필요합니다.");
+  const bytes=ArrayBuffer.isView(input) ? new Uint8Array(input.buffer,input.byteOffset,input.byteLength) : new Uint8Array(input);
+  const header=String.fromCharCode(...bytes.subarray(0,12));
+  const ext=header.startsWith("\xff\xd8")?"jpg":header.startsWith("GIF8")?"gif":
+    header.endsWith("WEBP")?"webp":header.endsWith("ftypavif")?"avif":"png";
+  return new Blob([bytes],{type:guessMime(ext)});
+}
+async function createImageInlay(input,options) {
+  const bitmap=await createImageBitmap(await pluginImageBlob(input));
+  const canvas=document.createElement("canvas");
+  try {
+    const scale=Math.min(1,1024/Math.sqrt(bitmap.width*bitmap.height));
+    canvas.width=Math.max(1,Math.floor(bitmap.width*scale));
+    canvas.height=Math.max(1,Math.floor(bitmap.height*scale));
+    canvas.getContext("2d").drawImage(bitmap,0,0,canvas.width,canvas.height);
+  } finally { bitmap.close(); }
+  const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/png"));
+  if(!blob)throw Error("인레이 이미지 변환 실패");
+  const id="inlay_"+crypto.randomUUID();
+  const record={blob,name:String(options?.name||id),type:"image",ext:"png",width:canvas.width,height:canvas.height,created:Date.now()};
+  const db=await openAssetDB();
+  try { await idbWriteBatch(db,store=>store.put(record,INLAY_PREFIX+id)); }
+  finally {db.close();}
+  return id;
+}
+async function loadInlay(id) {
+  if(!isInlayId(id))return null;
+  const db=await openAssetDB();
+  try {return await idbGetOne(db,INLAY_PREFIX+id);}
+  finally {db.close();}
+}
+async function mountImageInlay(image) {
+  const id=image.dataset.risuInlay;
+  try {
+    const record=await loadInlay(id);
+    if(!image.isConnected || !record?.blob || image.dataset.risuInlay!==id)return;
+    const url=URL.createObjectURL(record.blob);
+    image.addEventListener("load",()=>URL.revokeObjectURL(url),{once:true});
+    image.addEventListener("error",()=>URL.revokeObjectURL(url),{once:true});
+    image.src=url;
+  } catch { image.alt="인레이 이미지를 불러올 수 없습니다."; }
+}
+
+// A SafeDocument sees its own overlay and rendered card/module content, never studio controls.
 function createPluginDocument(runtime) {
   const layer = document.createElement("div");
   layer.style.cssText = "position:relative;z-index:200010";
@@ -11669,22 +12271,68 @@ function createPluginDocument(runtime) {
   let sequence=1;
   const ref = el => { if (!el) return null; refs.set(++sequence,el); return sequence; };
   const get = id => { if (!refs.has(id)) throw Error("해제된 화면 요소"); return refs.get(id); };
-  const messageRoots = () => [...document.querySelectorAll("#chatStream .risu-msg-body")].reverse()
+  // Newest messages first, then the single card/module BackgroundDom.
+  const cardRoots = () => [...document.querySelectorAll("#chatStream .risu-msg-body, #risuBackgroundDomHost")].reverse()
     .map(el=>el.shadowRoot).filter(Boolean);
   function attach(shadow) {
     if (css.cssRules.length && !shadow.adoptedStyleSheets.includes(css))
       shadow.adoptedStyleSheets = [...shadow.adoptedStyleSheets,css];
+    for(const entry of observers.values())entry.watchCard?.(shadow);
+  }
+  // Overlay classes are owned by the plugin. Match Risu-prefixed CSS to raw
+  // state names without changing className, [class=...], or mutation records.
+  // :is() keeps specificity and works with compound selectors and ::after.
+  const adaptedSheets=new WeakSet();
+  function adaptRules(rules,overlay) {
+    for(const rule of rules) {
+      if(rule instanceof CSSStyleRule) {
+        const original=rule.selectorText;
+        if(original.includes(":root") || (overlay && original.includes(".x-risu-"))) {
+          // Skip quoted attribute values and escapes. Only touch selectors,
+          // never declaration values, keyframes, or generated content.
+          const selector=original.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\\.|:root(?![\w-])|\.x-risu-([\w\u0080-\uFFFF-]+)(?![\w\u0080-\uFFFF\\-])/g,
+            (token,name)=>token===":root"?":host":overlay && name ? ":is("+token+",."+CSS.escape(name)+")" : token);
+          if(selector!==original) rule.selectorText=selector;
+        }
+      }
+      if(rule.cssRules) adaptRules(rule.cssRules,overlay);
+    }
+  }
+  function adaptOverlayStyles(node) {
+    if(node.getRootNode()!==root)return;
+    const styles=node.localName==="style"?[node]:node.querySelectorAll("style");
+    for(const style of styles) {
+      const sheet=style.sheet;
+      if(!sheet || adaptedSheets.has(sheet))continue;
+      adaptRules(sheet.cssRules,true);
+      adaptedSheets.add(sheet);
+    }
   }
   function syncStyles() {
     const text = [...body.querySelectorAll(":scope > style")].map(s=>s.textContent).join("\n");
     css.replaceSync(text);
-    messageRoots().forEach(attach);
+    adaptRules(css.cssRules,false);
+    cardRoots().forEach(attach);
+  }
+  function replaceContents(el,fragment) {
+    // A redraw of the same scrollable list should not navigate back to the
+    // top. Do not carry a position across different panels or sets of rows.
+    const old=el.firstElementChild, next=fragment.firstElementChild;
+    const same=(a,b)=>a.localName===b.localName && a.id===b.id && a.getAttribute("class")===b.getAttribute("class");
+    const list=old && next && !old.nextElementSibling && !next.nextElementSibling &&
+      (old.id || old.classList.length) && same(old,next) && old.childElementCount===next.childElementCount;
+    const top=list && old.scrollTop, left=list && old.scrollLeft;
+    const restore=(top || left) && [...old.children].every((row,i)=>same(row,next.children[i]));
+    el.replaceChildren(fragment);
+    adaptOverlayStyles(el);
+    if(restore) next.scrollTo({top,left,behavior:"instant"});
   }
   // Only plugin-owned DOM and card content can be changed through these handles.
-  const cleanCss = s => String(s).replace(/@import[^;]+;?/gi,"").replace(/url\s*\(\s*['"]?(?!data:|blob:|#)[^)]*\)/gi,"none");
+  const cleanCss = s => String(s).replace(/@import[^;]+;?/gi,"")
+    .replace(/url\s*\((?!\s*['"]?(?:data:|blob:|#))[^)]*\)/gi,"none");
   function cleanHTML(value) {
     const fragment = DOMPurify.sanitize(String(value), {
-      RETURN_DOM_FRAGMENT:true,USE_PROFILES:{html:true,svg:true,svgFilters:true},
+      RETURN_DOM_FRAGMENT:true,FORCE_BODY:true,USE_PROFILES:{html:true,svg:true,svgFilters:true},
       FORBID_TAGS:["script","iframe","object","embed","link","base","meta","form","foreignObject","animate","set"],
       FORBID_ATTR:["srcset","action","formaction","target","autofocus","ping","poster","background","srcdoc"],
       ADD_ATTR: name => /^x-[\w-]+$/.test(name)
@@ -11708,7 +12356,7 @@ function createPluginDocument(runtime) {
     if (selector==="body" || selector==="html") return [body];
     const found=[...body.querySelectorAll(selector)];
     if (!selector.startsWith(":scope")) {
-      for (const shadow of messageRoots()) {
+      for (const shadow of cardRoots()) {
         for (const e of shadow.querySelectorAll(selector)) if(e.closest(".chattext")) found.push(e);
       }
     }
@@ -11765,17 +12413,24 @@ function createPluginDocument(runtime) {
         if (nodes.includes(body)) throw Error("루트 이동 불가");
         if (method!=="removeChild") (method==="replaceChild"?nodes.slice(0,1):nodes).forEach(prepare);
         el[method](...nodes);
+        if(method!=="removeChild") nodes.forEach(adaptOverlayStyles);
         if (wasStyle || nodes.some(n=>n.localName==="style")) syncStyles();
         return;
       }
       case "remove":el.remove(); if(wasStyle) syncStyles(); return;
       case "getInnerHTML":return el.innerHTML;
       case "getOuterHTML":return el.outerHTML;
-      case "setOuterHTML":el.replaceWith(prepare(cleanHTML(x)));return;
-      case "setInnerHTML":if (!wasStyle) {el.replaceChildren(prepare(cleanHTML(x)));return;}
+      case "setOuterHTML":{
+        const fragment=prepare(cleanHTML(x)), styles=[...fragment.querySelectorAll("style")];
+        el.replaceWith(fragment);
+        styles.forEach(adaptOverlayStyles);
+        if(wasStyle || styles.some(s=>s.parentNode===body))syncStyles();
+        return;
+      }
+      case "setInnerHTML":if (!wasStyle) {replaceContents(el,prepare(cleanHTML(x)));return;}
       case "setTextContent":case "setInnerText":
         el.textContent=wasStyle?cleanCss(x):String(x);
-        if(wasStyle && el.isConnected) syncStyles();
+        if(wasStyle && el.isConnected) {adaptOverlayStyles(el);syncStyles();}
         return;
       case "setAttribute":
         if(String(x).toLowerCase()==="class")return setClasses(y);
@@ -11787,7 +12442,7 @@ function createPluginDocument(runtime) {
         }
         return;
       case "getAttribute":return el.getAttribute(x);
-      case "setStyle":el.style.setProperty(String(x).replace(/[A-Z]/g,s=>"-"+s.toLowerCase()),cleanCss(y));return;
+      case "setStyle":el.style.setProperty(String(x).startsWith("--")?x:String(x).replace(/[A-Z]/g,s=>"-"+s.toLowerCase()),cleanCss(y));return;
       case "getStyle":return el.style.getPropertyValue(x)||el.style[x]||"";
       case "getStyleAttribute":return el.style.cssText;
       case "setStyleAttribute":el.style.cssText=cleanCss(x);return;
@@ -11814,19 +12469,61 @@ function createPluginDocument(runtime) {
     }
   }
   function observe(token,id,opts) {
-    disconnect(token);
-    const observer=new MutationObserver(list=>runtime.event(token,[list.map(m=>({
-      type:m.type,target:ref(m.target),added:[...m.addedNodes].filter(x=>x.nodeType===1).map(ref),
-      removed:[...m.removedNodes].filter(x=>x.nodeType===1).map(ref)
-    }))]));
-    observer.observe(get(id),opts);
-    observers.set(token,observer);
+    const el=get(id);
+    let entry=observers.get(token);
+    if(!entry){
+      const stream=document.getElementById("chatStream");
+      // Only project message content into the virtual document. Never issue
+      // handles for a real ShadowRoot, the chat host, or any studio controls.
+      const send=list=>{
+        if(!observers.has(token))return;
+        const records=[];
+        for(const m of list){
+          const row=m.target===stream, shadow=m.target instanceof ShadowRoot;
+          const nodes=items=>[...items].filter(n=>n.nodeType===1).map(n=>
+            row?n.querySelector(".risu-msg-body")?.shadowRoot?.querySelector(".chattext"):
+            shadow?(n.matches(".chattext")?n:null):n).filter(Boolean);
+          const added=nodes(m.addedNodes), removed=nodes(m.removedNodes);
+          if((row||shadow) && (!entry.opts?.childList || !(added.length+removed.length)))continue;
+          const target=row||shadow ? body : m.target;
+          if(entry.roots.has(target.getRootNode()) && !(target.parentElement||target).closest?.(".chattext") &&
+             !target.matches?.(".chattext"))continue;
+          records.push({type:m.type,target:target===body?1:ref(target),added:added.map(ref),removed:removed.map(ref)});
+        }
+        if(records.length)runtime.event(token,[records]);
+      };
+      entry={direct:new MutationObserver(send),roots:new WeakSet(),send,stream};
+      observers.set(token,entry);
+    }
+    // Reusing one observer on multiple elements adds targets until disconnect().
+    entry.direct.observe(el,opts);
+    if(el!==body)return;
+    entry.cards?.disconnect();
+    entry.watchCard=null;
+    if(!opts.subtree)return;
+    entry.opts=opts;
+    entry.cards=new MutationObserver(entry.send);
+    entry.roots=new WeakSet();
+    entry.watchCard=(shadow,existing=false)=>{
+      if(entry.roots.has(shadow))return;
+      entry.roots.add(shadow);
+      entry.cards.observe(shadow,opts);
+      if(!existing && shadow.host.id==="risuBackgroundDomHost" && opts.childList){
+        entry.send([{target:shadow,type:"childList",addedNodes:shadow.children,removedNodes:[]}]);
+      }
+    };
+    cardRoots().forEach(s=>entry.watchCard(s,true));
+    if(opts.childList)entry.cards.observe(entry.stream,{childList:true});
   }
-  function disconnect(token){observers.get(token)?.disconnect();observers.delete(token);}
+  function disconnect(token){
+    const entry=observers.get(token);
+    entry?.direct.disconnect();entry?.cards?.disconnect();
+    observers.delete(token);
+  }
   function dispose(){
     controller.abort();
-    observers.forEach(o=>o.disconnect());
-    for (const s of messageRoots()) s.adoptedStyleSheets=s.adoptedStyleSheets.filter(x=>x!==css);
+    observers.forEach((_,token)=>disconnect(token));
+    for (const s of cardRoots()) s.adoptedStyleSheets=s.adoptedStyleSheets.filter(x=>x!==css);
     layer.remove();refs.clear();listeners.clear();
   }
   return {dom,observe,disconnect,attach,dispose,root};
@@ -11905,9 +12602,15 @@ const plugins = (() => {
     const ch=STATE.characters[ci];
     if(!ch) return null;
     const live=ch.id===STATE.activeCharId;
+    const data=live?STATE.charCard:ch;
+    const assetPath=name=>"char/"+ch.id+"/"+name;
     return {type:"character",chaId:ch.id,id:ch.id,name:live?STATE.scenario.char:ch.name,desc:live?STATE.scenario.charDesc:ch.charDesc,
       firstMessage:live?STATE.scenario.firstMes:ch.greetings?.[0],chatPage:ch.chats.indexOf(getActiveChatRecord(ch)),
       chats:ch.chats.map((_,i)=>chatAt(ci,i)),globalLore:(live?STATE.charCard.lorebook:ch.lorebook||[]).map(lore),
+      customModuleToggle:data.customModuleToggle||"",backgroundHTML:data.backgroundHTML||"",
+      lowLevelAccess:STATE.aisOpts.lowLevelAccess!==false && !data.blockLowLevel,
+      additionalAssets:live?cardMediaNames().map(name=>[name,assetPath(name),mediaExtension(data.mediaIndex,name)]):[],
+      emotionImages:live?(data.mediaIndex?.emotions||[]).map(name=>[name,assetPath(name)]):[],
       image:live && RUNTIME_ASSETS.portraitUrl?"portrait":"",modules:[]};
   }
   function writeChat(ci,hi,chat) {
@@ -11947,11 +12650,14 @@ const plugins = (() => {
     const out={};
     const get=k=>!keys || keys==="all" || keys.includes(k);
     if(get("characters")) out.characters=STATE.characters.map((_,i)=>character(i));
+    if(get("globalChatVariables"))out.globalChatVariables=buildContext().gvars;
+    if(get("customPromptTemplateToggle"))out.customPromptTemplateToggle=PRESET.customPromptTemplateToggle||"";
     if(get("enabledModules")) out.enabledModules=STATE.extraModules.filter(m=>m.enabled).map(m=>m.id);
     if(get("modules")) out.modules=STATE.extraModules.map(m=>({
       name:m.name,id:m.id,namespace:m.namespace,description:m.description,lorebook:(m.lorebook||[]).map(lore),
-      assets:(MODULE_ASSETS.get(m.id)?.list||[]).map(a=>[a.name,"mod/"+m.id+"/"+a.name,
-        (Object.hasOwn(m.assetFormats||{},a.name)&&m.assetFormats[a.name])||m.assetFormat||a.name.match(/\.(\w+)$/)?.[1]||"png"])
+      customModuleToggle:m.customModuleToggle||"",backgroundEmbedding:m.backgroundEmbedding||"",
+      lowLevelAccess:STATE.aisOpts.lowLevelAccess!==false && !m.blockLowLevel,regex:m.regex||[],
+      assets:(MODULE_ASSETS.get(m.id)?.list||[]).map(a=>[a.name,"mod/"+m.id+"/"+a.name,mediaExtension(m,a.name)])
     }));
     if(get("personas")) out.personas=STATE.personas.map(p=>({id:p.id,name:p.name,personaPrompt:p.desc,icon:p.icon?.startsWith("data:image/")?"persona/"+p.id:""}));
     const simple={selectedPersona:STATE.personas.indexOf(getActivePersona()),moduleIntergration:"",theme:STATE.theme,lineHeight:STATE.uiOpts.lineHeight,
@@ -11959,20 +12665,22 @@ const plugins = (() => {
     for(const [k,v] of Object.entries(simple)) if(get(k)) out[k]=v;
     return out;
   }
-  async function readImage(path) {
-    let u="";
-    if (!path || path==="portrait") u=RUNTIME_ASSETS.portraitUrl;
-    else if(path.startsWith("persona/")) u=STATE.personas.find(p=>p.id===path.slice(8))?.icon;
-    else if(path.startsWith("mod/")) {
+  async function readBlob(path) {
+    path=String(path||"portrait");
+    if(isInlayId(path))return (await loadInlay(path))?.blob;
+    let u=portraitSource(path);
+    if(path.startsWith("mod/") || path.startsWith("char/")) {
       const [,id,...parts]=path.split("/"), name=parts.join("/");
-      const key=LAZY_MOD_ASSETS.get(id)?.get(name);
-      u=MODULE_ASSETS.get(id)?.map.get(name) || (key && (await hydrateLazyIdbKeys([key])).get(key));
-    } else {
+      const card=path.startsWith("char/");
+      if(card && id!==STATE.activeCharId)return null;
+      const key=(card?LAZY_CHAR_ASSETS:LAZY_MOD_ASSETS.get(id))?.get(name);
+      u=(card?RUNTIME_ASSETS:MODULE_ASSETS.get(id))?.map.get(name) || (key && (await hydrateLazyIdbKeys([key])).get(key));
+    } else if(u===null) {
       u=resolveAssetUrl(path);
       if(u.startsWith("risu-lazy://")) {const k=decodeURIComponent(u.slice(12));u=(await hydrateLazyIdbKeys([k])).get(k);}
     }
     if(!u || !/^(blob:|data:image\/)/.test(u)) return null;
-    return new Uint8Array(await (await fetch(u)).arrayBuffer());
+    return (await fetch(u)).blob();
   }
 
   const colors={bgcolor:"bg",darkbg:"bg2",borderc:"card-border",selected:"accent",draculared:"red",
@@ -12067,6 +12775,13 @@ const plugins = (() => {
       case "getDatabase":return dbSubset(x);
       case "setDatabase":case "setDatabaseLite":
         requireOpt("write");
+        if(x.globalChatVariables) {
+          for(const [key,value] of Object.entries(x.globalChatVariables)){
+            if(!key.startsWith("toggle_") || !Object.hasOwn(toggleSchema,key.slice(7)))continue;
+            STATE.toggles[key.slice(7)]=String(value??"");
+          }
+          renderToggles();compileForAIS();renderChatStream();
+        }
         if(x.characters) writeCharacter(info().characterIndex,x.characters[info().characterIndex]);
         if(Number(x.lineHeight)>0) STATE.uiOpts.lineHeight=Number(x.lineHeight);
         if(["dark","light"].includes(x.theme)) STATE.theme=x.theme;
@@ -12088,15 +12803,25 @@ const plugins = (() => {
         return;
       }
       case "requestPluginPermission":return ["db","mainDom","replacer"].includes(x)||!!p.permissions[({dbWrite:"write",inlay:"write",fetch:"net"})[x]];
-      case "readImage":return readImage(x);
-      case "readInlay":{
-        const data=await readImage(x);if(!data)return null;
-        const reader=new FileReader();
-        return new Promise((resolve,reject)=>{reader.onload=()=>resolve({data:reader.result,ext:"png",name:x,type:"image"});reader.onerror=reject;reader.readAsDataURL(new Blob([data],{type:"image/png"}));});
+      case "readImage":{
+        const blob=await readBlob(x);
+        return blob ? new Uint8Array(await blob.arrayBuffer()) : null;
       }
-      case "saveAsset":case "createInlay":{
+      case "readInlay":{
+        if(!x)return null;
+        const entry=isInlayId(x)?await loadInlay(x):null;
+        const blob=entry?.blob || await readBlob(x);
+        if(!blob)return null;
+        const {blob:unused,...meta}=entry||{};
+        const [type,subtype]=blob.type.split("/");
+        const ext=({jpeg:"jpg",mpeg:"mp3"})[subtype]||subtype||"png";
+        const reader=new FileReader();
+        return new Promise((resolve,reject)=>{reader.onload=()=>resolve({name:x,type,ext,...meta,data:reader.result});reader.onerror=()=>reject(reader.error);reader.readAsDataURL(blob);});
+      }
+      case "createInlay":return p.permissions.write ? createImageInlay(x,y) : null;
+      case "saveAsset":{
         requireOpt("write");
-        const blob=typeof x==="string"&&x.startsWith("data:image/")?await (await fetch(x)).blob():new Blob([x],{type:"image/png"});
+        const blob=await pluginImageBlob(x);
         return (await saveGeneratedAssetBlob(blob)).slice(7,-2);
       }
       case "runLLMModel":{
