@@ -2975,7 +2975,7 @@ async function handleExtraModuleUpload(files) {
         assetNames: savedAssetNames.slice(0, 80),
         assetCount: savedAssetNames.length,
         hasLuaTrigger,
-        lowLevelAccess: Boolean(mod.lowLevelAccess)
+        lowLevelAccess: Boolean(mod.lowLevelAccess || triggers.some(t => t && t.lowLevelAccess))
       });
       added++;
     } catch (err) {
@@ -3428,7 +3428,7 @@ function applyLoadedCharacterCard(rawCard, zipFiles, pngPortraitBlob = null, png
     customScripts,
     triggers,
     defaultVariables,
-    lowLevelAccess: Boolean(risu.lowLevelAccess || (streamed && streamed.bundledMod && streamed.bundledMod.lowLevelAccess)),
+    lowLevelAccess: Boolean(risu.lowLevelAccess || (streamed && streamed.bundledMod && streamed.bundledMod.lowLevelAccess) || triggers.some(t => t && t.lowLevelAccess)),
     assetNames: fullAssetNames.slice(0, 80),
     assetCount: fullAssetNames.length
   };
@@ -4546,6 +4546,21 @@ function quickHashStr(str) {
   return (h >>> 0).toString(36) + "_" + s.length;
 }
 
+function getRisuChatArray() {
+  return (STATE.chatMessages || []).filter(m => !m.isFirstMes);
+}
+function toRisuChatIndex(rawIdx, isFirstMes = false) {
+  if (isFirstMes) return -1;
+  const arr = STATE.chatMessages || [];
+  if (rawIdx < 0) return -1;
+  const hasFirstAt0 = arr.length > 0 && Boolean(arr[0].isFirstMes);
+  return hasFirstAt0 ? (rawIdx - 1) : rawIdx;
+}
+function replaceRisuChatArray(newRisuArr) {
+  const first = (STATE.chatMessages || []).find(m => m.isFirstMes);
+  STATE.chatMessages = first ? [first, ...newRisuArr] : [...newRisuArr];
+}
+
 function buildContext(seed = 20261210, extra = {}) {
   const gvars = {};
   for (const [k, def] of Object.entries(toggleSchema)) {
@@ -4571,12 +4586,12 @@ function buildContext(seed = 20261210, extra = {}) {
     isFirstMsg: Boolean(extra.isFirstMsg),
     isBackgroundDom: Boolean(extra.isBackgroundDom),
     chatRole: extra.chatRole || "char",
-    chatIndex: extra.chatIndex !== undefined ? extra.chatIndex : Math.max(0, (STATE.chatMessages || []).length - 1),
+    chatIndex: extra.chatIndex !== undefined ? extra.chatIndex : (getRisuChatArray().length - 1),
     slots: { "": "" },
     positions: { ep1: memText, ep2: "", ep3: "", ep4: "" },
     user: (STATE.scenario.user || "유저").trim(),
     char: (STATE.scenario.char || "캐릭터").trim(),
-    lastmessageid: Math.max(0, (STATE.chatMessages || []).length - 1),
+    lastmessageid: getRisuChatArray().length - 1,
     rng: makeSeededRng(seed),
     _sysMemText: memText,
     _sysMemCount: sysMems.length
@@ -5373,6 +5388,7 @@ async function callAuxLLM(promptInput, opts = {}) {
       auxCallStats.lastErr = res.result;
       if (!opts.silent) showToast("⚠️ 보조모델 오류: " + String(res.result).slice(0, 70));
     }
+    if (res && res.success && res.result != null && res.message === undefined) res.message = res.result;
     updateAuxStatusBadge();
     return res;
   } catch (err) {
@@ -5436,6 +5452,87 @@ function checkLowLevelAccess(apiName = "lowLevelAccess") {
     showToast(`🔒 저수준 접근(Low Level Access)이 꺼져 있어 ${apiName} 호출이 차단되었습니다. [🎭 캐릭터]에서 켜주세요.`);
   }
   return false;
+}
+
+// Safe Public HTTPS-Only URL Validator & Dual-Tier Request Engine (Direct CORS fetch -> Bridge v1.7.0 GM_xmlhttpRequest fallback!)
+const pendingBridgeHttpReqs = new Map();
+let bridgeSupportsHttpRequest = false;
+
+function isSafeLowLevelHttpsUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || ""));
+    if (u.protocol !== "https:") return false;
+    const h = (u.hostname || "").toLowerCase();
+    if (!h || h === "localhost" || h.endsWith(".local") || h === "::1" || h === "[::1]" || h === "0.0.0.0") return false;
+    if (/^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h)) return false;
+    return true;
+  } catch { return false; }
+}
+
+function handleIncomingBridgeHttpResult(res) {
+  if (!res || !res.reqId) return;
+  const waiter = pendingBridgeHttpReqs.get(res.reqId);
+  if (!waiter) return;
+  pendingBridgeHttpReqs.delete(res.reqId);
+  clearTimeout(waiter.timer);
+  waiter.resolve(res);
+}
+
+function bridgeHttpRequest(url, opts = {}) {
+  return new Promise((resolve) => {
+    const reqId = "http_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
+    const timeoutMs = Math.min(25000, Math.max(4000, Number(opts.timeout) || 16000));
+    const timer = setTimeout(() => {
+      pendingBridgeHttpReqs.delete(reqId);
+      resolve({ status: 408, data: "", error: "Bridge HTTP timeout" });
+    }, timeoutMs);
+    pendingBridgeHttpReqs.set(reqId, { resolve, timer });
+    sendBridgeMsg("http_request", {
+      reqId,
+      url,
+      method: opts.method || "GET",
+      headers: opts.headers || undefined,
+      body: opts.body != null ? String(opts.body) : undefined,
+      timeout: timeoutMs
+    });
+  });
+}
+
+async function callLowLevelRequest(url, options = {}) {
+  if (!checkLowLevelAccess("request")) return "";
+  const cleanUrl = String(url || "").trim();
+  if (!isSafeLowLevelHttpsUrl(cleanUrl)) {
+    return JSON.stringify({ status: 403, data: "Only public https:// URLs are allowed." });
+  }
+  const opt = (options && typeof options === "object") ? options : {};
+  const method = String(opt.method || "GET").toUpperCase();
+  const safeMethod = (method === "GET" || method === "POST" || method === "HEAD") ? method : "GET";
+  const headers = (opt.headers && typeof opt.headers === "object") ? opt.headers : undefined;
+  const body = (safeMethod === "POST" && opt.body != null) ? (typeof opt.body === "string" ? opt.body : JSON.stringify(opt.body)) : undefined;
+
+  // Tier 1: Direct browser fetch (works immediately on CORS-enabled hosts like Cloudflare Pages / GitHub Raw!)
+  try {
+    const resp = await fetchWithTimeout(cleanUrl, {
+      method: safeMethod,
+      headers,
+      body,
+      mode: "cors",
+      credentials: "omit"
+    }, 15000);
+    const text = await resp.text();
+    return JSON.stringify({ status: resp.status, data: text });
+  } catch (fetchErr) {
+    // Tier 2: If CORS blocked direct fetch, fall back transparently to Tampermonkey Bridge v1.7.0 GM_xmlhttpRequest!
+    if (BRIDGE && bridgeSupportsHttpRequest) {
+      try {
+        const bRes = await bridgeHttpRequest(cleanUrl, { method: safeMethod, headers, body });
+        return JSON.stringify({ status: Number(bRes.status) || 0, data: String(bRes.data ?? "") });
+      } catch {}
+    } else if (BRIDGE && !bridgeSupportsHttpRequest) {
+      showToast("🌐 외부 파일 CORS 차단 — 브릿지 스크립트를 v1.7.0으로 업데이트하면 모든 외부 request()가 자동 통과됩니다.");
+    }
+    return JSON.stringify({ status: 0, data: String(fetchErr && fetchErr.message ? fetchErr.message : "Network error") });
+  }
 }
 
 // Local 0-cost Korean/CJK/English N-gram BM25 + Jaccard Similarity Ranker (exact RisuAI similarity() contract!)
@@ -5861,16 +5958,28 @@ end
 function getLoreBooks(id, search)
   return json.decode(getLoreBooksMain(id, search))
 end
-function loadLoreBooks(id)
-  return json.decode(loadLoreBooksMain(id))
+function getLoreBookContent(id, search)
+  local list = getLoreBooks(id, search)
+  if type(list) == "table" and list[1] and list[1].content then return tostring(list[1].content) end
+  return ""
+end
+function loadLoreBooks(id, reserve)
+  return json.decode(loadLoreBooksMain(id, reserve))
 end
 local __auxResMt = { __index = { await = function(self) return self end } }
 function string:await() return self end
+function request(id, url, options)
+  if url == nil then url = id end
+  local raw = requestMain(id, tostring(url or ""), options and json.encode(options) or nil):await()
+  if type(raw) ~= "string" or raw == "" then return nil end
+  return raw
+end
 function LLM(id, prompt, useMultimodal, options)
   if prompt == nil then prompt = id end
   local raw = LLMMain(id, json.encode(prompt), useMultimodal, options and json.encode(options) or nil):await()
   local ok, decoded = pcall(json.decode, raw)
   local tbl = (ok and type(decoded) == "table") and decoded or { success = false, result = tostring(raw or "LLM error") }
+  if tbl.result ~= nil and tbl.message == nil then tbl.message = tbl.result end
   return setmetatable(tbl, __auxResMt)
 end
 function axLLM(id, prompt, useMultimodal, options)
@@ -5878,6 +5987,7 @@ function axLLM(id, prompt, useMultimodal, options)
   local raw = axLLMMain(id, json.encode(prompt), useMultimodal, options and json.encode(options) or nil):await()
   local ok, decoded = pcall(json.decode, raw)
   local tbl = (ok and type(decoded) == "table") and decoded or { success = false, result = tostring(raw or "axLLM error") }
+  if tbl.result ~= nil and tbl.message == nil then tbl.message = tbl.result end
   return setmetatable(tbl, __auxResMt)
 end
 function simpleLLM(id, prompt)
@@ -5885,11 +5995,21 @@ function simpleLLM(id, prompt)
   local raw = simpleLLMMain(id, tostring(prompt or "")):await()
   local ok, decoded = pcall(json.decode, raw)
   local tbl = (ok and type(decoded) == "table") and decoded or { success = false, result = tostring(raw or "simpleLLM error") }
+  if tbl.result ~= nil and tbl.message == nil then tbl.message = tbl.result end
   return setmetatable(tbl, __auxResMt)
 end
-function similarity(id, source, values)
-  if values == nil and type(source) == "table" then values = source; source = id end
-  local raw = similarityMain(id, tostring(source or ""), json.encode(values or {})):await()
+function similarity(id, a, b)
+  local query, candidates
+  if type(a) == "table" and type(b) == "string" then
+    candidates, query = a, b
+  elseif type(a) == "string" and type(b) == "table" then
+    query, candidates = a, b
+  elseif b == nil and type(a) == "table" then
+    query, candidates = tostring(id or ""), a
+  else
+    query, candidates = tostring(a or ""), type(b) == "table" and b or { tostring(b or "") }
+  end
+  local raw = similarityMain(id, tostring(query or ""), json.encode(candidates or {})):await()
   local ok, decoded = pcall(json.decode, raw)
   local tbl = (ok and type(decoded) == "table") and decoded or {}
   return setmetatable(tbl, __auxResMt)
@@ -5912,6 +6032,10 @@ end
 function editChat(id, index, value)
   return setChat(id, index, value)
 end
+function getAssets(id)
+  return json.decode(getAssetsMain(id))
+end
+listAssets = getAssets
 
 -- Wrap ANY Lua entrypoint in a yieldable coroutine so even non-async(function) scripts can call axLLM/similarity/generateImage/sleep safely!
 __callRisuEntry = async(function(fnName, ...)
@@ -5950,6 +6074,10 @@ end
 
 function setStateChanged(id, name, value)
   return setChatVarChanged(id, "__" .. tostring(name), json.encode(value))
+end
+
+function deleteState(id, name)
+  setChatVar(id, "__" .. tostring(name), "")
 end
 
 callListenMain = async(function(eventType, id, value, meta)
@@ -6045,6 +6173,10 @@ async function getOrCreateLuaEntry(cacheKey, code) {
     return true;
   });
   engine.global.set("alertNormal", (_id, val) => { risuAlertNormal(val); });
+  engine.global.set("alert", (_id, val) => { risuAlertNormal(val !== undefined ? val : _id); });
+  engine.global.set("alertMd", (_id, val) => { risuAlertNormal(val !== undefined ? val : _id); });
+  engine.global.set("alertWait", (_id, val) => { showToast("⏳ " + String(val !== undefined ? val : _id)); });
+  engine.global.set("alertClear", () => {});
   engine.global.set("alertError", (_id, val) => { risuAlertError(val); });
   engine.global.set("alertInput", (_id, val, defVal) => risuAlertInput(val, defVal || ""));
   engine.global.set("alertSelectMain", (_id, msg, optsJson) => {
@@ -6053,35 +6185,61 @@ async function getOrCreateLuaEntry(cacheKey, code) {
     return risuAlertSelect(opts, msg || "");
   });
   engine.global.set("alertConfirm", (_id, val) => risuAlertConfirm(val));
-  engine.global.set("sleep", (_id, ms) => new Promise(r => setTimeout(() => r(true), Math.min(Number(ms) || 0, 10000))));
-  engine.global.set("cbs", val => evalCBS(String(val || ""), buildContext(123)));
+  engine.global.set("sleep", (a, b) => new Promise(r => setTimeout(() => r(true), Math.min(Number(b !== undefined ? b : a) || 0, 10000))));
+  engine.global.set("cbs", (a, b) => evalCBS(String((b !== undefined && b !== null) ? b : (a || "")), buildContext(123)));
   engine.global.set("logMain", val => { try { console.log("[RisuLua]", JSON.parse(val)); } catch { console.log("[RisuLua]", val); } });
-  engine.global.set("getTokens", (_id, val) => estimateTokens(String(val || "")));
-  engine.global.set("hash", (_id, val) => Array.from(sha256Ascii(String(val || ""))).map(b => b.toString(16).padStart(2, "0")).join(""));
+  engine.global.set("getTokens", (a, b) => {
+    if (b !== undefined && b !== null) return estimateTokens(String(b));
+    if (typeof a === "string" && a.startsWith("tk_")) {
+      return estimateTokens((STATE.chatMessages || []).map(m => m.raw || "").join("\n"));
+    }
+    return estimateTokens(String(a || ""));
+  });
+  engine.global.set("hash", (a, b) => {
+    const s = String((b !== undefined && b !== null) ? b : (a || ""));
+    return Array.from(sha256Ascii(s)).map(x => x.toString(16).padStart(2, "0")).join("");
+  });
+  engine.global.set("base64Encode", (a, b) => {
+    const s = String((b !== undefined && b !== null) ? b : (a || ""));
+    try { return btoa(unescape(encodeURIComponent(s))); } catch { return ""; }
+  });
+  engine.global.set("base64Decode", (a, b) => {
+    const s = String((b !== undefined && b !== null) ? b : (a || ""));
+    try { return decodeURIComponent(escape(atob(s))); } catch { return ""; }
+  });
 
   engine.global.set("getChatMain", (_id, index) => {
-    const m = (STATE.chatMessages || []).at(Number(index));
+    const arr = getRisuChatArray();
+    const idx = Number(index);
+    const m = idx < 0 ? arr.at(idx) : arr[idx];
     return JSON.stringify(m ? mapMsg(m) : null);
   });
   engine.global.set("getChatData", (_id, index) => {
-    const m = (STATE.chatMessages || []).at(Number(index));
+    const arr = getRisuChatArray();
+    const idx = Number(index);
+    const m = idx < 0 ? arr.at(idx) : arr[idx];
     return m ? (m.raw || "") : "";
   });
   engine.global.set("getChatRole", (_id, index) => {
-    const m = (STATE.chatMessages || []).at(Number(index));
+    const arr = getRisuChatArray();
+    const idx = Number(index);
+    const m = idx < 0 ? arr.at(idx) : arr[idx];
     return m ? (m.role === "user" ? "user" : "char") : "";
   });
   engine.global.set("getRecentChatsMain", (_id, count) => {
-    const arr = STATE.chatMessages || [];
+    const arr = getRisuChatArray();
     const safeCnt = Math.max(0, Math.floor(Number(count) || 0));
     return JSON.stringify(arr.slice(Math.max(0, arr.length - safeCnt)).map(mapMsg));
   });
-  engine.global.set("getFullChatMain", () => JSON.stringify((STATE.chatMessages || []).map(mapMsg)));
-  engine.global.set("getChatLength", () => (STATE.chatMessages || []).length);
+  engine.global.set("getFullChatMain", () => JSON.stringify(getRisuChatArray().map(mapMsg)));
+  engine.global.set("getChatLength", () => getRisuChatArray().length);
   engine.global.set("setChat", (_id, index, value) => {
-    const arr = STATE.chatMessages || [];
+    const arr = getRisuChatArray();
     const idx = Number(index);
-    const m = idx < 0 ? arr.at(idx) : arr[idx];
+    let m = idx < 0 ? arr.at(idx) : arr[idx];
+    if (!m && idx === -1 && STATE.chatMessages.length > 0 && STATE.chatMessages[0].isFirstMes) {
+      m = STATE.chatMessages[0];
+    }
     if (m) {
       m.raw = String(value ?? "");
       if (m.isFirstMes) {
@@ -6093,15 +6251,19 @@ async function getOrCreateLuaEntry(cacheKey, code) {
     }
   });
   engine.global.set("setChatRole", (_id, index, value) => {
-    const m = (STATE.chatMessages || []).at(Number(index));
+    const arr = getRisuChatArray();
+    const m = arr.at(Number(index));
     if (m) { m.role = value === "user" ? "user" : "model"; rt().mutated = true; }
   });
   engine.global.set("cutChat", (_id, start, end) => {
-    STATE.chatMessages = (STATE.chatMessages || []).slice(Number(start), end == null ? undefined : Number(end));
+    const arr = getRisuChatArray().slice(Number(start), end == null ? undefined : Number(end));
+    replaceRisuChatArray(arr);
     rt().mutated = true;
   });
   engine.global.set("removeChat", (_id, index) => {
-    (STATE.chatMessages || []).splice(Number(index), 1);
+    const arr = getRisuChatArray();
+    arr.splice(Number(index), 1);
+    replaceRisuChatArray(arr);
     rt().mutated = true;
   });
   engine.global.set("addChat", (_id, role, value) => {
@@ -6114,7 +6276,9 @@ async function getOrCreateLuaEntry(cacheKey, code) {
   engine.global.set("insertChat", (_id, index, role, value) => {
     const r = role === "user" ? "user" : "model";
     const text = String(value ?? "");
-    STATE.chatMessages.splice(Number(index), 0, { id: "li_" + Date.now(), role: r, raw: text, thought: "", status: "done", ts: Date.now() });
+    const arr = getRisuChatArray();
+    arr.splice(Number(index), 0, { id: "li_" + Date.now(), role: r, raw: text, thought: "", status: "done", ts: Date.now() });
+    replaceRisuChatArray(arr);
     if (r === "user") rt().addedUserMsgs.push(text);
     rt().mutated = true;
   });
@@ -6122,15 +6286,16 @@ async function getOrCreateLuaEntry(cacheKey, code) {
     try {
       const arr = JSON.parse(jsonStr);
       if (!Array.isArray(arr)) return;
-      STATE.chatMessages = arr.map((v, i) => ({
+      const mapped = arr.map((v, i) => ({
         id: v.chatId || ("fc_" + Date.now() + "_" + i),
         role: v.role === "user" ? "user" : "model",
         raw: String(v.data ?? ""),
         thought: "",
         status: "done",
-        isFirstMes: i === 0 && v.role !== "user",
+        isFirstMes: false,
         ts: v.time || Date.now()
       }));
+      replaceRisuChatArray(mapped);
       rt().mutated = true;
     } catch {}
   });
@@ -6165,6 +6330,7 @@ async function getOrCreateLuaEntry(cacheKey, code) {
     STATE.scenario.charDesc = String(desc || ""); rt().mutated = true; return true;
   });
   engine.global.set("getCharacterFirstMessage", () => STATE.scenario.firstMes || "");
+  engine.global.set("getChatFirstMessage", () => STATE.scenario.firstMes || "");
   engine.global.set("setCharacterFirstMessage", (_id, val) => {
     if (!checkLowLevelAccess("setCharacterFirstMessage")) return false;
     const s = String(val ?? "");
@@ -6176,6 +6342,7 @@ async function getOrCreateLuaEntry(cacheKey, code) {
     return true;
   });
   engine.global.set("getPersonaName", () => STATE.scenario.user || "유저");
+  engine.global.set("getUserName", () => STATE.scenario.user || "유저");
   engine.global.set("setPersonaName", (_id, val) => {
     if (!checkLowLevelAccess("setPersonaName")) return false;
     STATE.scenario.user = String(val ?? ""); rt().mutated = true; return true;
@@ -6192,6 +6359,17 @@ async function getOrCreateLuaEntry(cacheKey, code) {
   });
   engine.global.set("getCharacterImage", () => RUNTIME_ASSETS.portraitUrl || "");
   engine.global.set("getPersonaImage", () => "");
+  engine.global.set("getAsset", (_id, name) => resolveAssetUrl(String(name || "")) || "");
+  engine.global.set("getAssetsMain", () => {
+    const names = new Set();
+    for (const a of (RUNTIME_ASSETS.list || [])) if (a && a.name) names.add(a.name);
+    for (const m of (STATE.extraModules || [])) {
+      if (!m.enabled) continue;
+      const ma = MODULE_ASSETS.get(m.id);
+      if (ma && ma.list) for (const a of ma.list) if (a && a.name) names.add(a.name);
+    }
+    return JSON.stringify(Array.from(names));
+  });
   engine.global.set("getBackgroundEmbedding", () => STATE.charCard.backgroundHTML || "");
   engine.global.set("setBackgroundEmbedding", (_id, val) => {
     if (!checkLowLevelAccess("setBackgroundEmbedding")) return false;
@@ -6202,7 +6380,12 @@ async function getOrCreateLuaEntry(cacheKey, code) {
     const all = [...(STATE.localLore || []), ...(STATE.charCard.lorebook || [])];
     for (const m of (STATE.extraModules || [])) if (m.enabled && m.lorebook) all.push(...m.lorebook);
     const q = String(search ?? "");
-    const found = (q ? all.filter(b => (b.name || b.comment) === q) : all).map(b => ({
+    let matched = all;
+    if (q) {
+      matched = all.filter(b => (b.name || b.comment) === q);
+      if (!matched.length) matched = all.filter(b => Array.isArray(b.keys) && b.keys.includes(q));
+    }
+    const found = matched.map(b => ({
       comment: b.name || b.comment || "",
       key: (b.keys || []).join(", "),
       secondkey: (b.secondary_keys || []).join(", "),
@@ -6229,22 +6412,46 @@ async function getOrCreateLuaEntry(cacheKey, code) {
     STATE.localLore.push({
       id: "loc_" + Date.now() + "_" + Math.random().toString(36).slice(2, 5),
       name: String(name || "로컬 로어"),
-      keys: toArr(opt.key),
-      secondary_keys: toArr(opt.secondKey),
-      selective: Boolean(opt.secondKey),
-      constant: Boolean(opt.alwaysActive),
+      keys: toArr(opt.key ?? opt.keys),
+      secondary_keys: toArr(opt.secondKey ?? opt.secondkey ?? opt.secondary_keys),
+      selective: Boolean(opt.selective ?? opt.secondKey ?? opt.secondkey),
+      constant: Boolean(opt.alwaysActive ?? opt.constant),
       enabled: true,
-      order: Number(opt.insertOrder ?? 100),
-      use_regex: Boolean(opt.regex),
+      order: Number(opt.insertOrder ?? opt.insertorder ?? 100),
+      use_regex: Boolean(opt.regex ?? opt.useRegex),
       content: String(content || "")
     });
     rt().mutated = true;
     return true;
   });
-  engine.global.set("loadLoreBooksMain", () => {
+  engine.global.set("loadLoreBooksMain", (_id, reserve) => {
     const ctx = buildContext(123);
-    const list = [...(STATE.localLore || []), ...(STATE.charCard.lorebook || [])].filter(b => b.enabled !== false && b.constant);
-    return JSON.stringify(list.map(b => ({ role: "system", data: evalCBS(b.content || "", ctx) })));
+    const all = [...(STATE.localLore || []), ...(STATE.charCard.lorebook || [])];
+    for (const m of (STATE.extraModules || [])) if (m.enabled && m.lorebook) all.push(...m.lorebook);
+    const constList = all.filter(b => b.enabled !== false && b.constant).map(b => ({ lb: b, text: evalCBS(b.content || "", ctx) }));
+    const scanStr = typeof getChatContextScanText === "function" ? getChatContextScanText("") : (STATE.chatMessages || []).slice(-4).map(m => m.raw || "").join("\n");
+    const trigList = typeof scanTriggeredLorebooks === "function"
+      ? scanTriggeredLorebooks(scanStr).map(b => ({ lb: b, text: evalCBS(b.content || "", ctx) }))
+      : [];
+    const seenIds = new Set();
+    const merged = [];
+    const maxTok = Number(reserve) > 0 ? Number(reserve) : Infinity;
+    let usedTok = 0;
+    for (const item of [...constList, ...trigList]) {
+      const idKey = item.lb.id || (item.lb.name + ":" + item.text.slice(0, 40));
+      if (seenIds.has(idKey) || !item.text || !item.text.trim()) continue;
+      seenIds.add(idKey);
+      const t = estimateTokens(item.text);
+      if (usedTok + t > maxTok && merged.length > 0) break;
+      usedTok += t;
+      merged.push({ role: "system", data: item.text, content: item.text, comment: item.lb.name || "", key: (item.lb.keys || []).join(", ") });
+    }
+    return JSON.stringify(merged);
+  });
+  engine.global.set("requestMain", async (_id, urlText, optJson) => {
+    let opts = {};
+    try { if (optJson) opts = JSON.parse(optJson) || {}; } catch {}
+    return await callLowLevelRequest(urlText, opts);
   });
   engine.global.set("axLLMMain", async (_id, promptJson, _useMultimodal, optJson) => {
     if (!checkLowLevelAccess("axLLM")) return JSON.stringify({ success: false, result: "저수준 접근(Low Level Access)이 꺼져 있습니다." });
@@ -6376,7 +6583,7 @@ async function runRisuTrigger(mode, opts = {}) {
       for (const cond of (trigger.conditions || [])) {
         if (cond.type === "var" || cond.type === "chatindex" || cond.type === "value") {
           let v = cond.type === "var" ? getChatVarValue(cond.var, ctx)
-            : cond.type === "chatindex" ? String((STATE.chatMessages || []).length)
+            : cond.type === "chatindex" ? String(getRisuChatArray().length)
             : String(cond.var ?? "");
           const cv = evalCBS(String(cond.value ?? ""), ctx);
           v = evalCBS(String(v ?? ""), ctx);
@@ -6447,16 +6654,16 @@ async function runRisuTrigger(mode, opts = {}) {
           sVar(k, nv);
         } else if (ef.type === "modifychat") {
           const idx = Number(evalCBS(ef.index, buildContext(123)));
-          const m = (STATE.chatMessages || []).at(idx);
+          const arr = getRisuChatArray();
+          const m = idx < 0 ? arr.at(idx) : arr[idx];
           if (m) {
             m.raw = evalCBS(ef.value, buildContext(123));
-            if (m.isFirstMes) STATE.scenario.firstMes = m.raw;
             mutatedAny = true;
           }
         } else if (ef.type === "cutchat") {
           const st = Number(evalCBS(ef.start, buildContext(123)));
           const en = Number(evalCBS(ef.end, buildContext(123)));
-          STATE.chatMessages = (STATE.chatMessages || []).slice(st, en);
+          replaceRisuChatArray(getRisuChatArray().slice(st, Number.isNaN(en) ? undefined : en));
           mutatedAny = true;
         } else if (ef.type === "impersonate") {
           const val = evalCBS(ef.value, buildContext(123));
@@ -6571,10 +6778,10 @@ async function runRisuTrigger(mode, opts = {}) {
           }
         } else if (ef.type === "v2ModifyChat") {
           const idx = Number(valOf(ef.index, ef.indexType || "value"));
-          const m = (STATE.chatMessages || []).at(idx);
+          const arr = getRisuChatArray();
+          const m = idx < 0 ? arr.at(idx) : arr[idx];
           if (m) {
             m.raw = valOf(ef.value, ef.valueType || "value");
-            if (m.isFirstMes) STATE.scenario.firstMes = m.raw;
             mutatedAny = true;
           }
         } else if (ef.type === "v2RunLLM" || ef.type === "v2RunAxLLM" || ef.type === "v2SimpleLLM" || ef.type === "runLLM" || ef.type === "runAxLLM") {
@@ -6603,6 +6810,13 @@ async function runRisuTrigger(mode, opts = {}) {
             if (outVar) sVar(outVar, tag);
             if (tag) mutatedAny = true;
           }
+        } else if (ef.type === "v2Request" || ef.type === "v2Fetch") {
+          if (checkLowLevelAccess(ef.type)) {
+            const reqUrl = valOf(ef.url ?? ef.value ?? "", ef.urlType || ef.valueType || "value");
+            const outVar = evalCBS(ef.outputVar || ef.inputVar || "", buildContext(123));
+            const respJson = await callLowLevelRequest(reqUrl, { method: ef.method || "GET", body: ef.body });
+            if (outVar && respJson != null) sVar(outVar, respJson);
+          }
         } else if (ef.type === "v2ExtractRegex") {
           try {
             const src = valOf(ef.value ?? ef.source ?? "", ef.valueType || "value");
@@ -6621,12 +6835,14 @@ async function runRisuTrigger(mode, opts = {}) {
           mutatedAny = true;
         } else if (ef.type === "v2RemoveChat") {
           const idx = Number(valOf(ef.index, ef.indexType || "value"));
-          (STATE.chatMessages || []).splice(idx, 1);
+          const arr = getRisuChatArray();
+          arr.splice(idx, 1);
+          replaceRisuChatArray(arr);
           mutatedAny = true;
         } else if (ef.type === "v2CutChat") {
           const st = Number(valOf(ef.start, ef.startType || "value")) || 0;
           const en = Number(valOf(ef.end, ef.endType || "value"));
-          STATE.chatMessages = (STATE.chatMessages || []).slice(st, Number.isNaN(en) ? undefined : en);
+          replaceRisuChatArray(getRisuChatArray().slice(st, Number.isNaN(en) ? undefined : en));
           mutatedAny = true;
         } else if (ef.type === "v2SetDescription") {
           if (checkLowLevelAccess(ef.type)) { STATE.scenario.charDesc = valOf(ef.value, ef.valueType || "value"); mutatedAny = true; }
@@ -6674,7 +6890,7 @@ async function runRisuTrigger(mode, opts = {}) {
         } else if (ef.type === "v2GetFirstMessage") {
           sVar(evalCBS(ef.outputVar, buildContext(123)), STATE.scenario.firstMes || "");
         } else if (ef.type === "v2GetMessageCount") {
-          sVar(evalCBS(ef.outputVar, buildContext(123)), String((STATE.chatMessages || []).length));
+          sVar(evalCBS(ef.outputVar, buildContext(123)), String(getRisuChatArray().length));
         } else if (ef.type === "v2GetLastMessage") {
           const last = (STATE.chatMessages || []).at(-1);
           sVar(evalCBS(ef.outputVar, buildContext(123)), last ? (last.raw || "") : "");
@@ -7210,7 +7426,8 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
 
   let text = String(raw || "");
   let clicheFixes = 0, cardRxFixes = 0, assetHits = 0;
-  const ctx = buildContext(123, { isFirstMsg: isFirstMes, chatIndex: msgIdx >= 0 ? msgIdx : 0, chatRole: "char" });
+  const risuIdx = toRisuChatIndex(msgIdx, isFirstMes);
+  const ctx = buildContext(123, { isFirstMsg: isFirstMes, chatIndex: risuIdx, chatRole: "char" });
 
   // 1. External Thinking (from AIS ms-thought-chunk!) + inline <Thoughts> tags
   let thoughtsHtml = "";
@@ -7497,7 +7714,7 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
   // Async Lua listenEdit('editDisplay') pass (EXACT RisuAI order: Lua editDisplay on PRE-REGEX text -> editdisplay regexes -> CBS -> mount!)
   if (!opts.skipLuaDisplay && streamStatus !== "sending" && streamStatus !== "thinking" && STATE.aisOpts.enableLuaEngine && hasAnyLuaTrigger()) {
     const rev = (outEl.__luaRenderRev = (outEl.__luaRenderRev || 0) + 1);
-    runLuaEditDisplay(preRegexText, { index: msgIdx, isFirstMes }).then(luaOut => {
+    runLuaEditDisplay(preRegexText, { index: risuIdx, isFirstMes }).then(luaOut => {
       if (outEl.__luaRenderRev !== rev) return;
       if (typeof luaOut === "string" && luaOut !== preRegexText) {
         const afterLuaRx = runEditDisplayRegexes(luaOut).text;
@@ -7581,7 +7798,7 @@ function renderBackgroundDom() {
     });
   }
 
-  const ctx = buildContext(777, { isFirstMsg: false, isBackgroundDom: true, chatIndex: Math.max(0, (STATE.chatMessages || []).length - 1), chatRole: "char" });
+  const ctx = buildContext(777, { isFirstMsg: false, isBackgroundDom: true, chatIndex: getRisuChatArray().length - 1, chatRole: "char" });
   let text = evalCBS(combinedRaw, ctx);
 
   // Run editdisplay regexes on BackgroundDom (matching RisuAI ParseMarkdown(..., 'back')!)
@@ -7675,7 +7892,7 @@ function sendBridgeMsg(type, payload) {
     try { window.parent.postMessage({ __soakmaBridge: true, dir: "to-ais", type, payload }, "*"); } catch {}
     return;
   }
-  if (BRIDGE && !bridgeViaEvent) {
+  if (BRIDGE && !bridgeViaEvent && type !== "http_request") {
     if (type === "ping") BRIDGE.sendPing();
     else if (type === "cmd") BRIDGE.sendCommand(payload);
     else if (type === "sync_latest") {
@@ -7707,9 +7924,12 @@ function initBridgeClient() {
           sendCommand: (c) => sendBridgeMsg("cmd", c),
         };
       }
-      if (msg.type === "ready" && msg.payload && msg.payload.hb) bridgeHb = msg.payload.hb;
-      else if (msg.type === "hb") bridgeHb = msg.payload;
+      if (msg.type === "ready") {
+        if (msg.payload && msg.payload.capabilities && msg.payload.capabilities.httpRequest) bridgeSupportsHttpRequest = true;
+        if (msg.payload && msg.payload.hb) bridgeHb = msg.payload.hb;
+      } else if (msg.type === "hb") bridgeHb = msg.payload;
       else if (msg.type === "stream") handleIncomingBridgeStream(msg.payload);
+      else if (msg.type === "http_result") handleIncomingBridgeHttpResult(msg.payload);
       updateBridgeStatusUI();
     });
     try { window.parent.postMessage({ __soakmaBridge: true, dir: "to-ais", type: "hello" }, "*"); } catch {}
@@ -7731,6 +7951,7 @@ function initBridgeClient() {
         };
       }
       if (msg.type === "ready") {
+        if (msg.payload && msg.payload.capabilities && msg.payload.capabilities.httpRequest) bridgeSupportsHttpRequest = true;
         if (msg.payload && msg.payload.hb) bridgeHb = msg.payload.hb;
         if (msg.payload && msg.payload.stream) handleIncomingBridgeStream(msg.payload.stream);
         updateBridgeStatusUI();
@@ -7739,6 +7960,8 @@ function initBridgeClient() {
         updateBridgeStatusUI();
       } else if (msg.type === "stream") {
         handleIncomingBridgeStream(msg.payload);
+      } else if (msg.type === "http_result") {
+        handleIncomingBridgeHttpResult(msg.payload);
       }
     } catch {}
   });
@@ -7750,6 +7973,7 @@ function initBridgeClient() {
     if (!api || BRIDGE) return;
     bridgeViaEvent = false;
     BRIDGE = api;
+    if (api.capabilities && api.capabilities.httpRequest) bridgeSupportsHttpRequest = true;
     bridgeHb = api.getHeartbeat();
     api.onHeartbeat((hb) => { bridgeHb = hb; updateBridgeStatusUI(); });
     api.onStream((data) => handleIncomingBridgeStream(data));
@@ -9085,7 +9309,7 @@ function renderChatStream() {
       // RisuAI parity: Lua listenEdit('editDisplay') ALSO runs on user messages (e.g. Bishoujo [PMS_HS_SETUP_V2] -> compact pill)!
       if (STATE.aisOpts.enableLuaEngine && hasAnyLuaTrigger() && rawUser.trim()) {
         const rev = (body.__luaUserRev = (body.__luaUserRev || 0) + 1);
-        runLuaEditDisplay(rawUser, { index: idx, isFirstMes: false }).then(luaOut => {
+        runLuaEditDisplay(rawUser, { index: toRisuChatIndex(idx, false), isFirstMes: false }).then(luaOut => {
           if (body.__luaUserRev !== rev) return;
           if (typeof luaOut === "string" && luaOut !== rawUser) {
             body.innerHTML = "";
@@ -9252,7 +9476,7 @@ function extractCleanFirstMesForAIS() {
     : (STATE.scenario.firstMes || "");
   if (!rawSrc.trim()) return "";
 
-  const ctx = buildContext(77, { isFirstMsg: true, chatIndex: 0, chatRole: "char" });
+  const ctx = buildContext(77, { isFirstMsg: true, chatIndex: -1, chatRole: "char" });
   let txt = evalCBS(rawSrc, ctx);
 
   // Run RisuAI editprocess regexes (many cards use editprocess to strip UI menus before sending to LLM!)
@@ -9371,30 +9595,29 @@ async function sendUserTextToAIS(userText, opts = {}) {
   let cleanText = String(userText || "").trim();
   if (!cleanText) return;
 
-  // 0. Fire RisuAI Lua listenEdit('editInput') before onInput & pushing
+  // 0. Fire RisuAI Lua listenEdit('editInput') before pushing
   if (STATE.aisOpts.enableLuaEngine && hasAnyLuaTrigger()) {
     try {
-      const editedIn = await runLuaEditInput(cleanText, { index: (STATE.chatMessages || []).length });
+      const editedIn = await runLuaEditInput(cleanText, { index: getRisuChatArray().length });
       if (typeof editedIn === "string" && editedIn.trim()) cleanText = editedIn.trim();
     } catch {}
   }
 
-  // 1. Fire RisuAI onInput triggers before pushing
-  if (getAllActiveTriggers().length > 0) {
-    const inRes = await runRisuTrigger("input", { data: cleanText }).catch(() => ({ stopSending: false, mutated: false }));
-    if (inRes && inRes.stopSending) {
-      showToast("🛑 카드 트리거에 의해 전송이 중지되었습니다.");
-      return;
-    }
-  }
-
-  // 2. Push user message & fire RisuAI onStart triggers (e.g. Exit 8 movement dice / [ANOMALY:...] tag injection!)
+  // 1. Push user message FIRST (official RisuAI parity so getChat(id, getChatLength(id)-1) sees the user message in BOTH onInput and onStart!)
   let pushedUserMsg = null;
   if (!opts.skipPushUserMsg) {
     pushedUserMsg = { id: "u_" + Date.now(), role: "user", raw: cleanText, thought: "", status: "done", ts: Date.now() };
     STATE.chatMessages.push(pushedUserMsg);
   }
+
+  // 2. Fire RisuAI onInput & onStart triggers (roll back pushedUserMsg if trigger calls stopChat())
   if (getAllActiveTriggers().length > 0) {
+    const inRes = await runRisuTrigger("input", { data: cleanText }).catch(() => ({ stopSending: false, mutated: false }));
+    if (inRes && inRes.stopSending) {
+      if (pushedUserMsg) STATE.chatMessages = STATE.chatMessages.filter(m => m.id !== pushedUserMsg.id);
+      showToast("🛑 카드 트리거에 의해 전송이 중지되었습니다.");
+      return;
+    }
     const stRes = await runRisuTrigger("start", { data: cleanText }).catch(() => ({ stopSending: false, mutated: false }));
     if (stRes && stRes.stopSending) {
       if (pushedUserMsg) STATE.chatMessages = STATE.chatMessages.filter(m => m.id !== pushedUserMsg.id);
@@ -9627,7 +9850,7 @@ function handleIncomingBridgeStream(data) {
         (async () => {
           try {
             if (STATE.aisOpts.enableLuaEngine && hasAnyLuaTrigger()) {
-              const editedOut = await runLuaEditOutput(msg.raw, { index: doneIdx });
+              const editedOut = await runLuaEditOutput(msg.raw, { index: toRisuChatIndex(doneIdx, Boolean(msg.isFirstMes)) });
               if (typeof editedOut === "string" && editedOut !== msg.raw) {
                 msg.raw = editedOut;
                 if (Array.isArray(msg.swipes) && msg.swipes[msg.swipeIdx || 0]) msg.swipes[msg.swipeIdx || 0].raw = msg.raw;
