@@ -738,6 +738,12 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
 }
 .risu-dtab.active { background: var(--risu-blue); border-color: var(--risu-blue); color: #fff; }
 .risu-drawer-body { flex: 1; overflow-y: auto; padding: 10px 12px; }
+#auxActivity:not([hidden]) { display:flex; align-items:center; gap:8px; padding:6px 10px; border:1px solid var(--card-border); border-radius:12px; background:var(--card); font-size:12px; }
+#auxActivityText { flex:1; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+#auxHistory { white-space:pre-wrap; overflow-wrap:anywhere; max-height:220px; overflow:auto; font-variant-numeric:tabular-nums; }
+#auxModelRoutes:not([hidden]) { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr)); gap:8px; }
+#auxModelRoutes label { font-size:12px; min-width:0; }
+#auxModelRoutes input { margin-top:4px; font-size:12px; }
 .roster-item {
   display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 12px;
   background: var(--bg3); border: 1px solid var(--card-border); margin-bottom: 7px; cursor: pointer;
@@ -874,6 +880,11 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
         </div>
       </div>
 
+      <div id="auxActivity" hidden>
+        <span id="auxActivityText"></span>
+        <button class="chip" type="button" onclick="openStudioDrawer('tab-output');document.getElementById('auxHistory').scrollIntoView({block:'center'})">내역</button>
+        <button class="chip" type="button" onclick="cancelAuxJobs()">보조 취소</button>
+      </div>
       <!-- Pending AOS / Dice Lua User Choice Quick-Send Bar -->
       <div class="pending-choice-bar" id="pendingChoiceBar">
         <span id="pendingChoiceText" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;font-weight:700;"></span>
@@ -1303,11 +1314,11 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       </select>
 
       <div id="auxTabPanel" hidden>
-        <div class="card-desc">별도 AIS 탭에서 한 번 연결하면 요청마다 새 채팅을 열어 순서대로 실행합니다. AIS 사용 한도를 공유할 수 있습니다. 보조 탭은 열어 두세요.</div>
+        <div class="card-desc">브릿지 v1.10.0 이상에서 보조 지침을 전용 탭의 System Instructions에 넣습니다. 요청마다 빈 대화에서 실행합니다. 메인과 사용 한도를 공유할 수 있습니다.</div>
         <div class="btn-row">
           <button type="button" class="btn btn-primary" id="auxTabOpen" onclick="auxTab.open()">보조 탭 열기</button>
-          <button type="button" class="chip" id="auxTabCancel" onclick="auxTab.cancel()">대기 포함 취소</button>
-          <button type="button" class="chip" id="auxTabLeave" onclick="auxTab.leave()">연결 해제</button>
+          <button type="button" class="chip" id="auxTabCancel" onclick="cancelAuxJobs()">대기 포함 취소</button>
+          <button type="button" class="chip" id="auxTabLeave" onclick="cancelAuxJobs();auxTab.leave()">연결 해제</button>
         </div>
         <div class="card-desc" role="status" id="auxTabState" style="margin:9px 0 4px"></div>
         <div class="card-desc" id="auxTabLast" style="overflow-wrap:anywhere"></div>
@@ -1359,6 +1370,21 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       <div class="btn-row" style="margin-top:8px;">
         <button type="button" class="btn btn-secondary" onclick="testAuxLLMConnection()">🔌 보조모델 연결 테스트</button>
       </div>
+      <div id="auxToggleActions" class="btn-row" style="flex-wrap:wrap"></div>
+      <div id="auxHistory" class="card-desc" style="margin:10px 0"></div>
+      <details style="margin-top:8px">
+        <summary style="cursor:pointer;font-size:13px;font-weight:700">보조 지침 · 대화 범위 · 모델 설정</summary>
+        <label class="f-lbl" for="auxSystemNote">보조 전용 공통 지침 (선택)</label>
+        <textarea class="ctrl" id="auxSystemNote" rows="3" placeholder="카드가 보낸 시스템 지침 앞에 추가합니다." onchange="ensureAuxState().systemNote=this.value;saveState()"></textarea>
+        <label class="f-lbl" for="auxContextLimit">카드가 보낸 대화 메시지</label>
+        <select class="ctrl" id="auxContextLimit" onchange="ensureAuxState().contextLimit=Number(this.value);saveState()">
+          <option value="0">카드가 지정한 범위 유지 (기본)</option>
+          <option value="1">마지막 1개</option><option value="2">최근 2개</option>
+          <option value="4">최근 4개</option><option value="8">최근 8개</option>
+        </select>
+        <p class="card-desc">시스템 지침은 보존합니다. 카드가 하나로 묶은 긴 입력은 카드·모듈 토글에서 조절하세요. 연결 테스트와 하이파 요약에는 위 두 설정을 적용하지 않습니다.</p>
+        <div id="auxModelRoutes" hidden></div>
+      </details>
 
       <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);">
         <label class="f-lbl"><span>🎨 저수준 이미지 생성 (<code>generateImage</code>)</span></label>
@@ -1673,7 +1699,7 @@ let STATE = {
     memories: []       // { id, index, importance, pinned, title, keywords, content }
   },
   aux: {
-    mode: "gemini",    // "gemini" | "openai" | "manual" | "off"
+    mode: "ais_tab",   // "ais_tab" | "gemini" | "openai" | "manual" | "off"
     geminiKey: "",
     geminiModel: "gemini-2.5-flash-lite",
     disableThinking: true,
@@ -4339,10 +4365,13 @@ function rebuildToggleGroups() {
   for (const mod of (STATE.extraModules || [])) {
     if (!mod.enabled || !mod.customModuleToggle || !mod.customModuleToggle.trim()) continue;
     const modGroups = parseToggleDefinitionsAppend(mod.customModuleToggle, `🧩 [모듈] ${mod.name}`);
+    for(const group of modGroups)group.sourceId="mod:"+mod.id;
     parsedGroups.push(...modGroups);
   }
   if(lastCardToggleSource) {
-    parsedGroups.push(...parseToggleDefinitionsAppend(lastCardToggleSource, "🎭 [캐릭터] "+STATE.charCard.name));
+    const groups=parseToggleDefinitionsAppend(lastCardToggleSource, "🎭 [캐릭터] "+STATE.charCard.name);
+    for(const group of groups)group.sourceId="char";
+    parsedGroups.push(...groups);
   }
 }
 
@@ -5398,7 +5427,8 @@ let lastAuxNoKeyWarnAt = 0;
 const auxTab = (() => {
   const sessionKey="soakma_aux_view_v1";
   const id=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");
-  let channel="", supported=false, hb=null, lastSync=0, current=null, message="";
+  let channel="", supported=false, splitSystem=false, hb=null, lastSync=0, current=null, message="";
+  const upgrade="시스템 지침 분리에 브릿지 v1.10.0 이상이 필요합니다. 업데이트 후 AIS와 보조 탭을 다시 여세요.";
   const queue=[];
   try {channel=sessionStorage.getItem(sessionKey)||"";} catch {}
   const enabled=()=>STATE.aux?.mode==="ais_tab";
@@ -5414,22 +5444,23 @@ const auxTab = (() => {
     const state=document.getElementById("auxTabState");
     const busy=!!current;
     const online=connected();
-    const ready=online && hb.ready;
+    const ready=online && splitSystem && hb.auxSystem && hb.ready;
     const waiting=queue.length;
     const age=busy ? Math.max(0,Math.floor((Date.now()-current.ts)/1000)) : 0;
-    const stage={starting:"입력 준비",sent:"응답 대기",reset:"새 채팅 준비",thinking:"추론 중",generating:"답변 생성 중"};
+    const stage={starting:"입력 준비",system:"시스템 지침 적용",sent:"응답 대기",reset:"새 채팅 준비",thinking:"추론 중",generating:"답변 생성 중"};
     let note;
-    if (!supported) note="브릿지 v1.9.0 이상이 필요합니다. 설치한 뒤 변환기와 AIS를 새로고침하세요.";
+    if (!supported || !splitSystem) note=upgrade;
     else if (!channel) note="보조 탭을 열고 그 탭에서 ‘이 뷰어에 연결’을 누르세요.";
     else if (!lastSync || !hb) note="보조 탭 연결 대기 중 · 새 탭이 열리지 않으면 팝업 허용 여부를 확인하세요.";
     else if (hb.status==="confirm") note=hb.reason;
     else if (!online) note="보조 탭을 화면에 띄워 절전 상태를 해제하세요. 닫혔다면 새로 열어 주세요.";
+    else if (!hb.auxSystem) note=upgrade;
     else if (hb.reason) note=hb.reason;
     else note=[hb.model,stage[hb.status] || (busy?"요청 전달 중":"연결됨"),busy?age+"초":"",waiting?"대기 "+waiting+"건":""].filter(Boolean).join(" · ");
     state.textContent=note;
     status.className="badge "+(ready&&!busy?"badge-ais":"badge-warn");
     status.textContent=busy?"보조 처리 중":ready?"보조 연결됨":"보조 대기";
-    document.getElementById("auxTabOpen").disabled=!supported||busy;
+    document.getElementById("auxTabOpen").disabled=!supported||!splitSystem||busy;
     document.getElementById("auxTabOpen").textContent=channel?"보조 탭 다시 열기":"보조 탭 열기";
     document.getElementById("auxTabCancel").disabled=!busy&&!waiting;
     document.getElementById("auxTabLeave").disabled=!channel;
@@ -5460,7 +5491,7 @@ const auxTab = (() => {
     draw();
   }
   function open(){
-    if(!supported||!enabled()||current)return;
+    if(!supported||!splitSystem||!enabled()||current)return;
     leave();
     channel=id();
     try {sessionStorage.setItem(sessionKey,channel);}catch{}
@@ -5487,11 +5518,13 @@ const auxTab = (() => {
       if (!connected() || hb.reason) {
         cancel(hb?.reason||"보조 탭을 열고 연결을 확인하세요.");return;
       }
+      // Empty instructions must clear an earlier job's settings too.
+      if (!splitSystem || !hb.auxSystem) return cancel(upgrade);
       if (hb.ready) {
         current=queue.shift();
         current.ts=Date.now();
         message="";
-        send("send",{reqId:current.reqId,text:current.text});
+        send("send",{reqId:current.reqId,text:current.text,system:current.system});
       }
     }
     draw();
@@ -5511,21 +5544,23 @@ const auxTab = (() => {
     draw();
   }
   function request(system,turns){
-    if (!supported || !channel)return Promise.resolve(failed("AIS·도구에서 보조 탭을 열고 연결하세요. 브릿지 v1.9.0 이상이 필요합니다."));
+    if (!supported || !channel)return Promise.resolve(failed("AIS·도구에서 보조 탭을 열고 연결하세요. 브릿지 v1.10.0 이상이 필요합니다."));
+    if (!splitSystem)return Promise.resolve(failed(upgrade));
     if (queue.length>=12)return Promise.resolve(failed("보조 요청이 밀려 있습니다. 잠시 후 다시 시도하세요."));
     // One isolated web prompt per task. Preserve the task's own system message
     // and history, without touching the RP system drawer or full chat.
     const single=turns.length===1 && turns[0].role==="user";
-    const body=single ? turns[0].content : turns.map(t=>"["+t.role+"]\n"+t.content).join("\n\n");
-    const text=(system ? "[Instructions]\n"+system+"\n\n"+(single?"[Input]\n":"") : "")+body;
+    const text=single ? turns[0].content : turns.map(t=>"["+t.role+"]\n"+t.content).join("\n\n");
     if (!text.trim())return Promise.resolve(failed("보조 요청 내용이 비어 있습니다."));
     return new Promise(resolve=>{
-      queue.push({reqId:id(),queued:Date.now(),text,resolve});
+      queue.push({reqId:id(),queued:Date.now(),text,system,resolve});
       sync();
     });
   }
   function configure(capabilities){
+    if ((current || queue.length) && (!capabilities?.auxTab || !capabilities?.auxSystem))cancel(upgrade);
     supported=!!capabilities?.auxTab;
+    splitSystem=!!capabilities?.auxSystem;
     sync();draw();
   }
   function reportTest(text){message=text;draw();}
@@ -5541,7 +5576,7 @@ const auxTab = (() => {
 function ensureAuxState() {
   if (!STATE.aux || typeof STATE.aux !== "object") {
     STATE.aux = {
-      mode: "gemini", geminiKey: "", geminiModel: "gemini-2.5-flash-lite",
+      mode: "ais_tab", geminiKey: "", geminiModel: "gemini-2.5-flash-lite",
       disableThinking: true,
       openaiUrl: "https://api.groq.com/openai/v1/chat/completions",
       openaiKey: "", openaiModel: "llama-3.3-70b-versatile",
@@ -5602,12 +5637,14 @@ function syncAuxConfigUI() {
   const igu = document.getElementById("auxImgGenUrl"); if (igu) igu.value = aux.imgGenUrl || "";
   const igk = document.getElementById("auxImgGenKey"); if (igk) igk.value = aux.imgGenKey || "";
   const igp = document.getElementById("auxImgOpenaiPanel"); if (igp) igp.style.display = (aux.imgGenMode === "openai") ? "block" : "none";
+  syncAuxRouting(aux);
   updateAuxStatusBadge();
 }
 
 function onAuxConfigChange() {
   const aux = ensureAuxState();
   const modeEl = document.getElementById("auxModeSelect");
+  if(modeEl && modeEl.value!==aux.mode && auxJobs.size)cancelAuxJobs("보조모델 설정을 변경했습니다.");
   if (auxTab.enabled() && modeEl && modeEl.value!=="ais_tab") auxTab.leave();
   if (modeEl) aux.mode = modeEl.value;
   const gk = document.getElementById("auxGeminiKey"); if (gk) aux.geminiKey = gk.value.trim();
@@ -5625,6 +5662,8 @@ function onAuxConfigChange() {
 
 function applyAuxOpenaiPreset(kind) {
   const aux = ensureAuxState();
+  if(auxJobs.size)cancelAuxJobs("보조모델 설정을 변경했습니다.");
+  if(auxTab.enabled())auxTab.leave();
   aux.mode = "openai";
   if (kind === "groq") {
     aux.openaiUrl = "https://api.groq.com/openai/v1/chat/completions";
@@ -5653,8 +5692,8 @@ function pickDiscoveredAuxModel(val) {
   showToast(`🤖 보조 모델 선택됨: ${val}`);
 }
 
-async function fetchRankedGeminiAuxModels(key) {
-  const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`);
+async function fetchRankedGeminiAuxModels(key,signal) {
+  const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`,{signal,credentials:"omit"});
   if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
   const data = await resp.json();
   const models = (data.models || [])
@@ -5691,55 +5730,277 @@ async function discoverGeminiAuxModels() {
   }
 }
 
-function normalizeAuxMessages(promptInput) {
-  let raw = promptInput;
-  if (typeof raw === "string") {
-    const trimmed = raw.trim();
-    if ((trimmed.startsWith("[") && trimmed.endsWith("]")) || (trimmed.startsWith("{") && trimmed.endsWith("}"))) {
-      try { raw = JSON.parse(trimmed); } catch {}
-    } else if(trimmed.startsWith("<|im_start|>")) {
-      raw=trimmed.split("<|im_start|>").filter(Boolean).map(block=>{
-        const head=block.match(/^(user|system|assistant)(?:<\|im_sep\|>|\s+)/);
-        const content=block.slice(head?.[0].length||0).trim().replace(/<\|im_end\|>$/,"")
-          .replace(/<Thoughts>[\s\S]*?<\/Thoughts>/gi,"");
-        return {role:head?.[1]||"user",content};
-      });
-    }
+// Only the explicit request belongs to an auxiliary job. Never call the
+// main prompt compiler, expand CBS, or add STATE.chatMessages here.
+const axModes=["otherAx","submodel","memory","emotion","translate"];
+const auxPurposes=["model",...axModes];
+const auxPurposeLabels=["LLM · simpleLLM","기본 보조","서브 모델","기억","감정","번역"];
+const auxHistory=[], auxJobs=new Map();
+const incompatibleThinking=new Set();
+let auxTicker=null;
+function auxSourceName(src){
+  return src==="char" ? STATE.charCard?.name :
+    STATE.extraModules?.find(m=>"mod:"+m.id===src)?.name;
+}
+// A card may have already combined lore and chat into one string. Its own
+// controls are the only reliable way to reduce that input without data loss.
+function drawAuxToggleActions(){
+  const root=document.getElementById("auxToggleActions");
+  if(!root)return;
+  root.replaceChildren();
+  for(const src of new Set(auxHistory.map(r=>r.sourceId))){
+    if(!src || !parsedGroups.some(g=>g.sourceId===src))continue;
+    const button=document.createElement("button");
+    button.type="button";
+    button.className="chip";
+    button.textContent=(auxSourceName(src)||"모듈")+" 설정";
+    button.onclick=()=>{
+      document.getElementById("toggleSearch").value="";
+      activeOnlyFilter=false;
+      document.getElementById("activeOnlyBtn").classList.remove("on");
+      openStudioDrawer("tab-toggles");
+      renderToggles();
+      const groups=[...document.querySelectorAll("#toggleGroupsContainer .group-card")].filter(el=>el.dataset.sourceId===src);
+      for(const g of groups)g.classList.add("open");
+      groups[0]?.scrollIntoView({block:"start"});
+    };
+    root.appendChild(button);
   }
-  if(Array.isArray(raw?.messages))raw=raw.messages;
-  const sysParts = [];
-  const turns = [];
-  const pushItem = (roleRaw, contentRaw) => {
-    const text = String(contentRaw ?? "").trim();
-    if (!text) return;
-    const r = String(roleRaw || "user").toLowerCase();
-    if (r === "system") {
-      sysParts.push(text);
-    } else if (r === "assistant" || r === "char" || r === "model") {
-      turns.push({ role: "assistant", content: text });
-    } else {
-      turns.push({ role: "user", content: text });
-    }
-  };
-  if (Array.isArray(raw)) {
-    for (const item of raw) {
-      if (!item) continue;
-      if (typeof item === "string") pushItem("user", item);
-      else pushItem(item.role, item.content ?? item.data ?? item.text ?? "");
-    }
-  } else if (raw && typeof raw === "object") {
-    pushItem(raw.role || "user", raw.content ?? raw.data ?? raw.text ?? JSON.stringify(raw));
-  } else {
-    pushItem("user", String(raw ?? ""));
-  }
-  if (!turns.length && sysParts.length) {
-    turns.push({ role: "user", content: sysParts.join("\n\n") });
-    sysParts.length = 0;
-  }
-  return { systemText: sysParts.join("\n\n"), turns };
 }
 
-function showAuxManualModal(systemText, turns) {
+function normalizeAuxMessages(input) {
+  let raw=input;
+  if(typeof raw==="string"){
+    const s=raw.trim();
+    if(s.startsWith("<|im_start|>")){
+      raw=s.split("<|im_start|>").filter(Boolean).map(block=>{
+        const head=block.match(/^\s*(user|system|sys|assistant|char|bot|model)(?:<\|im_sep\|>|\s+)/i);
+        return {role:head?.[1]||"user",content:block.slice(head?.[0].length||0)
+          .trim().replace(/<\|im_end\|>$/,"").replace(/<Thoughts>[\s\S]*?<\/Thoughts>/gi,"")};
+      });
+    } else if(s.startsWith("[") || s.startsWith("{")){
+      try {
+        const parsed=JSON.parse(s);
+        if(Array.isArray(parsed?.messages) || parsed?.role || (Array.isArray(parsed) &&
+          parsed.length && parsed.every(m=>typeof m==="string" || m?.role)))raw=parsed;
+      } catch {}
+    }
+  }
+  const system=[], turns=[];
+  const contentOf=value=>{
+    if(Array.isArray(value))return value.map(v=>typeof v==="string" ? v : v?.text??"").join("\n");
+    if(typeof value==="object" && value)return JSON.stringify(value);
+    return String(value??"");
+  };
+  if(Array.isArray(raw?.messages)){
+    if(typeof raw.system==="string" && raw.system.trim())system.push(raw.system.trim());
+    raw=raw.messages;
+  }
+  for(const item of Array.isArray(raw)?raw:[raw]){
+    if(item==null)continue;
+    const role=String(item.role||"user").trim().toLowerCase();
+    const content=contentOf(item.content??item.data??item.text??item).trim();
+    if(!content)continue;
+    if(role==="system" || role==="sys")system.push(content);
+    else turns.push({role:["assistant","char","bot","model"].includes(role)?"assistant":"user",content});
+  }
+  // An AIS web run requires a non-empty input, even for a system-only job.
+  if(!turns.length && system.length)turns.push({role:"user",content:"Continue."});
+  return {systemText:system.join("\n\n"),turns};
+}
+
+function syncAuxRouting(aux){
+  const direct=["gemini","openai"].includes(aux.mode);
+  const grid=document.getElementById("auxModelRoutes");
+  grid.hidden=!direct;
+  if(!grid.childElementCount){
+    auxPurposes.forEach((mode,i)=>{
+      const label=document.createElement("label"),input=document.createElement("input");
+      label.textContent=auxPurposeLabels[i];
+      input.className="ctrl";
+      input.placeholder="기본 모델 사용";
+      input.dataset.purpose=mode;
+      input.onchange=()=>{
+        const config=ensureAuxState();
+        config.routes??={};
+        (config.routes[config.mode]??={})[mode]=input.value.trim();
+        saveState();
+      };
+      label.appendChild(input);grid.appendChild(label);
+    });
+  }
+  for(const el of grid.querySelectorAll("input"))el.value=aux.routes?.[aux.mode]?.[el.dataset.purpose]||"";
+  document.getElementById("auxSystemNote").value=aux.systemNote||"";
+  document.getElementById("auxContextLimit").value=String(aux.contextLimit||0);
+  drawAuxToggleActions();
+  drawAuxActivity();
+}
+
+function drawAuxActivity(){
+  const bar=document.getElementById("auxActivity");
+  const log=document.getElementById("auxHistory");
+  if(!bar || !log)return;
+  const active=[...auxJobs.values()].filter(j=>!j.controller.signal.aborted);
+  const first=active[0]?.info;
+  bar.hidden=!first;
+  const seconds=r=>((r.elapsedMs??Math.max(0,performance.now()-r.start))/1000).toFixed(1)+"초";
+  if(first){
+    const extra=active.length>1?" 외 "+(active.length-1)+"건":"";
+    document.getElementById("auxActivityText").textContent="보조 AI · "+first.stage+" · "+seconds(first)+extra;
+    if(!auxTicker)auxTicker=setInterval(drawAuxActivity,1000);
+  }else if(auxTicker){clearInterval(auxTicker);auxTicker=null;}
+  log.textContent=auxHistory.length ? auxHistory.map(r=>{
+    const counts="지침 "+r.systemChars.toLocaleString()+"자 · 입력 "+r.inputChars.toLocaleString()+"자 ("+r.rows+"개)";
+    return r.stage+" · "+r.source+" · "+r.mode+" · "+r.backend+"\n"+counts+
+      (r.omitted?" · 제외 "+r.omitted+"개":"")+" · "+seconds(r)+" · "+r.status+(r.joined?" · 중복 합침 "+r.joined+"건":"");
+  }).join("\n\n") : "아직 이 채팅방에서 보조 요청이 없습니다.";
+}
+
+function cancelAuxJobs(reason="보조 요청을 취소했습니다."){
+  if(outputInFlight)outputInFlight.canceled=true;
+  for(const job of auxJobs.values())job.controller.abort(reason);
+  auxJobs.clear();
+  auxTab.cancel(reason);
+  drawAuxActivity();
+}
+function auxFailure(reason){
+  const text=String(reason||"보조 요청 실패");
+  return {success:false,result:text,message:text};
+}
+
+// Retain counts and timing only. In-flight sharing ends before the promise
+// resolves, so a script's deliberate retry (including JSON repair) is fresh.
+async function callAuxLLM(input, opts={}){
+  if(outputInFlight?.generation===luaCalls && outputInFlight.canceled && !opts.utility)
+    return auxFailure("이 턴의 보조 요청이 취소되었습니다.");
+  const aux=ensureAuxState(), transport=aux.mode||"gemini";
+  const mode=auxPurposes.includes(opts.mode)?opts.mode:"otherAx";
+  const provider=!opts.skipProvider && !["off","ais_tab"].includes(transport) && plugins.provider();
+  const backend=provider?"plugin":transport;
+  const sourceId=opts.sourceId;
+  const stages=["input","output","start","onButtonClick","onFormSubmit","editInput","editOutput","editRequest","request"];
+  const stage=opts.api && !stages.includes(opts.stage) ? "manual" : opts.stage||"직접 요청";
+  const source=opts.api ? (auxSourceName(sourceId)||"기본 모듈")+" · "+opts.api : opts.source||"뷰어";
+  let {systemText,turns}=normalizeAuxMessages(input);
+  if(!turns.length)return auxFailure("보조 요청 내용이 비어 있습니다.");
+  if(!opts.utility && aux.systemNote?.trim())systemText=[aux.systemNote.trim(),systemText].filter(Boolean).join("\n\n");
+  const limit=Number(aux.contextLimit);
+  const omitted=!opts.utility && Number.isInteger(limit) && limit>0 ? Math.max(0,turns.length-limit) : 0;
+  if(omitted)turns=turns.slice(omitted);
+  const override=aux.routes?.[transport]?.[mode];
+  const model=override || (transport==="gemini"?aux.geminiModel:aux.openaiModel);
+  const params={mode,model,override:!!override,streaming:opts.streaming===true,
+    maxTokens:opts.maxTokens??opts.max_tokens??aux.maxTokens,
+    temperature:opts.temperature??aux.temperature};
+  const key=JSON.stringify([backend,stage,sourceId,source,params,systemText,turns]);
+  const shared=auxJobs.get(key);
+  if(shared){
+    shared.info.joined++;
+    return shared.promise;
+  }
+  const info={backend,stage,sourceId,source,mode,start:performance.now(),rows:turns.length,omitted,
+    joined:0,systemChars:systemText.length,inputChars:turns.reduce((n,t)=>n+t.content.length,0),status:"처리 중"};
+  auxHistory.unshift(info);
+  if(auxHistory.length>8)auxHistory.pop();
+  drawAuxToggleActions();
+  const controller=new AbortController(),signal=controller.signal;
+  const job={info,controller};
+  auxJobs.set(key,job);
+  const perform=async()=>{
+    if(signal.aborted)return auxFailure(signal.reason);
+    if(provider)return provider([...(systemText?[{role:"system",content:systemText}]:[]),...turns],params);
+    if(transport==="ais_tab")return auxTab.request(systemText,turns);
+    if(transport==="manual")return showAuxManualModal(systemText,turns,signal);
+    if(transport==="off")return auxFailure("보조모델이 꺼져 있습니다. AIS·도구에서 켜주세요.");
+    if(transport==="gemini" && !aux.geminiKey?.trim())return auxFailure("Gemini API 키를 입력하거나 AIS 보조 전용 탭을 선택하세요.");
+    if(transport==="openai" && !aux.openaiUrl?.trim())return auxFailure("OpenAI 호환 Endpoint URL이 비어 있습니다.");
+    const direct=transport==="gemini"?callAuxGeminiDirect:transport==="openai"?callAuxOpenAIDirect:null;
+    if(!direct)return auxFailure("지원하지 않는 보조모델입니다.");
+    return direct(systemText,turns,aux,{...params,signal});
+  };
+  const timeout=backend==="gemini" && aux.disableThinking===false ? 90000 : 45000;
+  const timer=["gemini","openai"].includes(backend) ?
+    setTimeout(()=>controller.abort("보조 API 응답 시간 초과 ("+(timeout/1000)+"초)"),timeout) : null;
+  const canceled=new Promise(resolve=>signal.addEventListener("abort",()=>resolve(auxFailure(signal.reason)),{once:true}));
+  job.promise=Promise.race([Promise.resolve().then(perform),canceled]).catch(e=>auxFailure(e?.message))
+    .then(res=>{
+      const result=signal.aborted?auxFailure(signal.reason):res;
+      info.elapsedMs=Math.round(performance.now()-info.start);
+      const ok=!!result?.success && !!String(result.result??"").trim();
+      const text=String(result?.result||"보조 응답이 비어 있습니다.");
+      const http=text.match(/HTTP \d{3}/)?.[0];
+      info.status=ok?"완료":http||(/시간 초과/.test(text)?"시간 초과":signal.aborted?"취소":"실패");
+      if(auxJobs.get(key)===job){
+        auxCallStats.lastMs=info.elapsedMs;
+        auxCallStats.lastErr=ok?"":text;
+        if(ok)auxCallStats.count++;
+        if(!ok && !opts.silent && (!signal.aborted || info.status==="시간 초과") && Date.now()-lastAuxNoKeyWarnAt>3000){
+          lastAuxNoKeyWarnAt=Date.now();
+          showToast("⚠️ "+text.slice(0,100));
+        }
+      }
+      return {success:ok,result:text,message:text};
+    }).finally(()=>{
+      clearTimeout(timer);
+      if(auxJobs.get(key)===job)auxJobs.delete(key);
+      drawAuxActivity();updateAuxStatusBadge();
+    });
+  drawAuxActivity();
+  return job.promise;
+}
+
+// Direct providers may return SSE even though a Lua callback expects one
+// complete string. Never feed thought-only or truncated events to the card.
+async function readAuxCompletion(resp,gemini){
+  const streaming=/text\/event-stream/i.test(resp.headers?.get?.("content-type")||"");
+  let text="",finish="",end=false;
+  const append=data=>{
+    if(data.error)throw Error(String(data.error.message||"보조 응답 오류").slice(0,140));
+    if(gemini){
+      const c=data.candidates?.[0];
+      finish=c?.finishReason||data.promptFeedback?.blockReason||finish;
+      for(const p of c?.content?.parts||[])if(!p.thought && typeof p.text==="string")text+=p.text;
+    }else{
+      const c=data.choices?.[0];
+      finish=c?.finish_reason||finish;
+      const chunk=c?.delta?.content??c?.message?.content;
+      if(typeof chunk==="string")text+=chunk;
+    }
+  };
+  if(!streaming)append(await resp.json());
+  else {
+    const reader=resp.body.getReader(),decoder=new TextDecoder();
+    let pending="";
+    try {
+      while(!end){
+        const {value,done}=await reader.read();
+        pending+=decoder.decode(value,{stream:!done});
+        const lines=pending.split(/\r?\n/);
+        pending=done?"":lines.pop();
+        for(const line of lines){
+          if(!line.startsWith("data:"))continue;
+          const chunk=line.slice(5).trim();
+          if(chunk==="[DONE]"){end=true;break;}
+          if(chunk)append(JSON.parse(chunk));
+        }
+        if(done)break;
+      }
+    } finally { await reader.cancel().catch(()=>{}); }
+    if(!end && !finish)return auxFailure("보조 응답 스트림이 중간에 끊겼습니다.");
+  }
+  if(/^(length|MAX_TOKENS)$/i.test(finish))return auxFailure("보조 출력 한도에 도달했습니다. 답변 길이를 늘려 주세요.");
+  if(!text.trim())return auxFailure("보조 응답이 비어 있습니다 ("+(finish||"empty")+").");
+  return {success:true,result:text.trim()};
+}
+
+function auxHttpFailure(resp,body){
+  if(resp.status!==429)return auxFailure(parseApiErrMessage(body,resp.status));
+  const retry=Number(resp.headers?.get?.("retry-after"));
+  return auxFailure("HTTP 429 · 요청 한도에 도달했습니다."+(retry>0?" "+retry+"초 후 다시 시도하세요.":" 잠시 뒤 다시 시도하세요."));
+}
+
+
+function showAuxManualModal(systemText, turns, signal) {
   return new Promise(resolve => {
     const root = document.getElementById("risuModalRoot");
     if (!root) { resolve({ success: false, result: "모달 루트 없음" }); return; }
@@ -5785,6 +6046,7 @@ function showAuxManualModal(systemText, turns) {
     const acts = document.createElement("div");
     acts.className = "risu-modal-actions";
     const closeWith = res => { try { bd.remove(); } catch {} resolve(res); };
+    signal?.addEventListener("abort",()=>closeWith(auxFailure(signal.reason)),{once:true});
     const bSkip = document.createElement("button");
     bSkip.type = "button"; bSkip.className = "chip"; bSkip.textContent = "건너뛰기";
     bSkip.onclick = () => closeWith({ success: false, result: "사용자가 보조모델 호출을 건너뛰었습니다." });
@@ -5823,7 +6085,7 @@ async function fetchWithTimeout(url, init, timeoutMs = 40000) {
 
 async function callAuxGeminiDirect(systemText, turns, aux, opts = {}) {
   const key = (aux.geminiKey || "").trim();
-  let model = (aux.geminiModel || "gemini-2.5-flash-lite").trim();
+  let model = (opts.model || aux.geminiModel || "gemini-2.5-flash-lite").trim();
 
   // Merge consecutive same-role turns so Gemini never rejects alternating-turn rules
   const contents = [];
@@ -5859,38 +6121,29 @@ async function callAuxGeminiDirect(systemText, turns, aux, opts = {}) {
     return payload;
   };
 
-  let useThink = aux.disableThinking !== false;
+  let useThink = aux.disableThinking !== false && !incompatibleThinking.has(model);
   let tried404Fallback = false;
   for (let attempt = 0; attempt < 3; attempt++) {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
-    const resp = await fetchWithTimeout(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(makePayload(useThink))
-    }, aux.disableThinking === false ? 90000 : 40000);
-    if (resp.ok) {
-      const data = await resp.json();
-      const cand = data && data.candidates && data.candidates[0];
-      const parts = (cand && cand.content && cand.content.parts) || [];
-      const text = parts.filter(p => !p.thought && typeof p.text === "string").map(p => p.text).join("").trim()
-        || parts.map(p => p.text || "").join("").trim();
-      if (!text) {
-        const reason = cand?.finishReason || data?.promptFeedback?.blockReason || "empty";
-        return { success: false, result: `Gemini 보조모델 응답 비어있음 (${reason})` };
-      }
-      return { success: true, result: text };
-    }
+    const action=opts.streaming?"streamGenerateContent?alt=sse&":"generateContent?";
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:${action}key=${encodeURIComponent(key)}`;
+    const resp = await fetch(url, {
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify(makePayload(useThink)), signal:opts.signal, credentials:"omit"
+    });
+    if(resp.ok)return readAuxCompletion(resp,true);
     const errText = await resp.text().catch(() => "");
     // Auto-retry without thinkingConfig if model does not accept that field
     if (resp.status === 400 && useThink && /thinking/i.test(errText)) {
+      incompatibleThinking.add(model);
       useThink = false;
       continue;
     }
     // Auto-recover from 404 deprecated/unavailable model by discovering an active Flash model!
-    if (resp.status === 404 && !tried404Fallback) {
+    if (resp.status === 404 && !tried404Fallback && !opts.override) {
       tried404Fallback = true;
       try {
-        const discovered = await fetchRankedGeminiAuxModels(key);
+        const discovered = await fetchRankedGeminiAuxModels(key,opts.signal);
+        if(opts.signal?.aborted)return auxFailure(opts.signal.reason);
         const alt = discovered.find(m => m !== model && /flash/i.test(m)) || discovered.find(m => m !== model);
         if (alt) {
           model = alt;
@@ -5903,12 +6156,7 @@ async function callAuxGeminiDirect(systemText, turns, aux, opts = {}) {
         }
       } catch {}
     }
-    // Single polite retry on 429 rate limit
-    if (resp.status === 429 && attempt === 0) {
-      await new Promise(r => setTimeout(r, 2200));
-      continue;
-    }
-    return { success: false, result: "Gemini " + parseApiErrMessage(errText, resp.status) };
+    return auxHttpFailure(resp,errText);
   }
   return { success: false, result: "Gemini 보조모델 요청 실패" };
 }
@@ -5916,7 +6164,7 @@ async function callAuxGeminiDirect(systemText, turns, aux, opts = {}) {
 async function callAuxOpenAIDirect(systemText, turns, aux, opts = {}) {
   const url = (aux.openaiUrl || "").trim();
   const key = (aux.openaiKey || "").trim();
-  const model = (aux.openaiModel || "llama-3.3-70b-versatile").trim();
+  const model = (opts.model || aux.openaiModel || "llama-3.3-70b-versatile").trim();
   const messages = [];
   if (systemText) messages.push({ role: "system", content: systemText });
   for (const t of turns) messages.push({ role: t.role === "assistant" ? "assistant" : "user", content: t.content });
@@ -5925,77 +6173,20 @@ async function callAuxOpenAIDirect(systemText, turns, aux, opts = {}) {
   if (key) headers["Authorization"] = "Bearer " + key;
   const resp = await fetch(url, {
     method: "POST",
-    headers,
+    headers, signal:opts.signal, credentials:"omit",
     body: JSON.stringify({
       model,
       messages,
+      ...(opts.streaming ? {stream:true} : {}),
       temperature: Number(opts.temperature ?? aux.temperature ?? 0.35),
       max_tokens: Number(opts.maxTokens ?? aux.maxTokens ?? 2048)
     })
   });
   if (!resp.ok) {
     const errText = await resp.text().catch(() => "");
-    return { success: false, result: `OpenAI 호환 HTTP ${resp.status}: ${errText.slice(0, 180)}` };
+    return auxHttpFailure(resp,errText);
   }
-  const data = await resp.json();
-  const text = String(data?.choices?.[0]?.message?.content || "").trim();
-  if (!text) return { success: false, result: "보조모델 응답이 비어 있습니다." };
-  return { success: true, result: text };
-}
-
-async function callAuxLLM(promptInput, opts = {}) {
-  const provider = !auxTab.enabled() && !opts.skipProvider && plugins.provider();
-  if (provider) {
-    const {systemText,turns} = normalizeAuxMessages(promptInput);
-    try { return await provider([...(systemText?[{role:"system",content:systemText}]:[]), ...turns.map(t=>({role:t.role==="model"?"assistant":t.role,content:t.content??t.text}))]); }
-    catch(e){ return { success:false,result:e.message }; }
-  }
-  const aux = ensureAuxState();
-  const mode = aux.mode || "gemini";
-  if (mode === "off") {
-    return { success: false, result: "보조모델(axLLM)이 꺼져 있습니다. [⚙️ AIS·도구]에서 켜주세요." };
-  }
-  const { systemText, turns } = normalizeAuxMessages(promptInput);
-  if (mode === "manual") {
-    return await showAuxManualModal(systemText, turns);
-  }
-  if (mode === "gemini" && !(aux.geminiKey || "").trim()) {
-    if (Date.now() - lastAuxNoKeyWarnAt > 6000) {
-      lastAuxNoKeyWarnAt = Date.now();
-      showToast("⚠️ 보조모델(axLLM) 키 미설정 — [⚙️ AIS·도구]에서 무료 Gemini 키를 넣거나 수동 팝업을 선택하세요.");
-    }
-    return { success: false, result: "Google AI Studio 무료 API 키가 설정되지 않았습니다." };
-  }
-  if (mode === "openai" && !(aux.openaiUrl || "").trim()) {
-    return { success: false, result: "OpenAI 호환 Endpoint URL이 비어 있습니다." };
-  }
-
-  const t0 = performance.now();
-  if (!opts.silent) showToast("🤖 보조모델 실행 중...");
-  try {
-    const res = mode === "ais_tab" ? await auxTab.request(systemText,turns) : mode === "gemini"
-      ? await callAuxGeminiDirect(systemText, turns, aux, opts)
-      : await callAuxOpenAIDirect(systemText, turns, aux, opts);
-    const ms = Math.round(performance.now() - t0);
-    if (res.success) {
-      auxCallStats.count++;
-      auxCallStats.lastMs = ms;
-      auxCallStats.lastErr = "";
-      if (!opts.silent) showToast(`🤖 보조모델 완료 (${(ms / 1000).toFixed(1)}s)`);
-    } else {
-      auxCallStats.lastErr = res.result;
-      if (!opts.silent) showToast("⚠️ 보조모델 오류: " + String(res.result).slice(0, 70));
-    }
-    if (res && res.success && res.result != null && res.message === undefined) res.message = res.result;
-    updateAuxStatusBadge();
-    return res;
-  } catch (err) {
-    const msg = err && err.message ? err.message : String(err);
-    auxCallStats.lastErr = msg;
-    updateAuxStatusBadge();
-    if (!opts.silent) showToast("❌ 보조모델 연결 오류: " + msg.slice(0, 70));
-    return { success: false, result: msg };
-  }
+  return readAuxCompletion(resp,false);
 }
 
 async function testAuxLLMConnection() {
@@ -6003,7 +6194,7 @@ async function testAuxLLMConnection() {
   const res = await callAuxLLM([
     { role: "system", content: "You are a connectivity test endpoint. Reply with exactly: OK" },
     { role: "user", content: "Ping" }
-  ], { maxTokens: 32, temperature: 0, silent: true });
+  ], { maxTokens: 32, temperature: 0, silent: true, stage:"연결 테스트",utility:true });
   if (web && auxTab.enabled()) {
     const note=!res.success ? "연결 테스트 실패 · "+res.result :
       /^OK[.!]?$/i.test(res.result.trim()) ? `연결 테스트 성공 · OK (${(auxCallStats.lastMs/1000).toFixed(1)}초)` :
@@ -6037,7 +6228,7 @@ async function autoSummarizeHypaWithAux() {
   const btn = document.getElementById("btnAutoHypaAux");
   if (btn) btn.disabled = true;
   try {
-    const res = await callAuxLLM(prompt, { maxTokens: 1200, temperature: 0.25 });
+    const res = await callAuxLLM(prompt, { maxTokens: 1200, temperature: 0.25, mode:"memory", stage:"하이파 요약",utility:true });
     if (res.success && res.result) {
       const box = document.getElementById("hypaImportBox");
       if (box) box.value = res.result;
@@ -6383,10 +6574,18 @@ function setLuaBadgeState(state, detail = "") {
 
 function resetLuaEngines() {
   cancelLuaRefresh();
+  if(auxJobs.size)cancelAuxJobs("채팅방이나 카드가 바뀌었습니다.");
+  auxHistory.length=0;
+  drawAuxToggleActions();
+  lastReceivedAnswer=null;
+  preparingTurn=null;
+  drawAuxActivity();
   luaCalls = new Map();
   historySnapshot=null;
   resetCardBgm();
   for (const entry of luaEngineCache.values()) {
+    // Wasmoon still holds a continuation while a hook is yielding.
+    if(entry.running){entry.retired=true;continue;}
     try { entry.engine && entry.engine.global && entry.engine.global.close(); } catch {}
   }
   luaEngineCache.clear();
@@ -6576,8 +6775,14 @@ local function coroutineWrapper(callback, immediate)
         if coroutine.status(co) == "dead" then return resolve(val) end
         if val ~= nil and (type(val) == "userdata" or type(val) == "table") and val.next ~= nil then
           val:next(
-            function(res) step(coroutine.resume(co, res)) end,
-            function(err) step(coroutine.resume(co, nil, err)) end
+            function(res)
+              if not __sameRisuSession() then return resolve(nil) end
+              step(coroutine.resume(co, res))
+            end,
+            function(err)
+              if not __sameRisuSession() then return resolve(nil) end
+              step(coroutine.resume(co, nil, err))
+            end
           )
         else
           step(coroutine.resume(co, val))
@@ -6867,6 +7072,7 @@ async function getOrCreateLuaEntry(cacheKey, code, accessPath = []) {
   const allowLua = name=>checkLowLevelAccess(name,entry.accessPath);
   const mapMsg = m => ({ role: m.role === "user" ? "user" : "char", data: m.raw || "", time: m.ts || 0, chatId: m.id || "" });
 
+  engine.global.set("__sameRisuSession",()=>generation===luaCalls);
   engine.global.set("__registerEditListener", etype => editListeners.add(String(etype)));
   // Most Lua reads are plain chat keys. The toggle fallback does not need a
   // full CBS context (all global variables, memory search, and chat scans).
@@ -7196,28 +7402,21 @@ async function getOrCreateLuaEntry(cacheKey, code, accessPath = []) {
     try { if (optJson) opts = JSON.parse(optJson) || {}; } catch {}
     return await callLowLevelRequest(urlText, opts);
   });
-  engine.global.set("axLLMMain", async (_id, promptJson, _useMultimodal, optJson) => {
-    if (!allowLua("axLLM")) return JSON.stringify({ success: false, result: "저수준 접근(Low Level Access)이 꺼져 있습니다." });
-    let opts = {};
-    try { if (optJson) opts = JSON.parse(optJson) || {}; } catch {}
-    const res = await callAuxLLM(JSON.parse(promptJson), opts);
-    if (res.success) rt().mutated = true;
-    return JSON.stringify(res);
-  });
-  engine.global.set("LLMMain", async (_id, promptJson, _useMultimodal, optJson) => {
-    if (!allowLua("LLM")) return JSON.stringify({ success: false, result: "저수준 접근(Low Level Access)이 꺼져 있습니다." });
-    let opts = {};
-    try { if (optJson) opts = JSON.parse(optJson) || {}; } catch {}
-    const res = await callAuxLLM(JSON.parse(promptJson), opts);
-    if (res.success) rt().mutated = true;
-    return JSON.stringify(res);
-  });
-  engine.global.set("simpleLLMMain", async (_id, promptText) => {
-    if (!allowLua("simpleLLM")) return JSON.stringify({ success: false, result: "저수준 접근(Low Level Access)이 꺼져 있습니다." });
-    const res = await callAuxLLM(String(promptText ?? ""));
-    if (res.success) rt().mutated = true;
-    return JSON.stringify(res);
-  });
+  for(const api of ["axLLM","LLM","simpleLLM"]){
+    engine.global.set(api+"Main",async (_id,raw,_multimodal,optJson)=>{
+      if(entry.mode==="editDisplay" || !entry.mode)
+        return JSON.stringify(auxFailure("화면 표시 중에는 보조 AI를 호출하지 않습니다."));
+      if(!allowLua(api))return JSON.stringify(auxFailure("저수준 접근(Low Level Access)이 꺼져 있습니다."));
+      const options=optJson ? JSON.parse(optJson) : {};
+      const mode=api==="axLLM" ? options?.mode??"otherAx" : "model";
+      if(api==="axLLM" && !axModes.includes(mode))return JSON.stringify(auxFailure("Error: Invalid axLLM mode: "+mode));
+      // simpleLLM takes a literal string, even when it looks like JSON.
+      const prompt=api==="simpleLLM" ? [{role:"user",content:String(raw??"")}] : JSON.parse(raw);
+      const res=await callAuxLLM(prompt,{mode,stage:entry.mode,sourceId:entry.accessPath.at(-1),api,
+        temperature:options?.temperature,maxTokens:options?.maxTokens??options?.max_tokens,streaming:options?.streaming});
+      return JSON.stringify(res);
+    });
+  }
   engine.global.set("similarityMain", async (_id, sourceText, valuesJson) => {
     if (!allowLua("similarity")) return "[]";
     let arr = [];
@@ -7302,7 +7501,8 @@ async function invokeLuaScript(cacheKey, code, opts) {
   const entry = await getOrCreateLuaEntry(cacheKey, code, opts.accessPath);
   if (!entry || generation!==luaCalls) return { res: opts.data, mutated: false, stopSending: false, triggerAiPrompt: false, addedUserMsgs: [] };
   entry.runtime = { mutated: false, reloadDisplay: false, stopSending: false, triggerAiPrompt: false, addedUserMsgs: [] };
-  const mode = opts.mode || "manual";
+  const mode = entry.mode = opts.mode || "manual";
+  entry.running=true;
   const accessKey = "tk_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
   let res = opts.data;
 
@@ -7346,8 +7546,12 @@ async function invokeLuaScript(cacheKey, code, opts) {
     }
     if (res === false) entry.runtime.stopSending = true;
   } catch (err) {
-    console.warn(`[RisuLua] Error in ${mode}:`, err);
+    if(generation===luaCalls)console.warn(`[RisuLua] Error in ${mode}:`, err);
+  } finally {
+    entry.running=false;
+    if(entry.retired)try{entry.engine.global.close();}catch{}
   }
+  if(generation!==luaCalls)return {res:opts.data,addedUserMsgs:[]};
   return {
     res,
     mutated: entry.runtime.mutated || entry.runtime.reloadDisplay,
@@ -7579,6 +7783,7 @@ async function runRisuTrigger(mode, opts = {}) {
   const triggers = getAllActiveTriggers();
   if (!triggers.length) return { matched: false, mutated: false, stopSending: false, triggerAiPrompt: false, addedUserMsgs: [] };
 
+  const generation=luaCalls;
   const prevTrigId = currentActiveTriggerId;
   if (opts.triggerId !== undefined) currentActiveTriggerId = opts.triggerId;
 
@@ -7592,6 +7797,7 @@ async function runRisuTrigger(mode, opts = {}) {
 
   try {
     for (let ti = 0; ti < triggers.length; ti++) {
+      if(generation!==luaCalls)break;
       const trigger = triggers[ti];
       const accessPath = [...(opts.accessPath || []), trigger._src];
       const effects = Array.isArray(trigger.effect) ? trigger.effect : [];
@@ -7652,6 +7858,7 @@ async function runRisuTrigger(mode, opts = {}) {
       };
       const gVar = k => localFor(k)?.value ?? getChatVarValue(k,ctx);
       const sVar = (k, val) => {
+        if(generation!==luaCalls)return;
         const sv = (val === null || val === undefined) ? "null" : String(val);
         if (localFor(k)) {localFor(k).value=sv;return;}
         if(scoped){temporary[k]=sv;return;}
@@ -7666,6 +7873,7 @@ async function runRisuTrigger(mode, opts = {}) {
       let steps=0;
 
       for (let ei = 0; ei < effects.length; ei++) {
+        if(generation!==luaCalls)break;
         const ef = effects[ei];
         if (typeof ef?.type!=="string") continue;
         if(++steps>100000)break;
@@ -7825,8 +8033,11 @@ async function runRisuTrigger(mode, opts = {}) {
           if (checkLowLevelAccess(ef.type,accessPath)) {
             const pText = valOf(ef.value ?? ef.prompt ?? "", ef.valueType || "value");
             const outVar = valOf(ef.outputVar || ef.inputVar || ef.var || "");
-            const llmRes = await callAuxLLM(pText);
-            if (outVar) sVar(outVar, llmRes.success ? llmRes.result : ef.type==="v2RunLLM"?"null":"");
+            const purpose=ef.model==="submodel"?"submodel":ef.type.endsWith("AxLLM")?"otherAx":"model";
+            const llmRes = await callAuxLLM(pText,{mode:purpose,stage:mode,streaming:ef.streaming,
+              sourceId:trigger._src,api:ef.type});
+            if(generation!==luaCalls)break;
+            if (outVar) sVar(outVar, llmRes.success ? llmRes.result : ef.type==="v2RunLLM"?"null":ef.type==="runLLM"?"Error: "+llmRes.result:"");
           }
         } else if (ef.type === "v2CheckSimilarity" || ef.type === "checkSimilarity") {
           if (checkLowLevelAccess(ef.type,accessPath)) {
@@ -7953,11 +8164,13 @@ async function runRisuTrigger(mode, opts = {}) {
 
 async function runLuaButtonOrForm(kind, eventKey, meta = {}) {
   if (!STATE.aisOpts.enableLuaEngine) return { mutated: false };
+  const generation=luaCalls;
   const triggers = getAllActiveTriggers();
   const mode = kind === "form" ? "onFormSubmit" : "onButtonClick";
   let mutated = false, triggerAiPrompt = false;
   const addedUserMsgs = [];
   for (let ti = 0; ti < triggers.length; ti++) {
+    if(generation!==luaCalls)break;
     const tr = triggers[ti];
     const ef = tr.effect && tr.effect[0];
     if (!ef || ef.type !== "triggerlua" || !ef.code || !ef.code.trim()) continue;
@@ -7969,28 +8182,44 @@ async function runLuaButtonOrForm(kind, eventKey, meta = {}) {
   return { mutated, triggerAiPrompt, addedUserMsgs };
 }
 
+const luaModelFlags=new WeakMap();
+function hasLuaModelCalls(effect){
+  const cached=luaModelFlags.get(effect);
+  if(cached?.code===effect.code)return cached.uses;
+  const uses=/\b(?:axLLM|simpleLLM|LLM)(?:Main)?\b/.test(effect.code);
+  luaModelFlags.set(effect,{code:effect.code,uses});
+  return uses;
+}
 function hasDisplayEdits() {
   return hasStateTrigger("display") || (STATE.aisOpts.enableLuaEngine && hasAnyLuaTrigger());
 }
 async function runLuaEditDisplay(text, meta = {}) {
+  const generation=luaCalls;
   const triggers = STATE.aisOpts.enableLuaEngine && hasAnyLuaTrigger() ? getAllActiveTriggers() : [];
   let cur = text;
   for (let ti = 0; ti < triggers.length; ti++) {
+    if(generation!==luaCalls)break;
     const tr = triggers[ti];
     const ef = tr.effect && tr.effect[0];
     if (!ef || ef.type !== "triggerlua" || !ef.code || !ef.code.trim()) continue;
-    const r = await runLuaScripted(`${tr._src}_${ti}`, ef.code, { accessPath:[tr._src], mode: "editDisplay", data: cur, meta });
+    // An output hook can await a model for seconds. A separate display
+    // engine for scripts using model APIs avoids blocking menus behind it.
+    const key=tr._src+"_"+ti;
+    const displayKey=hasLuaModelCalls(ef) ? "display:"+key : key;
+    const r = await runLuaScripted(displayKey, ef.code, { accessPath:[tr._src], mode: "editDisplay", data: cur, meta });
     if (typeof r.res === "string") cur = r.res;
   }
-  if(hasStateTrigger("display"))cur=(await runRisuTrigger("display",{data:cur,meta})).data ?? cur;
+  if(generation===luaCalls && hasStateTrigger("display"))cur=(await runRisuTrigger("display",{data:cur,meta})).data ?? cur;
   return cur;
 }
 
 async function runLuaEditInput(text, meta = {}) {
   if (!STATE.aisOpts.enableLuaEngine || !hasAnyLuaTrigger()) return text;
+  const generation=luaCalls;
   const triggers = getAllActiveTriggers();
   let cur = text;
   for (let ti = 0; ti < triggers.length; ti++) {
+    if(generation!==luaCalls)break;
     const tr = triggers[ti];
     const ef = tr.effect && tr.effect[0];
     if (!ef || ef.type !== "triggerlua" || !ef.code || !ef.code.trim()) continue;
@@ -8002,9 +8231,11 @@ async function runLuaEditInput(text, meta = {}) {
 
 async function runLuaEditOutput(text, meta = {}) {
   if (!STATE.aisOpts.enableLuaEngine || !hasAnyLuaTrigger()) return text;
+  const generation=luaCalls;
   const triggers = getAllActiveTriggers();
   let cur = text;
   for (let ti = 0; ti < triggers.length; ti++) {
+    if(generation!==luaCalls)break;
     const tr = triggers[ti];
     const ef = tr.effect && tr.effect[0];
     if (!ef || ef.type !== "triggerlua" || !ef.code || !ef.code.trim()) continue;
@@ -8033,9 +8264,11 @@ function remapRequestTurn(before, after, selected, indices) {
 
 async function runLuaEditRequest(messages, meta = {}, checkpoint=null, trackRows=null) {
   if (!STATE.aisOpts.enableLuaEngine || !hasAnyLuaTrigger()) return messages;
+  const generation=luaCalls;
   const triggers = getAllActiveTriggers();
   let cur = messages;
   for (let ti = 0; ti < triggers.length; ti++) {
+    if(generation!==luaCalls)break;
     const tr = triggers[ti];
     const ef = tr.effect && tr.effect[0];
     if (!ef || ef.type !== "triggerlua" || !ef.code || !ef.code.trim()) continue;
@@ -9025,8 +9258,9 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
   const activeScripts = opts.rules || renderRules();
   const memo = opts.retain && !isFirstMes ? (outEl.__regex ||= {}) : null;
 
-  // 3. Run editoutput regexes (skip on First Message so interactive HTML isn't mangled)
-  if (!isFirstMes && !opts.user) {
+  // Only the standalone washer needs to simulate a fresh response. Reapplying
+  // editoutput on saved chat rows deletes data appended by onOutput/buttons.
+  if (msgIdx<0 && !isFirstMes && !opts.user) {
     const result=applyMessageRules(memo,activeScripts,"editoutput",text,ctx);
     text=result.text;
     cardRxFixes+=result.hits;
@@ -10892,6 +11126,7 @@ function openDisplaySettingsModal() {
 
 // --- RisuAI Reroll, Swipes, Continue & Impersonate ---
 function swipeMessageVersion(idx, delta) {
+  if(outputInFlight?.msg===STATE.chatMessages[idx])return showToast("카드 처리가 끝난 뒤 버전을 바꾸세요.");
   const m = (STATE.chatMessages || [])[idx];
   if (!m || !Array.isArray(m.swipes) || m.swipes.length <= 1) return;
   const next = ((m.swipeIdx || 0) + delta + m.swipes.length) % m.swipes.length;
@@ -10903,6 +11138,7 @@ function swipeMessageVersion(idx, delta) {
 }
 
 function rerollLastMessage() {
+  if(outputInFlight?.generation===luaCalls || preparingTurn)return showToast("카드 처리가 끝난 뒤 재생성하세요.");
   if (activeStreamReqId) { showToast("현재 응답을 생성 중입니다."); return; }
   const msgs = STATE.chatMessages || [];
   let lastAiIdx = -1;
@@ -11518,14 +11754,16 @@ ${opts.editRequestSystemNotes.join("\n\n")}`
   return { payload: parts.join("\n\n"), carriedFirstMes };
 }
 
-let preparingTurn=false;
+let preparingTurn=null;
 let pendingOutputs=0;
 async function sendUserTextToAIS(userText, opts = {}) {
   if(preparingTurn)return;
-  preparingTurn=true;
+  const generation=preparingTurn=luaCalls;
   try {
-    return await prepareUserTurn(userText,opts,STATE.chatMessages.length>=16 ? turnCheckpoint() : null);
-  } finally { preparingTurn=false; }
+    if(outputInFlight?.generation===generation)await outputInFlight.done;
+    if(generation!==luaCalls)return;
+    return await prepareUserTurn(userText,opts,turnCheckpoint());
+  } finally { if(preparingTurn===generation)preparingTurn=null; }
 }
 async function prepareUserTurn(userText, opts, checkpoint) {
   let cleanText = String(userText || "").trim();
@@ -11549,6 +11787,7 @@ async function prepareUserTurn(userText, opts, checkpoint) {
     } catch {}
   }
 
+  if(checkpoint && !(await checkpoint()))return;
   if (plugins.has("script:input")) {
     cleanText = (await plugins.pipe("script:input",cleanText)).trim();
     if (!cleanText) return rollbackUser();
@@ -11750,6 +11989,67 @@ function onChatSendOrStop() {
   sendUserTextToAIS(userText);
 }
 
+// Complete one model turn exactly once. Keep the visible reply responsive
+// while onOutput runs, and finish state writes before preparing the next turn.
+let outputInFlight=null;
+let lastReceivedAnswer=null;
+function finishModelReply(msg){
+  const submitted=msg.raw;
+  lastReceivedAnswer={msg,submitted};
+  const generation=luaCalls, req=msg.reqId, swipe=msg.swipeIdx;
+  const current=()=>generation===luaCalls && req===msg.reqId && swipe===msg.swipeIdx && STATE.chatMessages.includes(msg);
+  const checkpoint=turnCheckpoint();
+  const idx=STATE.chatMessages.indexOf(msg);
+  const index=toRisuChatIndex(idx,Boolean(msg.isFirstMes));
+  const job={generation,msg,canceled:false};
+  outputInFlight=job;
+  pendingOutputs++;
+  job.done=(async()=>{
+    try {
+      // Keep a synchronous renderer for the incoming text. The persisted
+      // version is transformed here, never again on a redraw or restore.
+      let edited=await plugins.pipe("replace:afterRequest",submitted,"model");
+      if(!current())return;
+      edited=await runLuaEditOutput(edited,{index});
+      if(!current())return;
+      edited=await plugins.pipe("script:output",edited);
+      if(!current())return;
+      const rules=renderRules();
+      if(rules.some(r=>r.type==="editoutput")){
+        const ctx=buildContext(123,{chatRole:"char",chatIndex:index});
+        edited=applyMessageRules(null,rules,"editoutput",edited,ctx).text;
+      }
+      if(typeof edited==="string" && edited!==msg.raw && msg.raw===submitted){
+        msg.raw=edited;
+        saveState();
+        updateSingleChatBubble(msg);
+      }
+      if(!(await checkpoint()) || !current())return;
+      const out=await runRisuTrigger("output",{data:msg.raw,checkpoint});
+      if(!current())return;
+      await plugins.output(msg);
+      if(!current())return;
+      if(out.mutated){
+        saveState();
+        compileForAIS(true);
+        if(await checkpoint() && current())renderChatStream();
+      }
+    }catch(e){
+      if(current()){
+        console.warn("[AIS] Output hook failed",e);
+        showToast("카드의 응답 처리 중 오류가 발생했습니다. 본문은 유지합니다.");
+      }
+    }finally{
+      if(current() && msg.swipes?.[swipe??0]){
+        msg.swipes[swipe??0].raw=msg.raw;
+        saveState();
+      }
+      pendingOutputs--;
+      if(outputInFlight===job)outputInFlight=null;
+    }
+  })();
+}
+
 function handleIncomingBridgeStream(data) {
   if (!data) return;
   // Any response from Tab 1 proves Tab 1 woke up and received our command!
@@ -11781,16 +12081,18 @@ function handleIncomingBridgeStream(data) {
       target.status = "done";
     } else {
       const last = (STATE.chatMessages || [])[STATE.chatMessages.length - 1];
-      if (last && last.role === "model" && last.raw.trim() === ans) {
+      if (last && last.role === "model" && (last.raw.trim() === ans || (lastReceivedAnswer?.msg===last && lastReceivedAnswer.submitted.trim()===ans))) {
         showToast("✅ 이미 최신 답변이 화면에 반영되어 있습니다!");
         return;
       }
-      STATE.chatMessages.push({ id: "pull_" + Date.now(), role: "model", raw: ans, thought: data.thought || "", status: "done", ts: Date.now() });
+      target={id:"pull_"+Date.now(),role:"model",raw:ans,thought:data.thought||"",status:"done",ts:Date.now()};
+      STATE.chatMessages.push(target);
     }
     activeStreamReqId = null;
     saveState();
     renderChatStream();
     updateBridgeStatusUI();
+    finishModelReply(target);
     showToast(`📥 AIS 최신 답변(${ans.length.toLocaleString()}자)을 가져왔습니다!`);
     return;
   }
@@ -11828,7 +12130,9 @@ function handleIncomingBridgeStream(data) {
   }
 
   const msg = (STATE.chatMessages || []).find(m => m.reqId && m.reqId === data.reqId);
-  if (!msg) return;
+  // Snapshot replays (focus, late heartbeat, second bridge listener) must
+  // not overwrite a completed, possibly edited answer or run tools twice.
+  if (!msg || msg.status==="done") return;
 
   if (data.status === "ack" || data.status === "thinking" || data.status === "generating") {
     msg.status = data.status;
@@ -11863,37 +12167,7 @@ function handleIncomingBridgeStream(data) {
     saveState();
     if (data.status === "done") {
       renderBackgroundDom();
-      const doneIdx = (STATE.chatMessages || []).indexOf(msg);
-      if (getAllActiveTriggers().length > 0 || plugins.has("script:output") || plugins.has("replace:afterRequest") || plugins.has("listen:output")) {
-        const checkpoint=STATE.chatMessages.length>=16 ? turnCheckpoint() : null;
-        pendingOutputs++;
-        (async () => {
-          try {
-            if ((STATE.aisOpts.enableLuaEngine && hasAnyLuaTrigger()) || plugins.has("script:output") || plugins.has("replace:afterRequest")) {
-              const reply = await plugins.pipe("replace:afterRequest",msg.raw,"model");
-              const luaOut = await runLuaEditOutput(reply, { index: toRisuChatIndex(doneIdx, Boolean(msg.isFirstMes)) });
-              const editedOut = await plugins.pipe("script:output",luaOut);
-              if (!STATE.chatMessages.includes(msg)) return;
-              if (typeof editedOut === "string" && editedOut !== msg.raw) {
-                msg.raw = editedOut;
-                if (Array.isArray(msg.swipes) && msg.swipes[msg.swipeIdx || 0]) msg.swipes[msg.swipeIdx || 0].raw = msg.raw;
-                saveState();
-                updateSingleChatBubble(msg);
-              }
-            }
-            if(checkpoint && !(await checkpoint()))return;
-            const outRes = await runRisuTrigger("output", { data: msg.raw, checkpoint });
-            if (STATE.chatMessages.includes(msg)) await plugins.output(msg);
-            if (outRes && outRes.mutated) {
-              if(checkpoint && !(await checkpoint()))return;
-              saveState();
-              compileForAIS(true);
-              if(checkpoint && !(await checkpoint()))return;
-              renderChatStream();
-            }
-          } catch {} finally { pendingOutputs--; }
-        })();
-      }
+      finishModelReply(msg);
     }
   }
   updateSingleChatBubble(msg);
@@ -11964,6 +12238,7 @@ function renderToggles() {
     }
     if (!matched.length) return;
     const card = document.createElement("div");
+    if(grp.sourceId)card.dataset.sourceId=grp.sourceId;
     card.className = "group-card" + (gIdx === 0 || q || activeOnlyFilter ? " open" : "");
     const hdr = document.createElement("button");
     hdr.className = "group-header";
@@ -13867,7 +14142,8 @@ const plugins = (() => {
         if(!p.permissions.aux || !checkLowLevelAccess("plugin"))return {type:"fail",result:"보조 AI 권한이 꺼져 있습니다."};
         rt.auxPending++;
         try {
-          const res=await callAuxLLM(x.messages,{skipProvider:true});
+          const res=await callAuxLLM(x.messages,{skipProvider:true,source:p.name,stage:"플러그인",mode:x.mode,
+            temperature:x.temperature,maxTokens:x.max_tokens??x.maxTokens,streaming:x.streaming});
           return {type:res.success?"success":"fail",result:res.result};
         } finally {rt.auxPending--;}
       }
@@ -13887,6 +14163,12 @@ const plugins = (() => {
       }
       case "sendChat":
         if(activeStreamReqId || !confirm(p.name+" 플러그인이 AIS에 다음 메시지를 보낼까요?\n"+String(x).slice(0,500))) return;
+        // An output callback may itself enqueue the next turn. Do not
+        // wait for that turn from inside the callback it depends on.
+        if(outputInFlight?.generation===luaCalls){
+          sendUserTextToAIS(String(x)).catch(e=>error(rt,e));
+          return;
+        }
         return sendUserTextToAIS(String(x));
       case "loadPlugins":setTimeout(()=>restart(p),10);return;
       default:throw Error("지원하지 않는 API · "+op);
@@ -13917,7 +14199,7 @@ const plugins = (() => {
     function deadline(ms,onExpire) {
       const limit=Date.now()+ms+365000;
       let timer=setTimeout(function check(){
-        if(!rt.stopping && rt.auxPending && auxTab.enabled() && Date.now()<limit) timer=setTimeout(check,2000);
+        if(!rt.stopping && rt.auxPending && Date.now()<limit) timer=setTimeout(check,2000);
         else onExpire();
       },ms);
       return ()=>clearTimeout(timer);
@@ -14145,8 +14427,9 @@ const plugins = (() => {
   function provider(){
     const rt=active().find(r=>r.record.permissions.aux&&r.providers.has(r.record.provider));
     if(!rt || !checkLowLevelAccess("plugin"))return null;
-    return async messages=>{
-      const ret=await rt.call(rt.providers.get(rt.record.provider),[{prompt_chat:messages,mode:"otherAx",temperature:0.7,max_tokens:2048,top_p:1}],120000);
+    return async (messages,options={})=>{
+      const ret=await rt.call(rt.providers.get(rt.record.provider),[{prompt_chat:messages,mode:options.mode??"otherAx",
+        temperature:options.temperature??0.7,max_tokens:options.maxTokens??2048,top_p:1}],120000);
       const result=String(ret?.content??"");
       return {success:!!ret?.success,result,message:result};
     };
