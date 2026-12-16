@@ -806,13 +806,11 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
 }
 [data-theme="light"] .ack-wait-bar { color: #92400e; background: rgba(245,158,11,0.14); }
 /* The phone layout also fits narrow split panes. Leave desktop spacing intact. */
-/* Composer growth must not invalidate inherited styles in every message. */
-@property --phone-dock {syntax:"<length>";inherits:false;initial-value:66px}
 .mobile-more,.mobile-shortcuts,#panelTools,#mobilePanelActions,#panelPickShield {display:none}
 #dockAlerts {display:contents}
 @media (max-width:720px), (max-width:959px) and (pointer:coarse) {
   :root {
-    --phone-top:0px; --phone-bottom:0px; --phone-height:100dvh;
+    --phone-top:0px; --phone-bottom:0px;
     --phone-head:calc(50px + var(--safe-top)); --phone-dock:calc(66px + var(--safe-bottom));
     --phone-left:env(safe-area-inset-left,0px); --phone-right:env(safe-area-inset-right,0px);
     scroll-padding-block:calc(var(--phone-head) + 8px) calc(var(--phone-dock) + var(--phone-bottom) + 8px);
@@ -822,6 +820,24 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
     padding:var(--safe-top) 6px 0; height:var(--phone-head); gap:4px;
   }
   .risu-top-left,.risu-top-right,.risu-top-char {gap:4px}
+  #risuTopbar[data-hud-side="right"] {margin-right:var(--hud-gap)}
+  #risuTopbar[data-hud-side="left"] {margin-left:var(--hud-gap)}
+  /* Keep scrolling text out of transparent card launchers. The actual
+     controls still receive every tap through the non-interactive backing. */
+  #risuTopbar[data-hud-side]::before {
+    content:"";position:absolute;pointer-events:none;top:0;bottom:-1px;
+    width:var(--hud-gap);background:var(--bg);border-bottom:1px solid var(--card-border);
+  }
+  #risuTopbar[data-hud-side="right"]::before {left:100%}
+  #risuTopbar[data-hud-side="left"]::before {right:100%}
+  #risuTopbar[data-hud-compact] {padding-inline:3px;gap:2px}
+  #risuTopbar[data-hud-compact] .risu-top-ava,
+  #risuTopbar[data-hud-compact] #bridgeCompactText {display:none}
+  #risuTopbar[data-hud-compact] .risu-ais-chip {min-width:38px;justify-content:center;gap:3px;padding:0 4px}
+  #risuTopbar[data-hud-compact] .risu-ais-chip::after {content:"AIS";font-size:10px}
+  #risuTopbar[data-hud-compact] .risu-top-right {gap:2px}
+  #risuTopbar[data-hud-compact] .risu-icon-sq {min-width:36px}
+  #risuTopbar[data-hud-compact]:has(#bgmToggle[style*="flex"]) #btnPushSystem {display:none}
   .risu-top-char {min-height:40px}
   .risu-icon-sq {min-width:40px;min-height:40px}
   .risu-ais-chip {height:38px;max-width:90px;padding:0 8px}
@@ -844,15 +860,15 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
   .risu-bottom-dock {bottom:var(--phone-bottom);left:var(--phone-left);right:var(--phone-right);padding-inline:6px}
   .risu-input-pill {gap:2px;padding:4px 5px}
   .risu-pill-icon,.risu-send-circle {width:42px;height:42px}
-  #chatInput {font-size:16px;max-height:clamp(42px,calc(var(--phone-height)*.25),126px);overflow:auto;min-height:42px}
-  #dockAlerts {display:block;max-height:min(28dvh,calc(var(--phone-height)*.28));overflow:auto;overscroll-behavior:contain}
+  #chatInput {font-size:16px;max-height:clamp(42px,calc(var(--phone-height,100dvh)*.25),126px);overflow:auto;min-height:42px}
+  #dockAlerts {display:block;max-height:min(28dvh,calc(var(--phone-height,100dvh)*.28));overflow:auto;overscroll-behavior:contain}
   #dockAlerts .chip {min-height:36px;min-width:36px}
   #ackWaitBar,#auxActivity,#pendingChoiceBar {min-width:0;overflow-wrap:anywhere;gap:4px}
   #pendingChoiceText {min-width:0}
   .risu-bottom-dock:has(.risu-quick-menu.open) {z-index:200019}
   .risu-quick-menu {
     bottom:calc(100% + 4px);left:0;right:0;
-    max-height:calc(var(--phone-height) - var(--phone-dock) - var(--safe-top) - 12px);
+    max-height:calc(var(--phone-height,100dvh) - var(--phone-dock) - var(--safe-top) - 12px);
     overscroll-behavior:contain;scroll-padding:6px;overflow-wrap:anywhere;
   }
   .risu-quick-menu .chip,.risu-qm-toggles label {min-height:40px;min-width:40px}
@@ -890,10 +906,10 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
   .risu-modal-body {font-size:15px;word-break:normal}
   .risu-modal .chip,.risu-modal-opt {min-height:42px;white-space:normal}
   .risu-modal-actions {position:sticky;bottom:-14px;background:var(--card);z-index:1;flex-wrap:wrap;padding:8px 0}
-  #expandedComposeTa {height:clamp(78px,calc(var(--phone-height) - 162px),340px);resize:none}
+  #expandedComposeTa {height:clamp(78px,calc(var(--phone-height,100dvh) - 162px),340px);resize:none}
   .plug-frame:not([hidden]) {
     top:calc(var(--phone-top) + var(--safe-top) + 46px);bottom:auto;
-    height:calc(var(--phone-height) - var(--safe-top) - var(--safe-bottom) - 46px)
+    height:calc(var(--phone-height,100dvh) - var(--safe-top) - var(--safe-bottom) - 46px)
   }
   .plug-frame + button {top:calc(var(--phone-top) + var(--safe-top) + 2px)!important;min-height:42px}
   .toast {bottom:calc(var(--phone-bottom) + var(--phone-dock) + 4px);width:max-content;max-width:94vw;white-space:normal;overflow-wrap:anywhere}
@@ -1043,6 +1059,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       <div class="risu-quick-menu" id="risuQuickMenu">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;padding:0 2px;">
           <strong style="font-size:12.5px;color:var(--text);" id="qmBridgeSummary">🔴 AIS 대기중</strong>
+          <small id="qmViewerVersion" style="color:var(--text2);margin-left:auto;font-size:11px;white-space:nowrap">뷰어 v1.10.5</small>
           <button class="chip" aria-label="빠른 메뉴 닫기" style="padding:2px 8px;font-size:11px;" onclick="closeQuickMenu()">✕</button>
         </div>
         <div class="mobile-shortcuts">
@@ -10310,7 +10327,7 @@ function initBridgeClient() {
       else if (msg.type === "http_result") handleIncomingBridgeHttpResult(msg.payload);
       updateBridgeStatusUI();
     });
-    try { window.parent.postMessage({ __soakmaBridge: true, dir: "to-ais", type: "hello" }, "*"); } catch {}
+    try { window.parent.postMessage({ __soakmaBridge: true, dir: "to-ais", type: "hello", payload:{viewerVersion:"1.10.5"} }, "*"); } catch {}
   }
 
   // 1. CustomEvent transport (100% MV3 / Mobile Edge / Firefox safe!)
@@ -13399,13 +13416,17 @@ const mobileViewer=(()=>{
   const narrow=matchMedia("(max-width:720px), (max-width:959px) and (pointer:coarse)");
   const byId=id=>document.getElementById(id);
   const root=document.documentElement, dock=byId("chatComposer"), menu=byId("risuQuickMenu");
-  const dockConsumers=[root,document.querySelector(".risu-chat-main"),menu,byId("toast")];
+  const head=byId("risuTopbar");
+  const drawers=[byId("risuLeftDrawer"),byId("risuStudioDrawer")];
+  const main=document.querySelector(".risu-chat-main");
+  const dockConsumers=[menu,byId("toast")];
   const pick=byId("mobilePanelPick"), shield=byId("panelPickShield"), bar=byId("panelTools");
   const actions=byId("mobilePanelActions"), jump=byId("mobilePanelJump");
   const canLift=typeof bar.showPopover==="function" && CSS.supports("zoom","1.25");
   const shells=new WeakSet();
   let frame=0, layout=null, edge=null, focus=null, message=null, lastSize="", reveal=false;
-  let viewTop=0,viewHeight=innerHeight, dockHeight=0;
+  let panelDirty=true, viewportTimer=0, lastWidth=0, metrics=null;
+  let viewTop=0,viewHeight=innerHeight, viewBottom=0, dockHeight=0;
 
   // Restore just the declarations still owned by the viewer. Card callbacks
   // can change any other inline style (including these properties) at runtime.
@@ -13431,8 +13452,12 @@ const mobileViewer=(()=>{
     }
     return {set,reset};
   }
-  function schedule(){
+  function requestRefresh(){
     if(!frame && (narrow.matches || layout || focus || edge || lastSize))frame=requestAnimationFrame(refresh);
+  }
+  function schedule(){
+    panelDirty=true;
+    requestRefresh();
   }
   function bind(shadow){
     if(shells.has(shadow))return;
@@ -13455,6 +13480,92 @@ const mobileViewer=(()=>{
   function hit(x,y){
     const tree=document.elementFromPoint(x,y)?.shadowRoot;
     return tree && shells.has(tree) ? tree.elementFromPoint(x,y) : null;
+  }
+  // A card may expose either a single summary or a fixed flex container
+  // with pointer-events:none and several clickable children. Keep the actual
+  // buttons in their shadow tree and allocate horizontal room in the header.
+  function clearEdge(){
+    if(!edge)return;
+    edge.drawer?.reset();
+    edge.patch.reset();
+    edge=null;
+    head.style.removeProperty("--hud-gap");
+    head.removeAttribute("data-hud-side");
+    head.removeAttribute("data-hud-compact");
+  }
+  function findEdge(y){
+    const w=document.documentElement.clientWidth;
+    const points=[w-22,w-64,22,64];
+    const controls="summary,button,a[href],label,[role=button],[risu-btn],[risu-trigger],[data-risu-btn],input";
+    for(const x of points){
+      for(const host of document.elementsFromPoint(x,y)){
+        const tree=host.shadowRoot;
+        if(!tree || !shells.has(tree))continue;
+        let el=tree.elementFromPoint(x,y);
+        if(!el)continue;
+        const interactive=el.closest(controls);
+        for(;el;el=el.parentElement){
+          const s=getComputedStyle(el);
+          if(s.position!=="fixed")continue;
+          const r=el.getBoundingClientRect();
+          if(r.width<18 || r.height<16 || r.width>Math.min(w*.48,196) ||
+              r.height>80 || r.top>=y+24 || r.bottom<=0 || +s.zIndex<0)break;
+          if(!interactive && s.cursor!=="pointer" && !el.querySelector(controls))break;
+          const side=x>w/2?"right":"left";
+          const inset=side==="right"?w-r.right:r.left;
+          if(inset>42 || inset< -4)break;
+          return {el,side,gap:Math.ceil(inset+r.width+4),height:r.height,patch:edits()};
+        }
+      }
+    }
+    return null;
+  }
+  function arrangeEdge(widthChanged,overlay){
+    if(edge && (widthChanged || !edge.el.isConnected || !edge.el.getClientRects().length))clearEdge();
+    if(overlay)return;
+    const header=head.getBoundingClientRect();
+    if(!edge){
+      const y=header.bottom-21;
+      if(y<0)return;
+      edge=findEdge(y) || findEdge(header.bottom-5);
+    }
+    if(!edge)return;
+    const {el,side,gap,height,patch}=edge;
+    // Keep the reference across the drawer's right/left transition. A
+    // single hit-test between animation frames cannot find the returning tab.
+    const opened=el.matches("summary") && el.parentElement?.open;
+    const fits=height<=50 && innerWidth-gap>=188 && !opened;
+    const mode=opened?"open":fits?"slot":"below";
+    if(edge.mode===mode)return;
+    edge.mode=mode;
+    edge.drawer?.reset();
+    if(opened){
+      // A fixed side sheet belongs below the header too. Let full-screen
+      // dialogs keep their own stacking context and close controls.
+      for(const n of el.parentElement.children){
+        if(n===el || getComputedStyle(n).position!=="fixed")continue;
+        const r=n.getBoundingClientRect();
+        if(r.top<=1 && r.width<innerWidth*.85 && r.width>=120 && r.height>=innerHeight*.85){
+          edge.drawer=edits();
+          const top=Math.ceil(header.bottom);
+          edge.drawer.set(n,{top:top+"px",height:"calc(100dvh - "+top+"px)","box-sizing":"border-box"});
+          break;
+        }
+      }
+    }
+    const y=fits?header.bottom-50+(50-height)/2:header.bottom+4;
+    const top=parseFloat(getComputedStyle(el).top);
+    const dy=y-el.getBoundingClientRect().top;
+    if(Number.isFinite(top))patch.set(el,{top:(top+dy)+"px"});
+    if(fits){
+      head.dataset.hudSide=side;
+      head.toggleAttribute("data-hud-compact",innerWidth-gap<268);
+      head.style.setProperty("--hud-gap",gap+"px");
+    }else{
+      head.style.removeProperty("--hud-gap");
+      head.removeAttribute("data-hud-side");
+      head.removeAttribute("data-hud-compact");
+    }
   }
   function overlayAtCenter(){
     for(let n=hit(innerWidth/2,viewTop+viewHeight/2);n;n=n.parentElement){
@@ -13576,7 +13687,7 @@ const mobileViewer=(()=>{
     const key=overlay.id||overlay.className;
     return {overlay,win,patch,scroll,key,size:lastSize};
   }
-  function adjustPanel(changed){
+  function adjustPanel(widthChanged){
     if(focus || !shield.hidden)return;
     // An app dialog temporarily covers the card. Don't disturb its scroll.
     if(document.querySelector(".risu-modal-backdrop,.risu-left-drawer.open,.risu-studio-drawer.open,.risu-quick-menu.open,.plug-frame:not([hidden])")){
@@ -13584,10 +13695,8 @@ const mobileViewer=(()=>{
       return;
     }
     const overlay=overlayAtCenter();
-    if(edge && (changed || !edge.button.isConnected || edge.button.parentElement?.open || overlay)){
-      edge.patch.reset(); edge=null;
-    }
-    if(changed || (layout && layout.size!==lastSize) || overlay!==(layout?.overlay||null)){
+    arrangeEdge(widthChanged,overlay);
+    if((layout && layout.size!==lastSize) || overlay!==(layout?.overlay||null)){
       const prev=layout;
       prev?.patch.reset();
       layout=overlay?attach(overlay):null;
@@ -13635,15 +13744,6 @@ const mobileViewer=(()=>{
     if(space>=30)actions.style.setProperty("--panel-room",space+"px");
     jump.hidden=!layout?.patch.jump;
     actions.hidden=space<30;
-    if(!edge && !overlay){
-      const y=document.querySelector(".risu-topbar").getBoundingClientRect().bottom;
-      const button=hit(innerWidth-18,y-5)?.closest("details:not([open]) > summary");
-      if(button && getComputedStyle(button).position==="fixed" && button.offsetWidth<85 && button.offsetHeight<85){
-        const patch=edits();
-        patch.set(button,{top:Math.ceil(y+4)+"px"});
-        edge={button,patch};
-      }
-    }
   }
 
   function updateJump(current){
@@ -13817,7 +13917,7 @@ const mobileViewer=(()=>{
   document.addEventListener("click",ev=>{
     if(!narrow.matches)return;
     if(menu.classList.contains("open") && !ev.target.closest('#risuQuickMenu,[aria-controls="risuQuickMenu"],#topAisChip'))closeQuickMenu();
-    if(layout || edge)schedule();
+    if(layout)schedule();
   },true);
   document.addEventListener("keydown",ev=>{
     if(!narrow.matches || ev.isComposing || ev.keyCode===229 || ev.key!=="Escape")return;
@@ -13833,16 +13933,52 @@ const mobileViewer=(()=>{
     if(byId("risuModalRoot").childElementCount && (focus || !shield.hidden))finish();
     schedule();
   }).observe(byId("risuModalRoot"),{childList:true});
+  // In a 1-tab frame the bridge already supplies the visible height. Native
+  // dvh follows that size without invalidating the entire conversation. Only
+  // a standalone keyboard/pan needs extra offsets; target the UI alone.
+  function reserveDock(){
+    // Native padding does not propagate through hundreds of shadow trees.
+    const inset=dockHeight+viewBottom;
+    main.style.paddingBottom=dockHeight?(inset+14)+"px":"";
+    root.style.scrollPaddingBottom=dockHeight?(inset+8)+"px":"";
+  }
+  function keyboard(top,bottom,height){
+    if(viewBottom!==bottom){viewBottom=bottom;reserveDock();}
+    if(!top && !bottom){
+      if(!metrics)return;
+      metrics.remove();metrics=null;
+      for(const n of drawers){n.style.top="";n.style.bottom="";}
+      return;
+    }
+    if(!metrics){
+      metrics=document.createElement("style");
+      metrics.textContent="#chatComposer,#risuModalRoot,.risu-modal-backdrop,.plug-frame,.plug-frame + button,#toast,#mobilePanelActions,#panelPickShield,#panelTools{}";
+      document.head.appendChild(metrics);
+    }
+    const css=metrics.sheet.cssRules[0].style;
+    css.setProperty("--phone-top",top+"px");
+    css.setProperty("--phone-bottom",bottom+"px");
+    css.setProperty("--phone-height",height+"px");
+    for(const n of drawers){n.style.top=top+"px";n.style.bottom=bottom+"px";}
+  }
+  function measureDock(height){
+    if(narrow.matches && height>0 && dockHeight!==height){
+      dockHeight=height;
+      reserveDock();
+      for(const node of dockConsumers)node.style.setProperty("--phone-dock",height+"px");
+    }
+  }
   function refresh(){
     frame=0;
     if(!narrow.matches){
       if(focus || !shield.hidden)finish();
       message?.dismiss();
-      layout?.release?.();layout?.patch.reset();edge?.patch.reset();
-      layout=edge=null;
+      layout?.release?.();layout?.patch.reset();clearEdge();
+      layout=null;
       lastSize="";dockHeight=0;
       actions.hidden=true;
-      for(const name of ["top","bottom","height"])root.style.removeProperty("--phone-"+name);
+      keyboard(0,0);
+      reserveDock();
       for(const node of dockConsumers)node.style.removeProperty("--phone-dock");
       return;
     }
@@ -13855,18 +13991,23 @@ const mobileViewer=(()=>{
     const bottom=Math.max(0,innerHeight-viewHeight-viewTop);
     const size=[innerWidth,innerHeight,viewHeight,viewTop].join("/");
     const changed=size!==lastSize;
+    const widthChanged=innerWidth!==lastWidth;
     if(changed){
       lastSize=size;
-      root.style.setProperty("--phone-top",viewTop+"px");
-      root.style.setProperty("--phone-bottom",bottom+"px");
-      root.style.setProperty("--phone-height",viewHeight+"px");
+      lastWidth=innerWidth;
+      keyboard(viewTop,bottom,viewHeight);
       if(focus)scale();
     }
-    if(dockHeight!==dock.offsetHeight){
-      dockHeight=dock.offsetHeight;
-      for(const node of dockConsumers)node.style.setProperty("--phone-dock",dockHeight+"px");
+    if(!dockHeight)measureDock(dock.offsetHeight);
+    if(panelDirty || widthChanged){
+      panelDirty=false;
+      adjustPanel(widthChanged);
+    }else if(changed && layout){
+      // Wait for the keyboard or browser bars to settle before reflowing
+      // a nested card dialog. No card hit tests on ordinary scroll frames.
+      clearTimeout(viewportTimer);
+      viewportTimer=setTimeout(schedule,120);
     }
-    adjustPanel(changed);
     if(reveal || changed){
       reveal=false;
       let el=document.activeElement;
@@ -13879,12 +14020,19 @@ const mobileViewer=(()=>{
       }
     }
   }
-  document.addEventListener("focusin",()=>{reveal=true;schedule();});
-  window.addEventListener("resize",schedule);
+  document.addEventListener("focusin",ev=>{
+    if(!narrow.matches || dock.contains(ev.target))return;
+    reveal=true;requestRefresh();
+  });
+  window.addEventListener("resize",requestRefresh);
   narrow.addEventListener("change",schedule);
-  window.visualViewport?.addEventListener("resize",schedule);
-  window.visualViewport?.addEventListener("scroll",schedule);
-  new ResizeObserver(schedule).observe(dock);
+  if(window===window.top){
+    window.visualViewport?.addEventListener("resize",requestRefresh);
+    window.visualViewport?.addEventListener("scroll",requestRefresh);
+  }
+  new ResizeObserver(([entry])=>{
+    measureDock(Math.ceil(entry.borderBoxSize?.[0]?.blockSize || dock.offsetHeight));
+  }).observe(dock);
   schedule();
   return {bind,schedule,quickMenu,messageMenu,revealTab};
 })();
