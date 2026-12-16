@@ -1314,14 +1314,16 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       </select>
 
       <div id="auxTabPanel" hidden>
-        <div class="card-desc">브릿지 v1.10.0 이상에서 보조 지침을 전용 탭의 System Instructions에 넣습니다. 요청마다 빈 대화에서 실행합니다. 메인과 사용 한도를 공유할 수 있습니다.</div>
+        <div class="card-desc">브릿지 v1.10.3 이상을 권장합니다. 보조 지침은 전용 탭의 System Instructions에 넣고 매번 빈 대화에서 실행합니다. 메인과 사용 한도를 공유할 수 있습니다.</div>
         <div class="btn-row">
           <button type="button" class="btn btn-primary" id="auxTabOpen" onclick="auxTab.open()">보조 탭 열기</button>
+          <button type="button" class="chip" id="auxWindowOpen" onclick="auxTab.open(true)">별도 창으로 열기</button>
           <button type="button" class="chip" id="auxTabCancel" onclick="cancelAuxJobs()">대기 포함 취소</button>
           <button type="button" class="chip" id="auxTabLeave" onclick="cancelAuxJobs();auxTab.leave()">연결 해제</button>
         </div>
         <div class="card-desc" role="status" id="auxTabState" style="margin:9px 0 4px"></div>
         <div class="card-desc" id="auxTabLast" style="overflow-wrap:anywhere"></div>
+        <div class="card-desc">PC에서 백그라운드 탭의 응답이 늦으면 별도 창으로 열어 화면 한쪽에 보이게 두세요. 새로 열면 이전 보조 연결은 종료됩니다.</div>
         <div class="card-desc">연결 테스트도 실제 보조 요청 1건을 보냅니다. 새 대화가 AIS 기록에 남을 수 있습니다. 플러그인은 보조 AI 권한과 저수준 접근이 필요합니다.</div>
       </div>
       <div id="auxGeminiPanel">
@@ -5463,11 +5465,19 @@ const auxTab = (() => {
     else if (!online) note="보조 탭을 화면에 띄워 절전 상태를 해제하세요. 닫혔다면 새로 열어 주세요.";
     else if (!hb.auxSystem) note=upgrade;
     else if (hb.reason) note=hb.reason;
+    else if (hb.status==="closing") note="지침 창이 닫히기를 기다리고 있습니다. 보조 탭을 잠깐 표시하면 같은 요청을 이어서 실행합니다.";
+    else if (hb.status==="rendering") note="답변 본문이 표시되기를 기다립니다. 보조 탭을 잠깐 열어 두세요. 다시 전송할 필요가 없습니다.";
+    else if ((!hb.version || hb.version==="1.10.2") && !busy) note="구버전 보조 탭입니다. 브릿지 v1.10.3 이상으로 업데이트하고 보조 탭을 다시 여세요.";
     else note=[hb.model,stage[hb.status] || (busy?"요청 전달 중":"연결됨"),busy?age+"초":"",waiting?"대기 "+waiting+"건":""].filter(Boolean).join(" · ");
+    if (current && hb?.reqId===current.reqId && ["closing","rendering"].includes(hb.status) && !current.notified) {
+      current.notified=true;
+      showToast("보조 탭을 잠깐 열어 두세요. 같은 요청을 이어서 처리합니다.");
+    }
     state.textContent=note;
     status.className="badge "+(ready&&!busy?"badge-ais":"badge-warn");
     status.textContent=busy?"보조 처리 중":ready?"보조 연결됨":"보조 대기";
     document.getElementById("auxTabOpen").disabled=!supported||!splitSystem||busy;
+    document.getElementById("auxWindowOpen").disabled=!supported||!splitSystem||busy;
     document.getElementById("auxTabOpen").textContent=channel?"보조 탭 다시 열기":"보조 탭 열기";
     document.getElementById("auxTabCancel").disabled=!busy&&!waiting;
     document.getElementById("auxTabLeave").disabled=!channel;
@@ -5497,13 +5507,14 @@ const auxTab = (() => {
     try {sessionStorage.removeItem(sessionKey);}catch{}
     draw();
   }
-  function open(){
+  function open(separate=false){
     if(!supported||!splitSystem||!enabled()||current)return;
     leave();
     channel=id();
     try {sessionStorage.setItem(sessionKey,channel);}catch{}
     send("pair");
-    window.open("https://aistudio.google.com/prompts/new_chat#soakma-aux="+channel,"_blank","noopener,noreferrer");
+    const features=separate ? "popup=yes,width=680,height=820,noopener,noreferrer" : "noopener,noreferrer";
+    window.open("https://aistudio.google.com/prompts/new_chat#soakma-aux="+channel,"_blank",features);
     draw();
   }
   function state(data){
@@ -5542,7 +5553,9 @@ const auxTab = (() => {
     if (current && now-current.ts>=180000) {
       // Check for a completed result before expiring a suspended viewer.
       const request=current;
-      setTimeout(()=>{if (request===current)cancel("보조 응답 시간 초과 (180초). 보조 탭을 확인하세요.");},500);
+      setTimeout(()=>{if (request===current)cancel(hb?.status==="rendering" ?
+        "보조 탭에서 180초 동안 답변 본문을 확인하지 못했습니다. 보조 탭의 ‘응답 인식 확인’을 눌러 보세요." :
+        "보조 응답 시간 초과 (180초). 보조 탭을 확인하세요.");},500);
     }
     if (queue.length && now-queue[0].queued>180000) {
       for(const t of queue.splice(0)) t.resolve(failed("보조 요청 대기 시간이 초과되었습니다."));
