@@ -1878,6 +1878,7 @@ const performanceMode=(()=>{
     try{if(high)localStorage.setItem(key,"high");else localStorage.removeItem(key);}catch{saved=false;}
     paint(document);
     sizeInput();
+    if(historyImageObserver)resetHistoryImageObserver();
     showToast((high?"고사양":"기존 사양")+" 적용"+(saved?"":" · 저장할 수 없어 이 탭에서만 적용됩니다"));
   }
   function mount(root){
@@ -1927,7 +1928,25 @@ const performanceMode=(()=>{
   return {get high(){return high;},get autoSize(){return high && nativeSizing;},mount,readAssets};
 })();
 
-// Drain expensive *DOM mounts* in small batches. Parsing, display callbacks
+// A private channel yields between batches without chaining throttled timers
+// when the user switches between the overlay and AI Studio.
+const yieldForLoad=(()=>{
+  let channel;
+  const jobs=[];
+  return ()=>{
+    if(!window.MessageChannel)return yieldToChatUI();
+    if(!channel){
+      channel=new MessageChannel();
+      channel.port1.onmessage=()=>jobs.shift()();
+    }
+    return new Promise(resolve=>{
+      jobs.push(resolve);
+      channel.port2.postMessage(null);
+    });
+  };
+})();
+
+// Drain expensive DOM mounts in small batches. CBS, display callbacks
 // and message identity stay in the ordinary renderer. Neither the queue nor
 // the warm-up window contains saved messages after a room switch.
 const historyWork=(()=>{
@@ -1954,7 +1973,7 @@ const historyWork=(()=>{
   function schedule(){
     if(scheduled)return;
     scheduled=true;
-    setTimeout(drain,0);
+    yieldForLoad().then(drain);
   }
   function enqueue(body,paint){
     if(!done)ready=new Promise(resolve=>{done=resolve;});
@@ -2764,6 +2783,7 @@ let LAZY_KEY_META = new Map();      // idbKey -> { scope: "char"|"mod", modId?, 
 let ASSET_INDEX = null;
 let ASSET_INDEX_DIRTY = true;
 let assetRevision = 0;
+let assetHydrations = 0;
 function markAssetIndexDirty() {
   ASSET_INDEX_DIRTY = true;
   ASSET_INDEX = null;
@@ -3012,6 +3032,7 @@ async function readLazyAssetBatch(batch) {
       const url = URL.createObjectURL(mime.startsWith("audio/") && blob.type !== mime
         ? blob.slice(0, blob.size, mime) : blob);
       entry.map.set(meta.name,url);
+      assetHydrations++;
       meta.item.url=url;
       // Keep alias priority stable without rebuilding all packs on each read.
       if (ASSET_INDEX) {
@@ -3052,6 +3073,21 @@ function hasAnyKnownAssets() {
 
 function getAssetIndex() {
   if (!ASSET_INDEX_DIRTY && ASSET_INDEX) return ASSET_INDEX;
+  return buildAssetIndex(false).next().value;
+}
+// Never expose an unfinished index. A synchronous lookup, module change or
+// lazy read during a yield wins over this speculative startup pass.
+async function prepareAssetIndex(){
+  if(ASSET_INDEX || LAZY_KEY_META.size<2048 || document.hidden)return;
+  const rev=assetRevision, hydrated=assetHydrations;
+  const builder=buildAssetIndex(true);
+  while(!builder.next().done){
+    await yieldForLoad();
+    if(ASSET_INDEX || rev!==assetRevision || hydrated!==assetHydrations)return;
+  }
+  await yieldForLoad();
+}
+function* buildAssetIndex(cooperative){
   const exact = new Map(), lower = new Map(), noExt = new Map(), dots = new Map(), norm = new Map();
   const allEntries = []; // for fuzzy fallback: [name, val]
   const stripExt = s => s.replace(/\.(png|webp|jpe?g|gif|avif)$/i, "");
@@ -3071,7 +3107,8 @@ function getAssetIndex() {
   // Group only same-format variants. Aliases and hydration always point at
   // the first member, so loading one image cannot reshuffle another message.
   const videos=new Set(), groups=new Map(), variants=new Map(), emotions=new Map();
-  const addPack=(loaded,lazy,formats,card=false)=>{
+  let count=0;
+  function* addPack(loaded,lazy,formats,card=false){
     // The viewer gives the character precedence over independently installed
     // packs. Only siblings in the winning source form a rotation.
     const source={};
@@ -3092,12 +3129,18 @@ function getAssetIndex() {
       if(!choices)variants.set(group.url,choices=[group.url]);
       choices.push(url);
     };
-    if(lazy)for(const [k,key] of lazy)add(k,loaded?.get(k)||"risu-lazy://"+encodeURIComponent(key));
-    if(loaded)for(const [k,url] of loaded)if(!lazy?.has(k))add(k,url);
-  };
-  addPack(RUNTIME_ASSETS.map,LAZY_CHAR_ASSETS,STATE.charCard.mediaIndex,true);
+    if(lazy)for(const [k,key] of lazy){
+      add(k,loaded?.get(k)||"risu-lazy://"+encodeURIComponent(key));
+      if(cooperative && ++count%1024===0)yield;
+    }
+    if(loaded)for(const [k,url] of loaded)if(!lazy?.has(k)){
+      add(k,url);
+      if(cooperative && ++count%1024===0)yield;
+    }
+  }
+  yield* addPack(RUNTIME_ASSETS.map,LAZY_CHAR_ASSETS,STATE.charCard.mediaIndex,true);
   for(const mod of (STATE.extraModules||[])){
-    if(mod.enabled)addPack(MODULE_ASSETS.get(mod.id)?.map,LAZY_MOD_ASSETS.get(mod.id),mod);
+    if(mod.enabled)yield* addPack(MODULE_ASSETS.get(mod.id)?.map,LAZY_MOD_ASSETS.get(mod.id),mod);
   }
   ASSET_INDEX={exact,lower,noExt,dots,norm,allEntries,videos,emotions,variants,resolved:new Map(),fuzzy:new Map()};
   ASSET_INDEX_DIRTY = false;
@@ -10105,25 +10148,54 @@ function mountCardAudio(host,chatIndex=-1) {
 // bitmaps or alter natural size, source URLs or native lazy-loading policy.
 let historyImageObserver;
 const pendingHistoryImages=new Set();
+const nearbyImages=new Set();
+let decodingHistoryImages=0;
+function forgetHistoryImage(img){
+  nearbyImages.delete(img);
+  if(pendingHistoryImages.delete(img))historyImageObserver.unobserve(img);
+}
 function pruneHistoryImages(){
   for(const img of pendingHistoryImages){
-    if(img.isConnected)continue;
-    historyImageObserver.unobserve(img);
-    pendingHistoryImages.delete(img);
+    if(!img.isConnected)forgetHistoryImage(img);
   }
+}
+function warmHistoryImages(){
+  for(const img of nearbyImages){
+    if(decodingHistoryImages>=4)break;
+    forgetHistoryImage(img);
+    if(!img.isConnected || !img.src.startsWith("blob:"))continue;
+    decodingHistoryImages++;
+    img.decode().catch(()=>{}).finally(()=>{
+      decodingHistoryImages--;
+      warmHistoryImages();
+    });
+  }
+}
+function resetHistoryImageObserver(){
+  historyImageObserver?.disconnect();
+  nearbyImages.clear();
+  const high=performanceMode.high;
+  historyImageObserver=new IntersectionObserver((entries,observer)=>{
+    if(observer!==historyImageObserver)return;
+    for(const {target,isIntersecting} of entries){
+      if(!pendingHistoryImages.has(target))continue;
+      if(!target.isConnected){forgetHistoryImage(target);continue;}
+      if(!isIntersecting){nearbyImages.delete(target);continue;}
+      if(high)nearbyImages.add(target);
+      else{
+        forgetHistoryImage(target);
+        if(target.src.startsWith("blob:"))target.decode().catch(()=>{});
+      }
+    }
+    if(high)warmHistoryImages();
+  },{rootMargin:high?"7200px 0px":"2200px 0px"});
+  for(const img of pendingHistoryImages)historyImageObserver.observe(img);
 }
 function observeHistoryImage(img) {
   if(STATE.chatMessages.length<16 || !img.decode || img.loading==="lazy" ||
     !("IntersectionObserver" in window) || !img.src.startsWith("blob:") ||
     !img.matches("img.risu-img, img.fb-portrait-img"))return;
-  if(!historyImageObserver)historyImageObserver=new IntersectionObserver(entries=>{
-    for(const {target,isIntersecting} of entries){
-      if(!isIntersecting && target.isConnected)continue;
-      historyImageObserver.unobserve(target);
-      pendingHistoryImages.delete(target);
-      if(target.isConnected && target.src.startsWith("blob:"))target.decode().catch(()=>{});
-    }
-  },{rootMargin:"2200px 0px"});
+  if(!historyImageObserver)resetHistoryImageObserver();
   pendingHistoryImages.add(img);
   historyImageObserver.observe(img);
 }
@@ -10849,32 +10921,42 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
     const saved=opts.retain && outEl.__markup,quotes=STATE.uiOpts?.quoteColor;
     const hit=saved && saved.revision===assetRevision && saved.input===input &&
       saved.plain===plain && saved.quotes===quotes && saved.assets===renderAssets && saved.panels===ctx.requestPanels;
-    const content=hit ? saved.content : formatMarkup(input,plain);
-    if(!hit)outEl.__markup=opts.retain && input.trim() && input.length+content.length<100000 && !/<risu-style\b/i.test(input)
-      ? {revision:assetRevision,input,plain,quotes,assets:renderAssets,panels:ctx.requestPanels,content} : null;
-    const html=content;
+    function formatted(){
+      if(hit)return saved.content;
+      const content=formatMarkup(input,plain);
+      outEl.__markup=opts.retain && input.trim() && input.length+content.length<100000 && !/<risu-style\b/i.test(input)
+        ? {revision:assetRevision,input,plain,quotes,assets:renderAssets,panels:ctx.requestPanels,content} : null;
+      return content;
+    }
+    const batch=opts.batchMount && !outEl.__paint && !plugins.running.size;
+    // Run dynamic CBS, CSS and control markup in message order. Plain prose
+    // and generated images can wait for their own DOM batch for Markdown.
+    const later=batch && !hit && !/\{\{|<(?!img\b)/i.test(input);
+    const content=later ? "" : formatted();
+    const styles=messageStyles(ctx,activeScripts,content);
+    if(batch){
+      // Only the first mount of a new history row is deferred. An updated
+      // display replaces its own queued preview, never another message.
+      const message=STATE.chatMessages[msgIdx];
+      historyWork.enqueue(outEl,()=>{
+        if(generation!==luaCalls || rev!==outEl.__luaRenderRev || STATE.chatMessages[msgIdx]!==message)return;
+        const markup=later ? formatted() : content;
+        let css=historyWork.hydrated(styles);
+        if(later && needsViewerTheme(markup))css=[viewerTheme(ctx),css].filter(Boolean).join("\n");
+        mount(markup,css);
+      });
+      return content;
+    }
+    return mount(content,styles);
+  };
+
+  // Project background styles into each message. The HUD stays global.
+  function mount(content,bgHtmlEval){
     const isLight = STATE.theme === "light";
     const ui = STATE.uiOpts || {};
     const fSize = Number(ui.fontSize || 15);
     const lHeight = Number(ui.lineHeight || 1.78);
     const italicColor = ui.italicTint !== false ? (isLight ? "#5b627a" : "#adb5cc") : "inherit";
-
-    // Inject ONLY <style> blocks from backgroundHTML/backgroundEmbedding into individual chat messages
-    // (All HTML HUD buttons, overlays, and full-screen modals render ONCE globally in #risuBackgroundDomHost!)
-    const styles = messageStyles(ctx,activeScripts,content);
-    if(opts.batchMount && !outEl.__paint && !plugins.running.size){
-      // Only the first mount of a new history row is deferred. An updated
-      // display replaces its own queued preview, never another message.
-      const message=STATE.chatMessages[msgIdx];
-      historyWork.enqueue(outEl,()=>{
-        if(generation===luaCalls && rev===outEl.__luaRenderRev && STATE.chatMessages[msgIdx]===message)
-          mount(historyWork.hydrated(styles));
-      });
-      return html;
-    }
-    return mount(styles);
-
-    function mount(bgHtmlEval){
     const shadowCss = `
       :host { display: block; color: ${isLight ? "#181a26" : "#eceef4"}; font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", sans-serif; font-size: ${fSize}px; line-height: ${lHeight}; word-break: keep-all; }
       * { box-sizing: border-box; }
@@ -10980,7 +11062,7 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
       if(prev && prev.revision===assetRevision && prev.css===shadowCss && prev.styles===bgHtmlEval &&
          prev.shared===!!sheets && prev.thoughts===thoughtsHtml && prev.content===content &&
          outEl.shadowRoot?.querySelector(".chattext")) {
-        return html;
+        return content;
       }
       outEl.__paint={revision:assetRevision,css:shadowCss,styles:bgHtmlEval,shared:!!sheets,thoughts:thoughtsHtml,content};
     } else outEl.__paint=null;
@@ -10999,7 +11081,7 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
     const cloneCSS=!sheets && opts.retain && !isFirstMes && bgHtmlEval.length>=32768;
     if(pendingHistoryImages.size){
       for(const img of root.querySelectorAll("img")){
-        if(pendingHistoryImages.delete(img))historyImageObserver.unobserve(img);
+        forgetHistoryImage(img);
       }
     }
     // Project only the message itself into the Risu row. The viewer's own
@@ -11014,9 +11096,8 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
     if(msgIdx>=0)rememberCardStyles(outEl,bgHtmlEval.includes("@font-face"));
     plugins.attach(outEl.shadowRoot);
     if (ctx.renderAudio) mountCardAudio(outEl,ctx.chatIndex);
-    return html;
-    }
-  };
+    return content;
+  }
 
   // Keep the last completed display while a live hook refreshes an unchanged
   // row. Never cache the hook itself: it may read another message or a variable.
@@ -11147,10 +11228,13 @@ function viewerTheme(ctx){
   viewerThemes.set(mode,css);
   return css;
 }
+function needsViewerTheme(content){
+  return MODULE===bundledModule && /(?:hidden-Spoiler|knowledge-log|regex-(?:dice|sound|quote|thought)-|ts-divider)/.test(content);
+}
 function messageStyles(ctx,rules=renderRules(),content="") {
   const parts=[];
   if(MODULE===bundledModule){
-    if(/(?:hidden-Spoiler|knowledge-log|regex-(?:dice|sound|quote|thought)-|ts-divider)/.test(content))parts.push(viewerTheme(ctx));
+    if(needsViewerTheme(content))parts.push(viewerTheme(ctx));
   }else if(MODULE.backgroundEmbedding)parts.push(messageStylePart(MODULE,MODULE.backgroundEmbedding,ctx,rules));
   const card=STATE.charCard;
   if(card.backgroundHTML)parts.push(messageStylePart(card,card.backgroundHTML,ctx,rules));
@@ -11561,6 +11645,21 @@ function updateBridgeStatusUI() {
   if (chkDeliv) chkDeliv.checked = STATE.aisOpts.deliveryMode !== "stream";
   if (!dot) return;
 
+  // Replacing even an unchanged text node on each heartbeat invalidates
+  // styles throughout long shadow-DOM chats. Preserve the node on updates.
+  const fast=performanceMode.high;
+  function statusClass(el,name){
+    if(!fast || el.className!==name)el.className=name;
+  }
+  function label(el,value,name){
+    if(!el)return;
+    if(!fast || el.textContent!==value){
+      const text=el.firstChild;
+      if(fast && text?.nodeType===3 && !text.nextSibling)text.data=value;
+      else el.textContent=value;
+    }
+    if(name)statusClass(el,name);
+  }
   const hasExt = Boolean(BRIDGE);
   const alive = isBridgeAlive();
   const warm = isBridgeWarm();
@@ -11568,38 +11667,38 @@ function updateBridgeStatusUI() {
   const isLocalFile = location.protocol === "file:" || location.protocol === "content:";
 
   if (alive) {
-    dot.className = "bridge-dot " + (busy ? "busy" : "on");
+    statusClass(dot, "bridge-dot " + (busy ? "busy" : "on"));
     const modeTag = bridgeViaParent ? "1탭 무중단" : `${bridgeHb?.turns || 0}턴`;
-    if (txt) txt.textContent = busy ? "🟡 AIS 응답 생성 중..." : "🟢 AIS 연결됨";
-    if (sub) sub.textContent = `${bridgeHb?.model || "Google AI Studio"} · ${modeTag}`;
-    if (compact) compact.textContent = busy ? "생성중..." : (bridgeViaParent ? "1탭 ON" : `AIS · ${bridgeHb?.turns || 0}턴`);
-    if (qmSum) qmSum.textContent = `🟢 ${bridgeHb?.model || "Google AI Studio"} · ${modeTag}`;
+    label(txt, busy ? "🟡 AIS 응답 생성 중..." : "🟢 AIS 연결됨");
+    label(sub, `${bridgeHb?.model || "Google AI Studio"} · ${modeTag}`);
+    label(compact, busy ? "생성중..." : (bridgeViaParent ? "1탭 ON" : `AIS · ${bridgeHb?.turns || 0}턴`));
+    label(qmSum, `🟢 ${bridgeHb?.model || "Google AI Studio"} · ${modeTag}`);
     if (banner) banner.style.display = "none";
-    if (guideBadge) { guideBadge.textContent = "🟢 연결됨"; guideBadge.className = "badge badge-ais"; }
+    label(guideBadge, "🟢 연결됨", "badge badge-ais");
   } else if (hasExt && warm) {
-    dot.className = "bridge-dot busy";
-    if (txt) txt.textContent = "🟡 AIS 절전대기 (전송 시 자동깨움)";
-    if (sub) sub.textContent = "모바일 절전 중에도 전송 버튼을 누르면 자동 배달됩니다";
-    if (compact) compact.textContent = "AIS 대기";
-    if (qmSum) qmSum.textContent = "🟡 AIS 절전대기 (전송 시 자동깨움)";
+    statusClass(dot, "bridge-dot busy");
+    label(txt, "🟡 AIS 절전대기 (전송 시 자동깨움)");
+    label(sub, "모바일 절전 중에도 전송 버튼을 누르면 자동 배달됩니다");
+    label(compact, "AIS 대기");
+    label(qmSum, "🟡 AIS 절전대기 (전송 시 자동깨움)");
     if (banner) banner.style.display = "none";
-    if (guideBadge) { guideBadge.textContent = "🟡 절전대기"; guideBadge.className = "badge badge-warn"; }
+    label(guideBadge, "🟡 절전대기", "badge badge-warn");
   } else if (hasExt) {
-    dot.className = "bridge-dot";
-    if (txt) txt.textContent = "🔴 AIS 탭 열기 필요";
-    if (sub) sub.textContent = "탭1(aistudio.google.com)을 1초 터치하면 연결됩니다";
-    if (compact) compact.textContent = "AIS 열기";
-    if (qmSum) qmSum.textContent = "🔴 AIS 탭을 1초 열어주세요";
-    if (guideBadge) { guideBadge.textContent = "🔴 AIS 대기"; guideBadge.className = "badge badge-red"; }
+    statusClass(dot, "bridge-dot");
+    label(txt, "🔴 AIS 탭 열기 필요");
+    label(sub, "탭1(aistudio.google.com)을 1초 터치하면 연결됩니다");
+    label(compact, "AIS 열기");
+    label(qmSum, "🔴 AIS 탭을 1초 열어주세요");
+    label(guideBadge, "🔴 AIS 대기", "badge badge-red");
   } else {
-    dot.className = "bridge-dot";
-    if (txt) txt.textContent = isLocalFile ? "🔴 로컬 파일 주소 (확장 차단됨)" : "🔴 브릿지 미감지 (오프라인 모드)";
-    if (sub) sub.textContent = isLocalFile
+    statusClass(dot, "bridge-dot");
+    label(txt, isLocalFile ? "🔴 로컬 파일 주소 (확장 차단됨)" : "🔴 브릿지 미감지 (오프라인 모드)");
+    label(sub, isLocalFile
       ? `현재 주소(${location.protocol})에선 모바일 Tampermonkey 미작동 → GitHub Pages로 여세요!`
-      : "전송 시 턴 패키지가 클립보드에 자동 복사됩니다";
-    if (compact) compact.textContent = "오프라인";
-    if (qmSum) qmSum.textContent = isLocalFile ? "🔴 로컬주소 제한 (GitHub Pages 필요)" : "⚪ 브릿지 미감지 (클립보드 모드)";
-    if (guideBadge) { guideBadge.textContent = isLocalFile ? "로컬주소 제한" : "미설치"; guideBadge.className = "badge badge-warn"; }
+      : "전송 시 턴 패키지가 클립보드에 자동 복사됩니다");
+    label(compact, "오프라인");
+    label(qmSum, isLocalFile ? "🔴 로컬주소 제한 (GitHub Pages 필요)" : "⚪ 브릿지 미감지 (클립보드 모드)");
+    label(guideBadge, isLocalFile ? "로컬주소 제한" : "미설치", "badge badge-warn");
   }
   updateComposerButtonMode();
 }
@@ -12565,8 +12664,8 @@ function renderLeftDrawer() {
 function openStudioDrawer(tabId = "tab-char") {
   closeLeftDrawer();
   closeQuickMenu();
-  switchStudioTab(tabId);
   document.getElementById("risuStudioDrawer")?.classList.add("open");
+  switchStudioTab(tabId);
 }
 function closeStudioDrawer() {
   document.getElementById("risuStudioDrawer")?.classList.remove("open");
@@ -12585,18 +12684,41 @@ function switchStudioTab(tabId) {
 }
 
 // --- RisuAI Quick Scroll Rail ---
+let pendingChatJump=null;
 function scrollChatTo(top) {
+  pendingChatJump?.abort();
+  pendingChatJump=null;
+  if(typeof top==="function"){
+    if(historyWork.pending){
+      // A placeholder is shorter than its final card. Recalculate only
+      // explicit jumps, and never override a newer gesture or room change.
+      const owner=getActiveChatRecord(), generation=luaCalls;
+      const request=pendingChatJump=new AbortController();
+      for(const type of ["wheel","pointerdown","touchstart","keydown"]){
+        window.addEventListener(type,()=>request.abort(),{capture:true,passive:true,signal:request.signal});
+      }
+      historyWork.ready.then(()=>{
+        if(request.signal.aborted)return;
+        request.abort();
+        pendingChatJump=null;
+        if(owner===getActiveChatRecord() && generation===luaCalls)scrollChatTo(top);
+      });
+      return;
+    }
+    top=top();
+    if(!Number.isFinite(top))return;
+  }
   const distance=Math.abs(top-window.scrollY);
   const jump=distance>innerHeight*1.5 || matchMedia("(prefers-reduced-motion: reduce)").matches;
   window.scrollTo({top,behavior:jump?"instant":"smooth"});
 }
 function scrollToChatMsg(idx) {
   const row=document.getElementById("chatStream")?.children[idx];
-  if(row)scrollChatTo(window.scrollY+row.getBoundingClientRect().top-52);
+  if(row)scrollChatTo(()=>row.isConnected ? window.scrollY+row.getBoundingClientRect().top-52 : null);
 }
 function risuScrollNav(dir) {
   if (dir === "top") return scrollChatTo(0);
-  const bottom=()=>scrollChatTo(document.scrollingElement.scrollHeight-innerHeight);
+  const bottom=()=>scrollChatTo(()=>document.scrollingElement.scrollHeight-innerHeight);
   if (dir === "bottom") return bottom();
   const nodes=document.getElementById("chatStream").children;
   if (!nodes.length) return;
@@ -13740,7 +13862,7 @@ async function prepareUserTurn(userText, opts, checkpoint) {
   // A fast response may already have mounted both new rows.
   const tail=document.getElementById("chatStream")?.lastElementChild;
   if(tail?.dataset.msgId!==aiMsg.id)renderChatStream();
-  scrollChatTo(document.scrollingElement.scrollHeight-innerHeight);
+  risuScrollNav("bottom");
 }
 
 function onChatSendOrStop() {
@@ -14261,7 +14383,9 @@ function isLibrary(s){
 }
 function parseViewerState(raw){
   if(typeof raw!=="string")throw Error("저장된 형식 오류");
-  const s=JSON.parse(raw);
+  return validateViewerState(JSON.parse(raw));
+}
+function validateViewerState(s){
   const object=v=>v && typeof v==="object" && !Array.isArray(v);
   if(!object(s) || !object(s.scenario) || !object(s.charCard) || !object(s.toggles) ||
      ["characters","extraModules","chatMessages","personas"].some(k=>k in s && !Array.isArray(s[k])) ||
@@ -14348,7 +14472,7 @@ function pauseStorage(mode){
   storageEvent("guard",mode);
   return false;
 }
-async function readStateHead(){
+async function readStateHead(live=false){
   const db=await openAssetDB();
   try{
     const [physical,meta,checkpoint,card,mod,old,plugin,history,migration,media,part]=await readStorage(db,st=>[
@@ -14358,8 +14482,11 @@ async function readStateHead(){
       st.getKey(STATE_KEYS.migration),st.getKey(IDBKeyRange.bound("m:","m;")),st.getKey(IDBKeyRange.bound("z:soa2:","z:soa2;"))
     ]);
     const latest=history?.[0];
-    let raw;
-    try{raw=await unpackStateParts(db,physical,meta?.digest);}
+    let raw=physical,decoded;
+    try{
+      if(live && isPartManifest(physical))decoded=await unpackStateParts(db,physical,meta?.digest,true);
+      else raw=await unpackStateParts(db,physical,meta?.digest);
+    }
     catch(e){
       if(e instanceof DOMException || /idb/.test(e.message))throw e;
       return {damaged:true,meta,physical};
@@ -14367,7 +14494,7 @@ async function readStateHead(){
     const mismatch=isPartManifest(physical)?
       (!meta?.digest || meta.digest!==latest?.digest || latest.root!==physical || latest.id!==meta.id):
       (physical!==undefined && !!latest);
-    return {raw,physical,meta,checkpoint,indexId:latest?.id,mismatch,remains:!!(card||mod||old||plugin||latest||migration||media||part)};
+    return {raw,decoded,physical,meta,checkpoint,indexId:latest?.id,mismatch,remains:!!(card||mod||old||plugin||latest||migration||media||part)};
   }finally{db.close();}
 }
 function readLegacy(){
@@ -14382,7 +14509,7 @@ async function loadStateAsync(allowEmpty=false){
   importedLibrary=false;
   let head;
   for(let i=0;i<3;i++){
-    try{head=await readStateHead();break;}
+    try{head=await readStateHead(performanceMode.high);break;}
     catch(e){
       storageEvent("read",e);
       if(i===2 || e.name==="SecurityError")break;
@@ -14400,7 +14527,8 @@ async function loadStateAsync(allowEmpty=false){
   const source=useLegacy?legacy:raw;
   let state;
   try{
-    if(source!==undefined)state=parseViewerState(source);
+    if(head.decoded!==undefined)state=validateViewerState(head.decoded);
+    else if(source!==undefined)state=parseViewerState(source);
   }catch{return pauseStorage("damaged");}
   if(mismatch || (meta && (!meta.id || !state || state.__storageRevision!==meta.id ||
      Object.entries(stateCounts(state)).some(([k,v])=>Number.isInteger(meta[k]) && meta[k]!==v))))
@@ -14824,33 +14952,59 @@ async function packStateParts(state,plan,cache){
   return {root,parts,digest:await partDigest(root)};
 }
 
-async function checkedParts(db,keys){
+async function checkedParts(db,keys,cooperative=false){
   const blocks=new Map();
   const values=await readStorage(db,st=>keys.map(k=>st.get(k)));
-  for(let i=0;i<keys.length;i+=64){
-    await Promise.all(keys.slice(i,i+64).map(async(k,j)=>{
+  // The readonly transaction has completed. Limit concurrent UTF-8 buffers
+  // for large modules and let the UI run between checksum batches.
+  let start=performance.now();
+  for(let i=0;i<keys.length;){
+    let end=Math.min(i+64,keys.length);
+    if(cooperative){
+      let size=0;
+      for(let j=i;j<end;j++){
+        size+=values[j]?.length || 0;
+        if(size>=1048576){end=j+1;break;}
+      }
+    }
+    await Promise.all(keys.slice(i,end).map(async(k,j)=>{
       const text=values[i+j];
       if(typeof text!=="string" || k.slice(-64)!==await partDigest(text))throw Error("Missing or invalid state part");
       blocks.set(k,text);
     }));
+    i=end;
+    if(cooperative && performance.now()-start>=8){
+      await yieldForLoad();
+      start=performance.now();
+    }
   }
   return k=>JSON.parse(blocks.get(k)); // do not alias independent branches
 }
-async function unpackStateParts(db,raw,digest){
+async function unpackStateParts(db,raw,digest,live=false){
   if(!isPartManifest(raw))return raw;
   if(digest && await partDigest(raw)!==digest)throw Error("Manifest checksum mismatch");
-  const doc=JSON.parse(raw),read=await checkedParts(db,[...partKeys(doc)]);
+  const doc=JSON.parse(raw),read=await checkedParts(db,[...partKeys(doc)],live);
   const s=read(doc.base);
   s.__storageRevision=doc.id;
-  s.extraModules=doc.modules.map(read);
-  s.characters=doc.cards.map(c=>({
-    ...read(c.key),chats:c.rooms.map(r=>({...read(r.key),messages:r.rows.map(read)}))
-  }));
+  let start=performance.now();
+  s.extraModules=[];
+  for(const key of doc.modules){
+    s.extraModules.push(read(key));
+    if(live && performance.now()-start>=8){await yieldForLoad();start=performance.now();}
+  }
+  s.characters=[];
+  for(const c of doc.cards){
+    s.characters.push({...read(c.key),chats:c.rooms.map(r=>({...read(r.key),messages:r.rows.map(read)}))});
+    if(live && performance.now()-start>=8){await yieldForLoad();start=performance.now();}
+  }
   if(s.activeCharId){
-    const ch=s.characters.find(c=>c.id===s.activeCharId);
-    s.chatMessages=(ch.chats.find(r=>r.id===ch.activeChatId)||ch.chats[0]).messages;
+    const i=s.characters.findIndex(c=>c.id===s.activeCharId),ch=s.characters[i];
+    const j=Math.max(0,ch.chats.findIndex(r=>r.id===ch.activeChatId));
+    // A normal JSON round trip gives the live mirror independent objects.
+    // Parse just those rows again instead of copying the entire library.
+    s.chatMessages=live?doc.cards[i].rooms[j].rows.map(read):ch.chats[j].messages;
   }else s.chatMessages=doc.loose.map(read);
-  return JSON.stringify(s);
+  return live?s:JSON.stringify(s);
 }
 
 // Include the current manifest in the history index so losing only the two
@@ -21031,7 +21185,8 @@ const viewerReady = (async function init(allowEmpty=false) {
   // Ask browser to keep our IndexedDB data persistent (not auto-evicted under storage pressure)
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch {}
   const hadSaved = await loadStateAsync(allowEmpty===true);
-  document.body.inert=false;
+  const fast=performanceMode.high && hadSaved && storageMode==="ready";
+  if(!fast)document.body.inert=false;
   if(storageMode!=="ready"){
     retryStorageInit=init;
     if(!storageBridgeReady){initBridgeClient();storageBridgeReady=true;}
@@ -21039,47 +21194,50 @@ const viewerReady = (async function init(allowEmpty=false) {
     return;
   }
   retryStorageInit=null;
-  const fast=performanceMode.high && hadSaved;
-  if(fast)await yieldToChatUI();
-  rebuildToggleGroups();
-  if (!hadSaved) {
-    applyProfile("gem4",false);
-    // On PC desktop fresh launch, default Enter-to-send ON (Shift+Enter for newline)
-    try {
-      if (window.matchMedia && window.matchMedia("(pointer: fine)").matches && window.innerWidth >= 900) {
-        STATE.uiOpts.sendOnEnter = true;
-      }
-    } catch {}
-  }
-  initPcDesktopHelpers();
-  applyTheme();
-  applyUiOpts();
-  // setStartMode below compiles the same preview with assets available.
-  syncAisOptCheckboxes(!fast);
-  syncAuxConfigUI();
-  syncScenarioInputs();
-  updateFileInfo();
-  // Resolve the manifests before the first render. Plugin startup below will
-  // refresh the chat itself if it installs display hooks.
-  if(!storageBridgeReady){initBridgeClient();storageBridgeReady=true;}
-  await loadAssetsFromIDB();
-  if(fast)await yieldToChatUI();
-  renderCharCardUI();
-  renderExtraModulesUI();
-  renderHypaList();
-  if(fast)await yieldToChatUI();
-  renderToggles();
-  renderSavedProfiles();
-  if(fast)await yieldToChatUI();
-  setStartMode(STATE.startMode || "system",false);
-  if(!fast || document.getElementById("tab-output").classList.contains("active"))updateTurnMatches();
-  if(fast)await yieldToChatUI();
-  renderChatStream();
-  updateTopbarCharUI();
-  updateChatComposerPills();
-  updateFirstMesSyncUI();
-  syncSystemDirtyUI();
-  renderLeftDrawer();
+  // Keep default form values inaccessible until the loaded room owns the UI.
+  try{
+    if(fast)await yieldForLoad();
+    rebuildToggleGroups();
+    if (!hadSaved) {
+      applyProfile("gem4",false);
+      // On PC desktop fresh launch, default Enter-to-send ON (Shift+Enter for newline)
+      try {
+        if (window.matchMedia && window.matchMedia("(pointer: fine)").matches && window.innerWidth >= 900) {
+          STATE.uiOpts.sendOnEnter = true;
+        }
+      } catch {}
+    }
+    initPcDesktopHelpers();
+    applyTheme();
+    applyUiOpts();
+    // setStartMode below compiles the same preview with assets available.
+    syncAisOptCheckboxes(!fast);
+    syncAuxConfigUI();
+    syncScenarioInputs();
+    updateFileInfo();
+    // Resolve the manifests before the first render. Plugin startup below will
+    // refresh the chat itself if it installs display hooks.
+    if(!storageBridgeReady){initBridgeClient();storageBridgeReady=true;}
+    await loadAssetsFromIDB();
+    if(fast)await yieldForLoad();
+    if(fast && STATE.chatMessages.length>=24)await prepareAssetIndex();
+    renderCharCardUI();
+    renderExtraModulesUI();
+    renderHypaList();
+    if(fast)await yieldForLoad();
+    renderToggles();
+    renderSavedProfiles();
+    if(fast)await yieldForLoad();
+    setStartMode(STATE.startMode || "system",false);
+    if(!fast || document.getElementById("tab-output").classList.contains("active"))updateTurnMatches();
+    if(fast)await yieldForLoad();
+    renderChatStream();
+    updateTopbarCharUI();
+    updateChatComposerPills();
+    updateFirstMesSyncUI();
+    syncSystemDirtyUI();
+    renderLeftDrawer();
+  }finally{document.body.inert=false;}
   if(historyWork.pending)await historyWork.ready;
   await plugins.init();
   if ((document.getElementById("washInput").value || "").trim()) runWasher();
