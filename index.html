@@ -125,6 +125,8 @@ html, body {
   background: var(--bg2); padding: 4px; border-radius: var(--radius-sm);
   border: 1px solid var(--card-border); margin-bottom: 12px;
 }
+.perf-options {display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:3px;margin-top:5px;border-radius:12px;background:var(--bg)}
+.perf-options .seg-btn {min-height:42px}
 .seg-btn {
   background: transparent; border: none; color: var(--text2);
   padding: 9px 8px; border-radius: 8px; font-size: 12.5px; font-weight: 800;
@@ -777,6 +779,14 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
   display: flex; flex-direction: column;
 }
 .risu-studio-drawer.open { transform: translateX(0); }
+/* The closed studio contains long prompt text areas and the entire lore
+   editor. Do not lay them out behind the chat on each mobile resize. */
+@supports (content-visibility:hidden) {
+  .fast-viewer .risu-studio-drawer:not(.open) {content-visibility:hidden}
+  .fast-viewer .risu-studio-drawer {
+    transition:transform .24s cubic-bezier(.22,1,.36,1),content-visibility .24s allow-discrete;
+  }
+}
 .risu-studio-bar {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: calc(10px + var(--safe-top)) 12px 10px 12px;
@@ -1089,7 +1099,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       <div class="risu-quick-menu" id="risuQuickMenu">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;padding:0 2px;">
           <strong style="font-size:12.5px;color:var(--text);" id="qmBridgeSummary">🔴 AIS 대기중</strong>
-          <small id="qmViewerVersion" style="color:var(--text2);margin-left:auto;font-size:11px;white-space:nowrap">뷰어 v1.12.0</small>
+          <small id="qmViewerVersion" style="color:var(--text2);margin-left:auto;font-size:11px;white-space:nowrap">뷰어 v1.13.1</small>
           <button class="chip" aria-label="빠른 메뉴 닫기" style="padding:2px 8px;font-size:11px;" onclick="closeQuickMenu()">✕</button>
         </div>
         <div class="mobile-shortcuts">
@@ -1372,6 +1382,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       </div>
     </div>
 
+    <div class="card" id="performanceSettings"></div>
     <div class="card">
       <div class="card-title"><span>🚀 AIS 성능 극대화 스위치</span></div>
       <div class="ais-opt">
@@ -1533,7 +1544,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       </select>
 
       <div id="auxTabPanel" hidden>
-        <div class="card-desc">브릿지 v1.12.0 이상을 권장합니다. 보조 지침은 전용 탭의 System Instructions에 넣고 매번 빈 대화에서 실행합니다. 메인과 사용 한도를 공유할 수 있습니다.</div>
+        <div class="card-desc">브릿지 v1.13.1 이상을 권장합니다. 보조 지침은 전용 탭의 System Instructions에 넣고 매번 빈 대화에서 실행합니다. 메인과 사용 한도를 공유할 수 있습니다.</div>
         <div class="btn-row">
           <button type="button" class="btn btn-primary" id="auxTabOpen" onclick="auxTab.open()">보조 탭 열기</button>
           <button type="button" class="chip" id="auxWindowOpen" onclick="auxTab.open(true)">별도 창으로 열기</button>
@@ -1835,6 +1846,135 @@ const RPACK_MAP_B64 = "xA0eC70rP1X8RW71ZlNPGuC7MJSGumu/QVBvm+/etxBhFyDfMomonW2ry
 const RISU_JSON_LUA = JSON.parse(document.getElementById("embedded-json-lua").textContent);
 const STORAGE_KEY = "soakma_ais_v2_state";
 const PROFILES_KEY = "soakma_ais_profiles_v1";
+// Local preference only. Do not store runtime caches in rooms, exports or backups.
+const performanceMode=(()=>{
+  const key="soakma_perf_v1";
+  let high=false;
+  try{high=localStorage.getItem(key)==="high";}catch{}
+  const nativeSizing=window.CSS?.supports?.("field-sizing","content");
+  function paint(root){
+    for(const button of root.querySelectorAll("[data-perf-mode]")){
+      const pressed=(button.dataset.perfMode==="high")===high;
+      button.classList.toggle("active",pressed);
+      button.setAttribute("aria-pressed",String(pressed));
+    }
+  }
+  function sizeInput(){
+    document.documentElement.classList.toggle("fast-viewer",high);
+    const el=document.getElementById("chatInput");
+    if(!el || !nativeSizing)return;
+    if(high){
+      el.style.setProperty("field-sizing","content");
+      el.style.removeProperty("height");
+    }else if(el.style.getPropertyValue("field-sizing")){
+      el.style.removeProperty("field-sizing");
+      onChatInputResize();
+    }
+  }
+  function select(next){
+    if(next===high)return;
+    high=next;
+    let saved=true;
+    try{if(high)localStorage.setItem(key,"high");else localStorage.removeItem(key);}catch{saved=false;}
+    paint(document);
+    sizeInput();
+    showToast((high?"고사양":"기존 사양")+" 적용"+(saved?"":" · 저장할 수 없어 이 탭에서만 적용됩니다"));
+  }
+  function mount(root){
+    if(!root)return;
+    root.innerHTML='<div class="field-label"><span>뷰어 성능</span></div>'+
+      '<div class="perf-options" role="group" aria-label="뷰어 성능">'+
+      '<button type="button" class="seg-btn" data-perf-mode="standard">기존 사양</button>'+
+      '<button type="button" class="seg-btn" data-perf-mode="high">고사양</button></div>'+
+      '<div class="ais-opt-sub" style="margin:7px 0 12px">고사양은 화질을 유지하면서 긴 대화와 대형 모듈의 반복 처리를 줄입니다. 1탭과 2탭의 설정은 따로 저장됩니다.</div>';
+    for(const button of root.querySelectorAll("[data-perf-mode]"))
+      button.onclick=()=>select(button.dataset.perfMode==="high");
+    paint(root);
+  }
+  mount(document.getElementById("performanceSettings"));
+  if(high)sizeInput();
+
+  // Combine simultaneous requests across message roots. Keep the original
+  // manifest identity; readLazyAssetBatch rejects stale entries on completion.
+  const waiting=[];
+  let active=0;
+  function pump(){
+    while(active<2 && waiting.length){
+      const job=waiting.shift();
+      // A newer import can reuse a storage key with a different owner.
+      const current=job.pairs.filter(([key,meta])=>LAZY_KEY_META.get(key)===meta);
+      if(!current.length){job.done();continue;}
+      active++;
+      readLazyAssetBatch(current).then(job.done,job.fail).finally(()=>{active--;pump();});
+    }
+  }
+  function readAssets(batch){
+    if(!high)return readLazyAssetBatch(batch);
+    if(!waiting.length)queueMicrotask(pump);
+    const pending=[];
+    for(let offset=0;offset<batch.length;){
+      let job=waiting.at(-1);
+      if(!job || job.pairs.length===48){
+        job={pairs:[]};
+        job.ready=new Promise((done,fail)=>Object.assign(job,{done,fail}));
+        waiting.push(job);
+      }
+      pending.push(job.ready);
+      while(job.pairs.length<48 && offset<batch.length)job.pairs.push(batch[offset++]);
+    }
+    return Promise.all(pending);
+  }
+  return {get high(){return high;},get autoSize(){return high && nativeSizing;},mount,readAssets};
+})();
+
+// Drain expensive *DOM mounts* in small batches. Parsing, display callbacks
+// and message identity stay in the ordinary renderer. Neither the queue nor
+// the warm-up window contains saved messages after a room switch.
+const historyWork=(()=>{
+  let scheduled=false,done=null,ready=Promise.resolve(),styles=null;
+  const tasks=new Map();
+  function finish(){
+    styles=null;
+    done?.();
+    done=null;
+  }
+  function drain(){
+    scheduled=false;
+    const end=performance.now()+6;
+    let count=0;
+    for(const [body,paint] of tasks){
+      tasks.delete(body);
+      try{if(body.isConnected)paint();}
+      catch(error){console.error("History render failed",error);}
+      if(++count>=8 || performance.now()>=end)break;
+    }
+    if(tasks.size)schedule();
+    else finish();
+  }
+  function schedule(){
+    if(scheduled)return;
+    scheduled=true;
+    setTimeout(drain,0);
+  }
+  function enqueue(body,paint){
+    if(!done)ready=new Promise(resolve=>{done=resolve;});
+    tasks.set(body,paint);
+    schedule();
+  }
+  // All rows can refer to the same large stylesheet. Reuse hydrated URLs
+  // across a batch, without changing cascade order or stripping @imports.
+  function hydrated(css){
+    const index=ASSET_INDEX;
+    if(!index?.resolved.size || !css.includes("risu-lazy://"))return css;
+    if(styles?.source===css && styles.index===index && styles.count===index.resolved.size)return styles.css;
+    styles={source:css,index,count:index.resolved.size,
+      css:css.replace(/risu-lazy:\/\/[^'")\s]+/g,url=>currentAssetUrl(index,url))};
+    return styles.css;
+  }
+  return {enqueue,hydrated,get ready(){return ready;},get pending(){return tasks.size>0;},
+    clear(){tasks.clear();finish();}};
+})();
+
 
 const RISU_ONLY_TOGGLES = new Set(["lightmode","ban_CSS","episode_display_removal","cot_box","cuevisible","RPD","simulation"]);
 const WASHER_LINKED_TOGGLES = new Set(["ban_cot_out","nocomma","zerocomma","stopbracket","anitiating","zerowithbozi"]);
@@ -2840,7 +2980,7 @@ async function hydrateLazyIdbKeys(idbKeys) {
     else batch.push([key,meta]);
   }
   if(batch.length){
-    const read=readLazyAssetBatch(batch).finally(()=>{
+    const read=performanceMode.readAssets(batch).finally(()=>{
       for(const [,meta] of batch)LAZY_INFLIGHT.delete(meta);
     });
     for(const [,meta] of batch)LAZY_INFLIGHT.set(meta,read);
@@ -4576,7 +4716,27 @@ function combineLore(items,ctx){
     return false;
   });
 }
+// Cache only stateless patterns from the card. Never retain expanded CBS
+// values, query results, or a reference to an inactive room.
+const lorePatterns=new WeakMap();
+const supportsWordBoundary=(()=>{
+  try{return new RegExp("(?<![\\p{L}\\p{N}_])x","iu").test("x");}catch{return false;}
+})();
+function lorePattern(source,body,flags,reuse){
+  if(!reuse || body.length>4096)return new RegExp(body,flags);
+  let cached=lorePatterns.get(source);
+  if(!cached)lorePatterns.set(source,cached=new Map());
+  const key=flags+"\0"+body;
+  let re=cached.get(key);
+  if(!re){
+    re=new RegExp(body,flags);
+    if(cached.size>=64)cached.clear();
+    cached.set(key,re);
+  }
+  return re;
+}
 function scanTriggeredLorebooks(scanText,opts={}){
+  const fast=performanceMode.high;
   const cfg=STATE.charCard.loreSettings||{};
   const all=[...(STATE.localLore||[]),...(STATE.charCard.lorebook||[])];
   for(const mod of STATE.extraModules||[])if(mod.enabled)all.push(...(mod.lorebook||[]));
@@ -4608,8 +4768,19 @@ function scanTriggeredLorebooks(scanText,opts={}){
         const lit=key.match(/^\/([\s\S]+)\/([dgimsuvy]*)$/);
         if(lit || lb.use_regex || whole){
           try{
-            const body=lit?lit[1]:lb.use_regex?key:"(?<![\\p{L}\\p{N}_])"+key.replace(/[.*+?^$${}()|[\]\\]/g,"\\$&")+"(?![\\p{L}\\p{N}_])";
-            const re=new RegExp(body,lit?lit[2].replace(/[gy]/g,""):(sensitive?"u":"iu"));
+            const literal=!lit && !lb.use_regex ? key.replace(/[.*+?^$${}()|[\]\\]/g,"\\$&") : null;
+            const body=literal!==null?"(?<![\\p{L}\\p{N}_])"+literal+"(?![\\p{L}\\p{N}_])":lit?lit[1]:key;
+            const flags=lit?lit[2].replace(/[gy]/g,""):(sensitive?"u":"iu");
+            const reuse=fast && !raw.includes("{{");
+            // The Unicode boundary checks are expensive to compile for every
+            // name in a large roster. Only run them after a literal hit,
+            // keeping exactly the same Unicode folding and word boundaries.
+            if(fast && literal!==null && body.length<=4096 && supportsWordBoundary){
+              const probe=lorePattern(source,literal,flags,reuse);
+              let exact;
+              return text=>probe.test(text) && (exact ||= new RegExp(body,flags)).test(text);
+            }
+            const re=lorePattern(source,body,flags,reuse);
             return text=>re.test(text);
           }catch{}
         }
@@ -4622,7 +4793,10 @@ function scanTriggeredLorebooks(scanText,opts={}){
       });
       const matched=new Set();
       return text=>{
-        for(const test of checks)if(!matched.has(test) && test(text))matched.add(test);
+        for(const test of checks){
+          if(fast && !all && matched.size)break;
+          if(!matched.has(test) && test(text))matched.add(test);
+        }
         return exclude!==(all?matched.size===checks.length:matched.size>0);
       };
     };
@@ -5898,7 +6072,7 @@ function buildMiniPHI() {
 // ============================================================
 // 6. START MODES & DYNAMIC TURN BUILDER
 // ============================================================
-function setCleanTextMode(enabled,persist=true) {
+function setCleanTextMode(enabled,persist=true,compile=true) {
   STATE.aisOpts.cleanTextMode = Boolean(enabled);
   document.getElementById("visBtnViewer").classList.toggle("active", !enabled);
   document.getElementById("visBtnClean").classList.toggle("active", enabled);
@@ -5910,7 +6084,7 @@ function setCleanTextMode(enabled,persist=true) {
     b.className = "badge " + (enabled ? "badge-ais" : "badge-wash");
   }
   if(persist)saveState();
-  compileForAIS();
+  if(compile)compileForAIS();
 }
 
 function copyMidChatCleanSwitch() {
@@ -7299,6 +7473,7 @@ function setLuaBadgeState(state, detail = "") {
 }
 
 function resetLuaEngines() {
+  historyWork.clear();
   partialEdit.reset();
   displayViewport={};
   plugins.cancelSend();
@@ -7545,6 +7720,16 @@ json = require 'json'
 
 do
 local reads, previousVersion, savedRows, savedBytes = nil, nil, {}, 0
+local displayLength, scanReader, fullCount
+local function validateRows()
+  local version = __displayHistoryVersion()
+  if previousVersion ~= version then
+    previousVersion, savedRows, savedBytes, fullCount = version, {}, 0, nil
+  end
+end
+local function privateRow(row)
+  return {role=row.role, data=row.data, time=row.time, chatId=row.chatId}
+end
 local function coroutineWrapper(callback, immediate)
   return function(...)
     local co = coroutine.create(callback)
@@ -7581,7 +7766,41 @@ function async(callback)
   return coroutineWrapper(callback, false)
 end
 
-local nativeGetChat = getChatMain
+local nativeGetChat, nativeFull, nativeLength = getChatMain, getFullChatMain, getChatLength
+-- Remember only small strings, not listener results. JS validates every
+-- dependency at the next dispatch (including writes from another engine).
+local varEpoch, varsActive, varCount, varReads = nil, false, 0, {}
+local function displayGetter(name, prefix)
+  local native = _G[name]
+  local function getter(id, key)
+    if not reads or not varsActive or type(key) ~= "string" or #key > 128 then return native(id, key) end
+    local k = prefix .. key
+    local prior = varReads[k]
+    if prior then return prior end
+    if varCount >= 160 then return native(id, key) end
+    local result = __displayVar(prefix, key)
+    if #result <= 256 then
+      varReads[k], varCount = result, varCount + 1
+    end
+    return result
+  end
+  return function(enable)
+    if enable and _G[name] == native then _G[name] = getter
+    elseif not enable and _G[name] == getter then _G[name] = native end
+  end
+end
+local chatGetter, globalGetter = displayGetter("getChatVar", "c"), displayGetter("getGlobalVar", "g")
+for _, name in ipairs({"setChatVar","setChatVarChanged","setGlobalVar"}) do
+  local write = _G[name]
+  _G[name] = function(...)
+    varsActive = false
+    return write(...)
+  end
+end
+local function currentLength(...)
+  if reads and displayLength then return displayLength end
+  return nativeLength(...)
+end
 function getChat(id, index)
   if not reads or type(index) ~= "number" or index % 1 ~= 0 or nativeGetChat ~= getChatMain then
     return getChatMain(id, index, true)
@@ -7591,10 +7810,8 @@ function getChat(id, index)
   -- pay for a shared snapshot check. Always return private mutable tables.
   if reads < 3 then return getChatMain(id, index, true) end
   if reads == 3 then
-    local version = __displayHistoryVersion()
-    if previousVersion ~= version then
-      previousVersion, savedRows, savedBytes = version, {}, 0
-    end
+    if displayLength then scanReader = true end
+    validateRows()
   end
   local row = savedRows[index]
   if not row then
@@ -7603,7 +7820,7 @@ function getChat(id, index)
     savedRows[index] = row
     savedBytes = savedBytes + #row.data + 96
   end
-  return {role=row.role, data=row.data, time=row.time, chatId=row.chatId}
+  return privateRow(row)
 end
 for _, name in ipairs({"setChat","setChatRole","cutChat","removeChat","addChat","insertChat","setFullChatMain"}) do
   local write = _G[name]
@@ -7613,7 +7830,29 @@ for _, name in ipairs({"setChat","setChatRole","cutChat","removeChat","addChat",
   end
 end
 function getFullChat(id)
-  return getFullChatMain(id, true)
+  if not reads or not displayLength or nativeFull ~= getFullChatMain then return getFullChatMain(id, true) end
+  -- Share the same bounded snapshot as getChat, never a listener's tables.
+  if reads < 3 then
+    validateRows()
+    scanReader, reads = true, 3
+  end
+  if fullCount == displayLength then
+    local copy = {}
+    for i=1,fullCount do copy[i] = privateRow(savedRows[i-1]) end
+    return copy
+  end
+  local rows = nativeFull(id, true)
+  if fullCount == false or #rows ~= displayLength then return rows end
+  local bytes = 0
+  for i=1,#rows do
+    local text = rows[i].data
+    if type(text) ~= "string" then return rows end
+    bytes = bytes + #text + 96
+    if bytes > 1048576 then fullCount = false; return rows end
+  end
+  savedRows, savedBytes, fullCount = {}, bytes, #rows
+  for i=1,#rows do savedRows[i-1] = privateRow(rows[i]) end
+  return rows
 end
 function getRecentChats(id, count)
   return getRecentChatsMain(id, count, true)
@@ -7811,14 +8050,30 @@ end
 callListenMain = async(runListeners)
 local originalListener = callListenMain
 local dispatchEdit = coroutineWrapper(runListeners, true)
-function __dispatchRisuEdit(eventType, id, value, meta, longDisplay, trackRequest)
+function __dispatchRisuEdit(eventType, id, value, meta, longDisplay, trackRequest, length, first, role)
+  if length and type(meta) == "number" then meta = {index=meta, isFirstMes=first, role=role} end
   if callListenMain ~= originalListener then
     if type(value) == "table" then value = json.encode(value) end
     return callListenMain(eventType, id, value, json.encode(meta))
   end
-  reads = longDisplay and 0 or nil
+  displayLength = length
+  reads = longDisplay and ((length and scanReader) and 2 or 0) or nil
+  if length then
+    if getChatLength == nativeLength then getChatLength = currentLength end
+    local epoch = __checkDisplayVars()
+    if varEpoch ~= epoch then varEpoch, varCount, varReads = epoch, 0, {} end
+    varsActive = true
+    chatGetter(true)
+    globalGetter(true)
+  end
   local result = dispatchEdit(eventType, id, value, meta, trackRequest)
-  reads = nil
+  reads, displayLength, varsActive = nil, nil, false
+  if length then
+    if getChatLength == currentLength then getChatLength = nativeLength end
+    chatGetter(false)
+    globalGetter(false)
+  end
+  if length and result == value then return nil end
   return result
 end
 end
@@ -7860,11 +8115,12 @@ async function getOrCreateLuaEntry(cacheKey, code, accessPath = []) {
   engine.global.set("__registerEditListener", etype => editListeners.add(String(etype)));
   // Most Lua reads are plain chat keys. The toggle fallback does not need a
   // full CBS context (all global variables, memory search, and chat scans).
-  engine.global.set("getChatVar", (_id, key) => {
+  function readChatVar(_id,key) {
     const k=String(key||"").trim();
     if (!k || k in (STATE.chatVars||{}) || k in (STATE.charCard?.defaultVariables||{}))return getChatVarValue(k);
     return readToggleValue(k) ?? "null";
-  });
+  }
+  engine.global.set("getChatVar",readChatVar);
   engine.global.set("setChatVar", (_id, key, val) => {
     if (setChatVarValue(key, val)) rt().mutated = true;
   });
@@ -7874,9 +8130,32 @@ async function getOrCreateLuaEntry(cacheKey, code, accessPath = []) {
     // Lua reserves an explicit false from an entry point for stopSending.
     return ch ? true : undefined;
   });
-  engine.global.set("getGlobalVar", (_id, key) => {
+  function readGlobalVar(_id,key) {
     const k = String(key || "").trim();
     return (k.startsWith("toggle_") ? readToggleValue(k.slice(7)) : undefined) ?? readToggleValue(k) ?? "null";
+  }
+  engine.global.set("getGlobalVar",readGlobalVar);
+  const displayVars=new Map();
+  let varEpoch=0;
+  engine.global.set("__displayVar",(prefix,key)=>{
+    const read=prefix==="g"?readGlobalVar:readChatVar;
+    const value=read(null,key);
+    if(typeof key==="string" && key.length<=128 && value.length<=256 && displayVars.size<160){
+      displayVars.set(prefix+key,{read,key,value});
+    }
+    return value;
+  });
+  engine.global.set("__checkDisplayVars",()=>{
+    // Lua counts UTF-8 bytes and may decline values that fit the JS
+    // length limit. Drop both sides together if the JS budget filled.
+    if(displayVars.size>=160){displayVars.clear();return ++varEpoch;}
+    for(const {read,key,value} of displayVars.values()){
+      if(read(null,key)===value)continue;
+      displayVars.clear();
+      varEpoch++;
+      break;
+    }
+    return varEpoch;
   });
   engine.global.set("setGlobalVar", (_id, key, val) => {
     if (!allowLua("setGlobalVar")) return false;
@@ -7905,7 +8184,11 @@ async function getOrCreateLuaEntry(cacheKey, code, accessPath = []) {
   });
   engine.global.set("alertConfirm", (_id, val) => risuAlertConfirm(val));
   engine.global.set("sleep", (a, b) => new Promise(r => setTimeout(() => r(true), Math.min(Number(b !== undefined ? b : a) || 0, 10000))));
-  engine.global.set("cbs", (a, b) => evalCBS(String((b !== undefined && b !== null) ? b : (a || "")), buildContext(123,{triggerId:rt().refresh?.triggerId})));
+  function luaCBS(text,extra){
+    if(performanceMode.high && typeof text==="string" && !text.includes("{{"))return text;
+    return evalCBS(text,buildContext(123,extra));
+  }
+  engine.global.set("cbs", (a, b) => luaCBS(String((b !== undefined && b !== null) ? b : (a || "")),{triggerId:rt().refresh?.triggerId}));
   engine.global.set("logMain", val => { try { console.log("[RisuLua]", JSON.parse(val)); } catch { console.log("[RisuLua]", val); } });
   engine.global.set("getTokens", (a, b) => {
     if (b !== undefined && b !== null) return estimateTokens(String(b));
@@ -8069,7 +8352,7 @@ async function getOrCreateLuaEntry(cacheKey, code, accessPath = []) {
     if (!allowLua("setPersonaName")) return false;
     STATE.scenario.user = String(val ?? ""); rt().mutated = true; return true;
   });
-  engine.global.set("getPersonaDescription", () => evalCBS(STATE.scenario.persona || "", buildContext(123)));
+  engine.global.set("getPersonaDescription", () => luaCBS(STATE.scenario.persona || ""));
   engine.global.set("setPersonaDescription", (_id, val) => {
     if (!allowLua("setPersonaDescription")) return false;
     STATE.scenario.persona = String(val ?? ""); rt().mutated = true; return true;
@@ -8097,7 +8380,8 @@ async function getOrCreateLuaEntry(cacheKey, code, accessPath = []) {
     STATE.charCard.backgroundHTML = String(val ?? ""); rt().mutated = true; return true;
   });
   engine.global.set("getLoreBooksMain", (_id, search, native) => {
-    const ctx = buildContext(123);
+    const fast=performanceMode.high;
+    let ctx=fast?null:buildContext(123);
     const all = [...(STATE.localLore || []), ...(STATE.charCard.lorebook || [])];
     for (const m of (STATE.extraModules || [])) if (m.enabled && m.lorebook) all.push(...m.lorebook);
     const q = String(search ?? "");
@@ -8112,7 +8396,7 @@ async function getOrCreateLuaEntry(cacheKey, code, accessPath = []) {
       secondkey: (b.secondary_keys || []).join(", "),
       alwaysActive: Boolean(b.constant),
       insertorder: b.order || 100,
-      content: evalCBS(b.content || "", ctx)
+      content: fast && !(b.content||"").includes("{{") ? b.content||"" : evalCBS(b.content || "", ctx ||= buildContext(123))
     }));
     return luaRows(found,native);
   });
@@ -8208,6 +8492,12 @@ async function getOrCreateLuaEntry(cacheKey, code, accessPath = []) {
     return tag;
   });
 
+  // Long scripts compile synchronously in Wasmoon. Give the browser an
+  // input opportunity after setting up the host, before running the card.
+  if(performanceMode.high && code.length>=131072 && !document.hidden){
+    await yieldToChatUI();
+    if(obsolete())return null;
+  }
   try {
     await engine.doString(wrapRisuLuaCode(code));
   } catch (err) {
@@ -8305,7 +8595,14 @@ async function invokeLuaScript(cacheKey, code, opts) {
             opts.data.every(m=>m && typeof m.content==="string" && typeof m.role==="string" && Object.keys(m).length===2);
           const val = direct ? String(opts.data ?? "") : rows ? opts.data : JSON.stringify(opts.data);
           const tracking=mode==="editRequest" && !!opts.trackRows;
-          const out = await fn(mode, accessKey, val, opts.meta || {},(direct || rows) && STATE.chatMessages.length>=16,tracking);
+          const long=(direct || rows) && STATE.chatMessages.length>=16;
+          const meta=opts.meta || {};
+          let out;
+          if(direct && long && performanceMode.high){
+            const compact=typeof meta.index==="number" && typeof meta.isFirstMes==="boolean" &&
+              typeof meta.role==="string" && Object.keys(meta).length===3;
+            out=await fn(mode,accessKey,val,compact?meta.index:meta,long,tracking,risuChatLength(),meta.isFirstMes,meta.role);
+          }else out=await fn(mode,accessKey,val,meta,long,tracking);
           res = direct ? (typeof out === "string" ? out : opts.data) : JSON.parse(out);
           if(tracking){
             // A custom callListenMain can still return a plain JSON array.
@@ -10564,8 +10861,20 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
 
     // Inject ONLY <style> blocks from backgroundHTML/backgroundEmbedding into individual chat messages
     // (All HTML HUD buttons, overlays, and full-screen modals render ONCE globally in #risuBackgroundDomHost!)
-    const bgHtmlEval = messageStyles(ctx,activeScripts,content);
+    const styles = messageStyles(ctx,activeScripts,content);
+    if(opts.batchMount && !outEl.__paint && !plugins.running.size){
+      // Only the first mount of a new history row is deferred. An updated
+      // display replaces its own queued preview, never another message.
+      const message=STATE.chatMessages[msgIdx];
+      historyWork.enqueue(outEl,()=>{
+        if(generation===luaCalls && rev===outEl.__luaRenderRev && STATE.chatMessages[msgIdx]===message)
+          mount(historyWork.hydrated(styles));
+      });
+      return html;
+    }
+    return mount(styles);
 
+    function mount(bgHtmlEval){
     const shadowCss = `
       :host { display: block; color: ${isLight ? "#181a26" : "#eceef4"}; font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", sans-serif; font-size: ${fSize}px; line-height: ${lHeight}; word-break: keep-all; }
       * { box-sizing: border-box; }
@@ -10706,6 +11015,7 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
     plugins.attach(outEl.shadowRoot);
     if (ctx.renderAudio) mountCardAudio(outEl,ctx.chatIndex);
     return html;
+    }
   };
 
   // Keep the last completed display while a live hook refreshes an unchanged
@@ -10715,7 +11025,7 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
   const rev=outEl.__luaRenderRev=(outEl.__luaRenderRev||0)+1;
   outEl.__source=opts.retain ? raw : null;
   if(!deferPreview)outEl.__changedByHook=false;
-  if(staged && !outEl.shadowRoot){
+  if((staged || opts.batchMount) && !outEl.shadowRoot){
     const root=outEl.attachShadow({mode:"open"});
     root.textContent="카드 준비 중…";
   }
@@ -11107,7 +11417,7 @@ function initBridgeClient() {
       else if (msg.type === "http_result") handleIncomingBridgeHttpResult(msg.payload);
       updateBridgeStatusUI();
     });
-    try { window.parent.postMessage({ __soakmaBridge: true, dir: "to-ais", type: "hello", payload:{viewerVersion:"1.12.0"} }, "*"); } catch {}
+    try { window.parent.postMessage({ __soakmaBridge: true, dir: "to-ais", type: "hello", payload:{viewerVersion:"1.13.1"} }, "*"); } catch {}
   }
 
   // 1. CustomEvent transport (100% MV3 / Mobile Edge / Firefox safe!)
@@ -12322,7 +12632,7 @@ function closeQuickMenu() {
 }
 function onChatInputResize() {
   const inp = document.getElementById("chatInput");
-  if (inp) {
+  if (inp && !performanceMode.autoSize) {
     inp.style.height = "auto";
     inp.style.height = Math.min(126, Math.max(38, inp.scrollHeight)) + "px";
   }
@@ -12450,6 +12760,7 @@ function openDisplaySettingsModal() {
   bd.className = "risu-modal-backdrop";
   bd.innerHTML = `<div class="risu-modal" style="max-width:440px;">
     <div class="risu-modal-title">🎨 RisuAI 화면 · 폰트 · 테마 설정</div>
+    <div class="field-group" id="dsPerformance"></div>
     <div class="field-group">
       <div class="field-label"><span>채팅 표시 스타일</span></div>
       <div class="seg-tabs">
@@ -12499,6 +12810,7 @@ function openDisplaySettingsModal() {
     STATE.theme = bd.querySelector("#dsLight").checked ? "light" : "dark";
     applyTheme(); applyUiOpts(); saveState(); renderChatStream();
   };
+  performanceMode.mount(bd.querySelector("#dsPerformance"));
   bd.querySelector("#dsClassic").onclick = () => { ui.chatStyle = "classic"; bd.querySelector("#dsClassic").classList.add("active"); bd.querySelector("#dsBubble").classList.remove("active"); apply(); };
   bd.querySelector("#dsBubble").onclick = () => { ui.chatStyle = "bubble"; bd.querySelector("#dsBubble").classList.add("active"); bd.querySelector("#dsClassic").classList.remove("active"); apply(); };
   ["#dsCompleteOnly", "#dsFont", "#dsLine", "#dsRail", "#dsAva", "#dsQuoteCol", "#dsItal", "#dsEnter", "#dsBlockEdit", "#dsDragEdit", "#dsLight"].forEach(s => bd.querySelector(s).addEventListener("input", apply));
@@ -12782,6 +13094,7 @@ function renderChatStream(plan) {
   const sameContext=wrap.__headerContext?.every((v,i)=>v===headerContext[i]);
   if(!onlyRows)wrap.__headerContext=headerContext;
   const defaults=contextDefaults(), rules=renderRules();
+  const batch=performanceMode.high && msgs.length>=24 && !plugins.running.size && !onlyRows;
   msgs.forEach((m,idx)=>{
     if(onlyRows && (editingMsgIdx===idx || !onlyRows.has(toRisuChatIndex(idx,m.isFirstMes))))return;
     const isLastAi = m.role === "model" && !m.isFirstMes && idx === msgs.length - 1;
@@ -12843,6 +13156,7 @@ function renderChatStream(plan) {
     } else {
       renderRisuIntoShadow(body, m.raw || "", {
         triggerId,
+        batchMount:batch && idx>1 && idx<msgs.length-2 && !body.__paint && !m.isFirstMes,
         retain,
         defaults,
         rules,
@@ -15607,7 +15921,7 @@ function onAisOptChange() {
   }
   saveState(); compileForAIS(); updateTurnMatches();
 }
-function syncAisOptCheckboxes() {
+function syncAisOptCheckboxes(compile=true) {
   document.getElementById("optNativeThink").checked = STATE.aisOpts.nativeThink;
   document.getElementById("optAbsorbCliche").checked = STATE.aisOpts.absorbCliche;
   document.getElementById("optMergePHI").checked = STATE.aisOpts.mergePHI;
@@ -15624,7 +15938,7 @@ function syncAisOptCheckboxes() {
   if (compEl) compEl.checked = Boolean(STATE.aisOpts.compressAssetsOptIn);
   const llEl = document.getElementById("optLowLevelAccess");
   if (llEl) llEl.checked = STATE.aisOpts.lowLevelAccess !== false;
-  setCleanTextMode(Boolean(STATE.aisOpts.cleanTextMode),false);
+  setCleanTextMode(Boolean(STATE.aisOpts.cleanTextMode),false,compile);
 }
 function onScenarioChange() {
   STATE.scenario.user = document.getElementById("scUser").value;
@@ -20725,6 +21039,8 @@ const viewerReady = (async function init(allowEmpty=false) {
     return;
   }
   retryStorageInit=null;
+  const fast=performanceMode.high && hadSaved;
+  if(fast)await yieldToChatUI();
   rebuildToggleGroups();
   if (!hadSaved) {
     applyProfile("gem4",false);
@@ -20738,7 +21054,8 @@ const viewerReady = (async function init(allowEmpty=false) {
   initPcDesktopHelpers();
   applyTheme();
   applyUiOpts();
-  syncAisOptCheckboxes();
+  // setStartMode below compiles the same preview with assets available.
+  syncAisOptCheckboxes(!fast);
   syncAuxConfigUI();
   syncScenarioInputs();
   updateFileInfo();
@@ -20746,19 +21063,24 @@ const viewerReady = (async function init(allowEmpty=false) {
   // refresh the chat itself if it installs display hooks.
   if(!storageBridgeReady){initBridgeClient();storageBridgeReady=true;}
   await loadAssetsFromIDB();
+  if(fast)await yieldToChatUI();
   renderCharCardUI();
   renderExtraModulesUI();
   renderHypaList();
+  if(fast)await yieldToChatUI();
   renderToggles();
   renderSavedProfiles();
+  if(fast)await yieldToChatUI();
   setStartMode(STATE.startMode || "system",false);
-  updateTurnMatches();
+  if(!fast || document.getElementById("tab-output").classList.contains("active"))updateTurnMatches();
+  if(fast)await yieldToChatUI();
   renderChatStream();
   updateTopbarCharUI();
   updateChatComposerPills();
   updateFirstMesSyncUI();
   syncSystemDirtyUI();
   renderLeftDrawer();
+  if(historyWork.pending)await historyWork.ready;
   await plugins.init();
   if ((document.getElementById("washInput").value || "").trim()) runWasher();
 })();
