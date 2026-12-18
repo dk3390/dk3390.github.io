@@ -1089,7 +1089,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       <div class="risu-quick-menu" id="risuQuickMenu">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;padding:0 2px;">
           <strong style="font-size:12.5px;color:var(--text);" id="qmBridgeSummary">🔴 AIS 대기중</strong>
-          <small id="qmViewerVersion" style="color:var(--text2);margin-left:auto;font-size:11px;white-space:nowrap">뷰어 v1.11.1</small>
+          <small id="qmViewerVersion" style="color:var(--text2);margin-left:auto;font-size:11px;white-space:nowrap">뷰어 v1.12.0</small>
           <button class="chip" aria-label="빠른 메뉴 닫기" style="padding:2px 8px;font-size:11px;" onclick="closeQuickMenu()">✕</button>
         </div>
         <div class="mobile-shortcuts">
@@ -1164,7 +1164,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
   </div>
   <div class="risu-drawer-body" id="leftDrawerBody"></div>
   <div id="pluginHamburger" role="group" aria-label="플러그인 메뉴"></div>
-  <input type="file" id="chatJsonFile" accept=".json,application/json" hidden onchange="importChatJson(this.files[0]);this.value=''">
+  <input type="file" id="chatJsonFile" hidden onchange="importChatJson(this.files[0]);this.value=''">
 </aside>
 
 <!-- ==================== RIGHT SLIDE-OVER RISU STUDIO DRAWER (All v1-v4 Power Tools!) ==================== -->
@@ -1533,7 +1533,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       </select>
 
       <div id="auxTabPanel" hidden>
-        <div class="card-desc">브릿지 v1.11.1 이상을 권장합니다. 보조 지침은 전용 탭의 System Instructions에 넣고 매번 빈 대화에서 실행합니다. 메인과 사용 한도를 공유할 수 있습니다.</div>
+        <div class="card-desc">브릿지 v1.12.0 이상을 권장합니다. 보조 지침은 전용 탭의 System Instructions에 넣고 매번 빈 대화에서 실행합니다. 메인과 사용 한도를 공유할 수 있습니다.</div>
         <div class="btn-row">
           <button type="button" class="btn btn-primary" id="auxTabOpen" onclick="auxTab.open()">보조 탭 열기</button>
           <button type="button" class="chip" id="auxWindowOpen" onclick="auxTab.open(true)">별도 창으로 열기</button>
@@ -2699,21 +2699,6 @@ async function saveAssetsToIDB(portraitBlob, assetBlobs, charId = null) {
   } catch {}
 }
 
-async function deleteCharAssetsFromIDB(charId) {
-  if (!charId) return;
-  try {
-    const db = await openAssetDB();
-    const pfx = "c:" + charId + ":";
-    const man = await idbGetOne(db, pfx + "__manifest__");
-    await idbWriteBatch(db, st => {
-      if (Array.isArray(man)) { for (const n of man) st.delete(pfx + "a:" + n); }
-      st.delete(pfx + "__portrait__");
-      st.delete(pfx + "__manifest__");
-    });
-    db.close();
-  } catch {}
-}
-
 async function loadCharAssetsFromIDB(charId) {
   revokeRuntimeAssets();
   // Each transition owns one manifest. An earlier IDB request can finish
@@ -2899,20 +2884,10 @@ async function readLazyAssetBatch(batch) {
   finally { db?.close(); }
 }
 
-async function clearAssetsIDB() {
+function detachLazyAssets() {
   forgetLazyManifest(LAZY_CHAR_ASSETS);
   LAZY_CHAR_ASSETS = new Map();
   markAssetIndexDirty();
-  try {
-    const db = await openAssetDB();
-    const oldManifest = await idbGetOne(db, "__manifest__");
-    await idbWriteBatch(db, st => {
-      if (Array.isArray(oldManifest)) { for (const n of oldManifest) st.delete("a:" + n); }
-      st.delete("__portrait__");
-      st.delete("__manifest__");
-    });
-    db.close();
-  } catch {}
 }
 
 function getAllActiveAssetMaps() {
@@ -3326,6 +3301,56 @@ function registerLazyModManifest(modId, allNames) {
 }
 
 
+function buildModuleRecord(modId,mod,fallbackName,catalog,savedAssetNames,attach){
+  const toArr = v => Array.isArray(v) ? v.map(s => String(s).trim()).filter(Boolean)
+                    : typeof v === "string" ? v.split(",").map(s => s.trim()).filter(Boolean) : [];
+  const lorebook = (mod.lorebook || []).filter(e => e && e.content && e.enabled !== false).map((e, idx) => ({
+    id: modId + "_lb_" + idx,
+    ...loreFields(e),
+    name: e.comment || e.name || `모듈 로어 #${idx + 1}`,
+    keys: toArr(e.key || e.keys),
+    secondary_keys: toArr(e.secondkey || e.secondary_keys),
+    selective: Boolean(e.selective),
+    constant: Boolean(e.alwaysActive || e.constant),
+    enabled: true,
+    order: Number(e.insertorder ?? e.insertion_order ?? 100),
+    use_regex: Boolean(e.useRegex || e.use_regex),
+    content: String(e.content)
+  }));
+  const regex = (mod.regex || []).filter(r => r && r.in && r.type !== "disabled").map(r => ({
+    comment: r.comment || "모듈 정규식",
+    in: String(r.in),
+    out: String(r.out || ""),
+    type: r.type || "editdisplay",
+    flag: r.flag || "g",
+    ableFlag: Boolean(r.ableFlag)
+  }));
+  const triggers = Array.isArray(mod.trigger) ? mod.trigger : [];
+  const hasLuaTrigger = triggers.some(tr =>
+    Array.isArray(tr.effect) && tr.effect.some(ef => ef.type === "triggerlua" && ef.code && ef.code.trim())
+  );
+
+  return {
+    id: modId,
+    sourceId: typeof mod.id==="string"?mod.id:"",
+    namespace: mod.namespace || mod.moduleNamespace || mod.extensions?.risuai?.moduleNamespace || "",
+    hideIcon: !!(mod.hideIcon || mod.hideChatIcon || mod.extensions?.risuai?.hideChatIcon),
+    ...catalog.metadata(),
+    name: mod.name || fallbackName,
+    description: mod.description || "",
+    enabled: attach,
+    customModuleToggle: cardToggleSource(mod),
+    backgroundEmbedding: String(mod.backgroundEmbedding || ""),
+    lorebook,
+    regex,
+    triggers,
+    assetNames: savedAssetNames.slice(0, 80).map(key=>catalog.name(key)),
+    assetCount: savedAssetNames.length,
+    hasLuaTrigger,
+    lowLevelAccess: Boolean(mod.lowLevelAccess || triggers.some(t => t && t.lowLevelAccess))
+  };
+}
+
 async function handleExtraModuleUpload(files) {
   if (!files || !files.length) return;
   const target=getActiveCharRecord();
@@ -3458,34 +3483,6 @@ async function handleExtraModuleUpload(files) {
         }
       }
 
-      const toArr = v => Array.isArray(v) ? v.map(s => String(s).trim()).filter(Boolean)
-                        : typeof v === "string" ? v.split(",").map(s => s.trim()).filter(Boolean) : [];
-      const lorebook = (mod.lorebook || []).filter(e => e && e.content && e.enabled !== false).map((e, idx) => ({
-        id: modId + "_lb_" + idx,
-        ...loreFields(e),
-        name: e.comment || e.name || `모듈 로어 #${idx + 1}`,
-        keys: toArr(e.key || e.keys),
-        secondary_keys: toArr(e.secondkey || e.secondary_keys),
-        selective: Boolean(e.selective),
-        constant: Boolean(e.alwaysActive || e.constant),
-        enabled: true,
-        order: Number(e.insertorder ?? e.insertion_order ?? 100),
-        use_regex: Boolean(e.useRegex || e.use_regex),
-        content: String(e.content)
-      }));
-      const regex = (mod.regex || []).filter(r => r && r.in && r.type !== "disabled").map(r => ({
-        comment: r.comment || "모듈 정규식",
-        in: String(r.in),
-        out: String(r.out || ""),
-        type: r.type || "editdisplay",
-        flag: r.flag || "g",
-        ableFlag: Boolean(r.ableFlag)
-      }));
-      const triggers = Array.isArray(mod.trigger) ? mod.trigger : [];
-      const hasLuaTrigger = triggers.some(tr =>
-        Array.isArray(tr.effect) && tr.effect.some(ef => ef.type === "triggerlua" && ef.code && ef.code.trim())
-      );
-
       if (savedAssetNames.length > 0) {
         await finalizeModIdbManifest(modId, savedAssetNames);
         registerLazyModManifest(modId, savedAssetNames);
@@ -3493,25 +3490,7 @@ async function handleExtraModuleUpload(files) {
 
       // Keep the common format once, even for packs with tens of thousands of AVIFs.
       const attach=!target || target===getActiveCharRecord();
-      STATE.extraModules.push({
-        id: modId,
-        sourceId: typeof mod.id==="string"?mod.id:"",
-        namespace: mod.namespace || mod.moduleNamespace || mod.extensions?.risuai?.moduleNamespace || "",
-        hideIcon: !!(mod.hideIcon || mod.hideChatIcon || mod.extensions?.risuai?.hideChatIcon),
-        ...catalog.metadata(),
-        name: mod.name || fallbackName,
-        description: mod.description || "",
-        enabled: attach,
-        customModuleToggle: cardToggleSource(mod),
-        backgroundEmbedding: String(mod.backgroundEmbedding || ""),
-        lorebook,
-        regex,
-        triggers,
-        assetNames: savedAssetNames.slice(0, 80).map(key=>catalog.name(key)),
-        assetCount: savedAssetNames.length,
-        hasLuaTrigger,
-        lowLevelAccess: Boolean(mod.lowLevelAccess || triggers.some(t => t && t.lowLevelAccess))
-      });
+      STATE.extraModules.push(buildModuleRecord(modId,mod,fallbackName,catalog,savedAssetNames,attach));
       if(target)(target.moduleIds ||= []).push(modId);
       added++;
     } catch (err) {
@@ -3579,7 +3558,9 @@ function removeExtraModule(id) {
   if (!m || !confirm(`"${m.name}" 모듈을 모든 캐릭터에서 삭제할까요? 현재 봇에서만 끄려면 체크를 해제하세요.`)) return;
   const entry = MODULE_ASSETS.get(id);
   if (entry) { for (const u of entry.map.values()) { try { URL.revokeObjectURL(u); } catch {} } MODULE_ASSETS.delete(id); }
-  deleteModAssetsFromIDB(id);
+  permitRemoval("m",id);
+  forgetLazyManifest(LAZY_MOD_ASSETS.get(id));
+  LAZY_MOD_ASSETS.delete(id);
   if(m.enabled)takeControlValues(source=>source==="mod:"+id);
   STATE.extraModules = STATE.extraModules.filter(x => x.id !== id);
   forgetModuleBindings(id);
@@ -3665,7 +3646,7 @@ function revokeRuntimeAssets() {
   markAssetIndexDirty();
 }
 
-async function handleCharCardUpload(files) {
+async function handleCharCardUpload(files, recovery=null) {
   if (!files || !files.length) return;
   const file = files[0];
   const lower = file.name.toLowerCase();
@@ -3705,7 +3686,8 @@ async function handleCharCardUpload(files) {
       const cRisu = (cData.extensions || {}).risuai || {};
       const cName = cData.name || "캐릭터";
       const existingChar = (STATE.characters || []).find(c => c.name === cName);
-      const charId = existingChar ? existingChar.id : ("char_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6));
+      if(recovery)recovery.guard(cName);
+      const charId = recovery?.charId ?? (existingChar ? existingChar.id : ("char_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6)));
 
       const mySeq = ++IDB_SAVE_SEQ;
       const charIdbPrefix = "c:" + charId + ":a:";
@@ -3750,7 +3732,7 @@ async function handleCharCardUpload(files) {
             bundledMod = rRes.mod;
             allSavedNames.push(...rRes.savedNames);
           }
-        } catch {}
+        } catch(e) {if(recovery)throw e;}
       }
 
       if (mySeq === IDB_SAVE_SEQ) {
@@ -3802,11 +3784,13 @@ async function handleCharCardUpload(files) {
       throw new Error(".charx, .png, .json 파일만 지원합니다.");
     }
 
+    if(recovery)recovery.guard((cardObj.data||cardObj).name);
     applyLoadedCharacterCard(cardObj, null, pngPortraitBlob, pngAssetBlobs, streamed);
     showToast(skipAssets
       ? `🪶 "${STATE.charCard.name}" 경량 불러오기 완료! (에셋 생략)`
       : `🎭 "${STATE.charCard.name}" 불러오기 완료! (에셋 ${STATE.charCard.assetCount || 0}개)`);
   } catch (err) {
+    if(recovery)throw err;
     showToast("❌ 캐릭터 로드 실패: " + err.message);
   }
   document.getElementById("charFileInput").value = "";
@@ -4077,7 +4061,7 @@ function clearLoadedCard() {
   STATE.activeCharId=null;
   activateCardSettings(null);
   revokeRuntimeAssets();
-  clearAssetsIDB();
+  detachLazyAssets();
   STATE.charCard = { loaded: false, name: "", backgroundHTML: "", lorebook: [], customScripts: [], triggers: [], defaultVariables: {}, assetNames: [], assetCount: 0 };
   STATE.chatVars = {};
   STATE.localLore = [];
@@ -5605,8 +5589,10 @@ function replaceRisuChatArray(newRisuArr) {
   const rows=STATE.chatMessages || [];
   const first=rows[0]?.isFirstMes ? rows[0] : null;
   const pending=rows[risuChatEnd(rows)];
+  const oldSize=STATE.chatMessages.length;
   STATE.chatMessages = first ? [first, ...newRisuArr] : [...newRisuArr];
   if(pending)STATE.chatMessages.push(pending);
+  if(STATE.chatMessages.length===oldSize-1)permitShorterRoom(STATE.chatMessages.length);
 }
 function appendRisuMessage(msg) {
   const rows=STATE.chatMessages;
@@ -11121,7 +11107,7 @@ function initBridgeClient() {
       else if (msg.type === "http_result") handleIncomingBridgeHttpResult(msg.payload);
       updateBridgeStatusUI();
     });
-    try { window.parent.postMessage({ __soakmaBridge: true, dir: "to-ais", type: "hello", payload:{viewerVersion:"1.11.1"} }, "*"); } catch {}
+    try { window.parent.postMessage({ __soakmaBridge: true, dir: "to-ais", type: "hello", payload:{viewerVersion:"1.12.0"} }, "*"); } catch {}
   }
 
   // 1. CustomEvent transport (100% MV3 / Mobile Edge / Firefox safe!)
@@ -11732,8 +11718,8 @@ async function switchActiveCharacter(charId) {
 async function deleteSavedCharacter(charId, ev) {
   if (ev) ev.stopPropagation();
   const ch = (STATE.characters || []).find(c => c.id === charId);
-  if (!ch || !confirm(`"${ch.name}" 캐릭터와 모든 채팅 기록을 삭제할까요?`)) return;
-  await deleteCharAssetsFromIDB(charId);
+  if (!ch || !confirm(`"${ch.name}" 캐릭터와 채팅·미디어를 삭제할까요? 이전 복구본에 채팅이 남을 수 있으며 미디어 복원에는 원본 카드가 필요합니다.`)) return;
+  permitRemoval("c",charId);
   if(STATE.activeCharId===charId)detachCardView();
   if(CHAR_PORTRAITS.has(charId))URL.revokeObjectURL(CHAR_PORTRAITS.get(charId));
   CHAR_PORTRAITS.delete(charId);
@@ -11949,7 +11935,10 @@ function exportChatJson(chatId,format="viewer") {
 let importingChat=false;
 async function importChatJson(file, parsed) {
   if(!file || importingChat)return;
-  if(!/\.json$/i.test(file.name))return showToast("채팅방 JSON 파일을 선택하세요.");
+  if(!/\.json$/i.test(file.name) && !parsed){
+    // Drive can download a Studio JSON document with no extension.
+    if(!/^\s*\{/.test(await file.slice(0,256).text()))return showToast("채팅방 JSON 또는 AIS 기록을 선택하세요.");
+  }
   const ch=getActiveCharRecord(), prior=getActiveChatRecord(ch);
   if(!ch || !prior)return showToast("먼저 채팅방에 사용할 캐릭터 카드를 불러오세요.");
   const canOpen=()=>{
@@ -11961,6 +11950,8 @@ async function importChatJson(file, parsed) {
   try {
     canOpen();
     const data=parsed ?? JSON.parse(await file.text());
+    const history=parseAisHistory(data);
+    if(history)return await importAisHistory(history,ch,prior,canOpen);
     if(isRisuChatDocument(data))return await importRisuChats(data,ch,canOpen);
     if(data?.format!==CHAT_JSON_FORMAT)throw Error("뷰어 또는 RisuAI 채팅방 JSON을 선택하세요.");
     if(data.version!==1)throw Error("지원하지 않는 채팅방 파일 버전입니다.");
@@ -12007,6 +11998,7 @@ function deleteChatSession(chatId, ev) {
   if (!ch || (ch.chats || []).length <= 1) { showToast("최소 1개의 채팅방은 유지되어야 합니다."); return; }
   const target = ch.chats.find(c => c.id === chatId);
   if (!target || !confirm(`"${target.title}" 채팅방을 삭제할까요?`)) return;
+  permitRemoval("room",ch.id,chatId);
   ch.chats = ch.chats.filter(c => c.id !== chatId);
   if (ch.activeChatId === chatId) {
     ch.activeChatId = ch.chats[0].id;
@@ -12607,6 +12599,7 @@ function toggleRawMsg(idx) {
 
 function resetChatSession() {
   if (!confirm("현재 채팅방의 대화 기록과 카드 변수 상태를 초기화할까요?")) return;
+  permitShorterRoom(0);
   activeStreamReqId = null;
   editingMsgIdx = -1;
   dismissPendingLuaUserMsg();
@@ -12934,6 +12927,7 @@ async function deleteChatMessage(idx) {
     STATE.chatMessages.splice(idx, 1);
   }
   editingMsgIdx = -1;
+  permitShorterRoom(STATE.chatMessages.length);
   saveState();
   renderChatStream();
 }
@@ -13177,6 +13171,7 @@ function restorePreparedAttempt(reqId) {
   if(!snapshot || !reqId || reqId!==reply.reqId || reply.raw.split("⚠️ [AIS 안내]")[0].trim())return false;
   preparedAttempts.delete(reply);
   STATE.chatMessages.pop();
+  permitShorterRoom(STATE.chatMessages.length);
   Object.assign(STATE.aisSync,snapshot.sync);
   if(snapshot.choice && STATE.chatMessages.at(-1)===snapshot.choice){
     snapshot.choice.raw=snapshot.raw;
@@ -13214,6 +13209,7 @@ async function prepareUserTurn(userText, opts, checkpoint) {
   const isNewRow=m=>!previousRows.has(m.id || m);
   function rollbackUser() {
     STATE.chatMessages=STATE.chatMessages.filter(m=>m.role!=="user" || !isNewRow(m));
+    permitShorterRoom(STATE.chatMessages.length);
     if(opts.existingUser)opts.existingUser.raw=previousText;
   }
 
@@ -13514,6 +13510,7 @@ function finishModelReply(msg){
         saveState();
       }
       pendingOutputs--;
+      if(current() && msg.status==="done")flushSaveStateNow();
       if(outputInFlight===job)outputInFlight=null;
       if(req){
         const success=current() && msg.status==="done" && !!msg.raw.trim();
@@ -13923,17 +13920,16 @@ async function handlePresetModuleUpload(files) {
 // ============================================================
 // 11. PERSISTENCE & COMMON UI HELPERS
 // ============================================================
-let saveStateTimer = null;
+let saveStateTimer = null, firstDirtyAt = 0;
 
 // ===== State persistence moved from localStorage (5MB hard cap) -> IndexedDB (uses free phone disk, hundreds of MB+) =====
 const IDB_STATE_KEY = "__app_state_v1__";
 let STATE_IDB_OK = true;
-// Keep the legacy JSON key compatible. Revision and checkpoint belong to
-// the same object store, so a crash cannot split a change across databases.
 const STATE_KEYS = {
-  current:IDB_STATE_KEY, revision:"__app_revision_v1__", backup:"__app_checkpoint_v1__"
+  current:IDB_STATE_KEY, revision:"__app_revision_v1__", backup:"__app_checkpoint_v1__",
+  history:"__app_history_v2__",migration:"__app_pre_upgrade_v1__"
 };
-let storageMode="loading", stateHead=null, firstCommit=true, migrationSource=null;
+let storageMode="loading", stateHead=null, migrationSource=null;
 let retryStorageInit=null;
 const waitStorage=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 function stateCounts(s){
@@ -13975,15 +13971,89 @@ function readStorage(db,requests){
     tx.onabort=()=>{clearTimeout(timer);reject(tx.error||Error("idb read aborted"));};
   });
 }
+// Identity-based loss checks. Total counts alone miss one room being erased
+// while a second one grows. Only a confirmed action can release its own floor.
+let storagePermissions=new Map(), importedLibrary=false;
+const storageToken=(kind,...ids)=>JSON.stringify([kind,...ids]);
+function permitRemoval(kind,...ids){
+  storagePermissions.set(storageToken(kind,...ids),0);
+}
+function permitShorterRoom(length,card=getActiveCharRecord(),room=getActiveChatRecord(card)){
+  storagePermissions.set(storageToken("rows",card?.id,room?.id),length);
+}
+function libraryShape(s){
+  const shape={cards:[],modules:[],rooms:[]};
+  for(const c of s.characters||[]){
+    shape.cards.push(c.id);
+    for(const r of c.chats)shape.rooms.push([c.id,r.id,r.messages.length]);
+  }
+  for(const m of s.extraModules||[])shape.modules.push(m.id);
+  if(!s.activeCharId && s.chatMessages?.length)shape.rooms.push([undefined,undefined,s.chatMessages.length]);
+  return shape;
+}
+function unsafeDecrease(before,after,permits){
+  if(!before)return false;
+  const missing=before.cards.some(id=>!after.cards.includes(id) && !permits.has(storageToken("c",id))) ||
+    before.modules.some(id=>!after.modules.includes(id) && !permits.has(storageToken("m",id)));
+  if(missing)return true;
+  const sizes=new Map(after.rooms.map(([c,r,n])=>[storageToken("room",c,r),n]));
+  for(const [c,r,n] of before.rooms){
+    const key=storageToken("room",c,r);
+    if(c && !after.cards.includes(c) && permits.has(storageToken("c",c)))continue;
+    if(!sizes.has(key) && permits.has(key))continue;
+    // An unbound conversation can become a card through the v4 migration.
+    if(c===undefined && after.cards.length>before.cards.length)continue;
+    const floor=permits.get(storageToken("rows",c,r))??n;
+    if((sizes.get(key)??(c===undefined?0:-1))<Math.min(floor,n))return true;
+  }
+  return false;
+}
+const logKey="__soakma_storage_events_v2__";
+let storageEvents=[];
+function safeStorageEvents(){
+  try{
+    const stored=JSON.parse(localStorage.getItem(logKey)||"[]");
+    if(Array.isArray(stored))return stored.slice(-32).filter(e=>Number.isSafeInteger(e?.at) &&
+      /^(read|write|load|guard|worker|restore)$/.test(e.stage) && /^[a-zA-Z]{2,32}$/.test(e.reason))
+      .map(({at,stage,reason})=>({at,stage,reason}));
+  }catch{}
+  return storageEvents;
+}
+function storageEvent(stage,err){
+  const message=String(err?.message||"");
+  const reason=typeof err==="string"?err:
+    /timeout/.test(message)?"Timeout":/blocked/.test(message)?"Blocked":
+    /abort/i.test(message)?"AbortError":
+    ["AbortError","SecurityError","QuotaExceededError","UnknownError","VersionError","InvalidStateError",
+      "NotFoundError","DataCloneError","DataError","TransactionInactiveError"].includes(err?.name)?err.name:"Error";
+  storageEvents=[...safeStorageEvents(),{at:Date.now(),stage,reason}].slice(-32);
+  try{localStorage.setItem(logKey,JSON.stringify(storageEvents));}catch{}
+}
+function pauseStorage(mode){
+  storageMode=mode;
+  storageEvent("guard",mode);
+  return false;
+}
 async function readStateHead(){
   const db=await openAssetDB();
   try{
-    const [raw,meta,checkpoint,card,mod,old,plugin]=await readStorage(db,st=>[
+    const [physical,meta,checkpoint,card,mod,old,plugin,history,migration,media,part]=await readStorage(db,st=>[
       st.get(STATE_KEYS.current),st.get(STATE_KEYS.revision),st.getKey(STATE_KEYS.backup),
       st.getKey(IDBKeyRange.bound("c:","c;")),st.getKey(IDBKeyRange.bound("__mod_manifest__:","__mod_manifest__;")),
-      st.getKey("__manifest__"),st.getKey("__soakma_plugins_v1__")
+      st.getKey("__manifest__"),st.getKey("__soakma_plugins_v1__"),st.get(STATE_KEYS.history),
+      st.getKey(STATE_KEYS.migration),st.getKey(IDBKeyRange.bound("m:","m;")),st.getKey(IDBKeyRange.bound("z:soa2:","z:soa2;"))
     ]);
-    return {raw,meta,checkpoint,remains:!!(card||mod||old||plugin)};
+    const latest=history?.[0];
+    let raw;
+    try{raw=await unpackStateParts(db,physical,meta?.digest);}
+    catch(e){
+      if(e instanceof DOMException || /idb/.test(e.message))throw e;
+      return {damaged:true,meta,physical};
+    }
+    const mismatch=isPartManifest(physical)?
+      (!meta?.digest || meta.digest!==latest?.digest || latest.root!==physical || latest.id!==meta.id):
+      (physical!==undefined && !!latest);
+    return {raw,physical,meta,checkpoint,indexId:latest?.id,mismatch,remains:!!(card||mod||old||plugin||latest||migration||media||part)};
   }finally{db.close();}
 }
 function readLegacy(){
@@ -13994,95 +14064,70 @@ async function loadStateAsync(allowEmpty=false){
   clearTimeout(saveStateTimer);
   saveStateTimer=null;
   migrationSource=null;
+  storagePermissions.clear();
+  importedLibrary=false;
   let head;
   for(let i=0;i<3;i++){
     try{head=await readStateHead();break;}
     catch(e){
+      storageEvent("read",e);
       if(i===2 || e.name==="SecurityError")break;
       await waitStorage(i===0?250:650);
     }
   }
-  if(!head){storageMode="unreadable";return false;}
-  const {raw,meta,checkpoint,remains}=head;
+  if(!head)return pauseStorage("unreadable");
+  if(head.damaged)return pauseStorage("damaged");
+  const {raw,physical,meta,checkpoint,remains,indexId,mismatch}=head;
   const legacy=readLegacy();
   let marker=false;
   try{marker=!!localStorage.getItem(STORAGE_KEY+"_in_idb");}catch{}
   const absent=raw===undefined;
-  const useLegacy=absent && !meta && !checkpoint && legacy!==null;
+  const useLegacy=absent && !meta && !checkpoint && !indexId && legacy!==null && !marker;
   const source=useLegacy?legacy:raw;
   let state;
   try{
     if(source!==undefined)state=parseViewerState(source);
-  }catch{storageMode="damaged";return false;}
-  if(meta && (!meta.id || !state || state.__storageRevision!==meta.id)){
-    storageMode="mismatch";return false;
-  }
+  }catch{return pauseStorage("damaged");}
+  if(mismatch || (meta && (!meta.id || !state || state.__storageRevision!==meta.id ||
+     Object.entries(stateCounts(state)).some(([k,v])=>Number.isInteger(meta[k]) && meta[k]!==v))))
+    return pauseStorage("mismatch");
   if(!allowEmpty && !meta && (!state || !isLibrary(stateCounts(state))) &&
-     (remains || checkpoint || (absent && marker && !useLegacy) || (!absent && legacy!==null))){
-    storageMode="orphan";return false;
-  }
-  if(state && !applyLoadedStateJson(source,state)){storageMode="damaged";return false;}
-  stateHead={meta,legacyRaw:meta?undefined:raw,hadData:!!(state && isLibrary(stateCounts(state)))};
-  firstCommit=true;
+     (remains || checkpoint || (absent && marker && !useLegacy) || (!absent && legacy!==null)))
+    return pauseStorage("orphan");
+  // Capture the persisted room lengths before applying any startup defaults.
+  const shape=state?libraryShape(state):null;
+  if(state && !applyLoadedStateJson(source,state))return pauseStorage("damaged");
+  stateHead={meta,physical,indexId,shape,legacyRaw:meta?undefined:raw};
   storageMode="ready";
   if(useLegacy){
     migrationSource=legacy;
     flushSaveStateNow();
-  }
+  }else if(state)scheduleExternalBackup(meta);
   return !!state;
 }
 
-// This function also runs in the save worker. Check and commit inside a
-// single readwrite transaction, never after a separate asynchronous check.
-function commitViewerState(db,keys,plan,json){
-  return new Promise((resolve,reject)=>{
-    const tx=db.transaction(IDB_STORE,"readwrite"),st=tx.objectStore(IDB_STORE);
-    let result="conflict";
-    tx.onabort=()=>reject(tx.error||Error("저장 중단"));
-    tx.oncomplete=()=>resolve(result);
-    const check=st.get(keys.revision);
-    check.onsuccess=()=>{
-      const current=check.result;
-      if(current?.id===plan.next.id){result="ok";return;}
-      if(current?.id!==plan.expected)return;
-      function write(previous){
-        if(!current && previous!==plan.legacyRaw)return;
-        try{
-          if(plan.checkpoint==="old" && previous!==undefined)st.put(previous,keys.backup);
-          if(plan.checkpoint==="new")st.put(json,keys.backup);
-          st.put(json,keys.current);
-          st.put(plan.next,keys.revision);
-          result="ok";
-        }catch{tx.abort();}
-      }
-      if(!current || plan.checkpoint==="old"){
-        const get=st.get(keys.current);
-        get.onsuccess=()=>write(get.result);
-      }else write();
-    };
-  });
-}
 function nextWritePlan(){
-  const prev=stateHead.meta, now=Date.now(), counts=stateCounts(STATE);
-  const next={id:crypto.randomUUID(),at:now,...counts,snapshot:prev?.snapshot||0};
-  // Save a populated checkpoint at first use, at a session boundary, before
-  // losing library entries and at intervals. Do not clone large JSON per keypress.
-  let checkpoint="";
-  const populated=prev ? isLibrary(prev) : stateHead.hadData && stateHead.legacyRaw!==undefined;
-  if(populated && (firstCommit || now-next.snapshot>600000 ||
-     Object.keys(counts).some(k=>counts[k]<prev?.[k])))checkpoint="old";
-  else if(!next.snapshot && isLibrary(counts))checkpoint="new";
-  if(checkpoint)next.snapshot=now;
-  return {expected:prev?.id,legacyRaw:stateHead.legacyRaw,next,checkpoint};
+  const permits=new Map(storagePermissions), shape=libraryShape(STATE);
+  const media=[];
+  for(const key of permits.keys()){
+    const [kind,id]=JSON.parse(key);
+    if((kind==="c" && !shape.cards.includes(id)) || (kind==="m" && !shape.modules.includes(id))){
+      if(typeof id==="string" && /^[\w.-]+$/.test(id))media.push([kind,id]);
+    }
+  }
+  const original=stateHead.physical,known=isPartManifest(original)?[...partKeys(JSON.parse(original))]:[];
+  return {expected:stateHead.meta?.id,indexId:stateHead.indexId,original,known,shape,media,legacy:migrationSource,
+    blocked:importedLibrary!==JSON.stringify(shape) && unsafeDecrease(stateHead.shape,shape,permits),
+    next:{id:crypto.randomUUID(),at:Date.now(),...stateCounts(STATE)}};
 }
-function noteStateSaved(plan){
-  stateHead={meta:plan.next};
-  firstCommit=false;
+function noteStateSaved(plan,packet){
+  stateHead={meta:{...plan.next,digest:packet.digest},indexId:plan.next.id,physical:packet.root,shape:plan.shape};
   try{
     if(migrationSource!==null && readLegacy()===migrationSource)localStorage.removeItem(STORAGE_KEY);
     localStorage.setItem(STORAGE_KEY+"_in_idb",String(plan.next.at));
   }catch{}
   migrationSource=null;
+  scheduleExternalBackup(plan.next);
 }
 
 let storageBridgeReady=false;
@@ -14155,38 +14200,112 @@ async function findPluginTranscripts(){
 async function inspectStorage(){
   const db=await openAssetDB();
   try{
-    const [raw,meta,backup,displaced,cards,mods,plugins]=await readStorage(db,st=>[
+    const [physical,meta,legacyCheckpoint,prior,cards,mods,plugins,history,migration]=await readStorage(db,st=>[
       st.get(STATE_KEYS.current),st.get(STATE_KEYS.revision),st.get(STATE_KEYS.backup),st.get("__app_before_restore__"),
-      st.count(IDBKeyRange.bound("c:","c;")),st.count(IDBKeyRange.bound("m:","m;")),st.count("__soakma_plugins_v1__")
+      st.count(IDBKeyRange.bound("c:","c;")),st.count(IDBKeyRange.bound("m:","m;")),st.count("__soakma_plugins_v1__"),
+      st.get(STATE_KEYS.history),st.get(STATE_KEYS.migration)
     ]);
-    return {raw,meta,backup,displaced,cards,mods,plugins,legacy:readLegacy()};
+    const expand=async raw=>{
+      try{return await unpackStateParts(db,raw,raw===physical?meta?.digest:undefined);}
+      catch{return "";}
+    };
+    const raw=await expand(physical),displaced=await expand(prior);
+    return {raw,physical,meta,backup:legacyCheckpoint??migration,migration:legacyCheckpoint?migration:null,
+      displaced,cards,mods,plugins,history:Array.isArray(history)?history:[],legacy:readLegacy()};
   }finally{db.close();}
 }
 
-// Only available while boot is paused. Keep the previous record even if
-// malformed, and refuse the operation if a different tab has written since.
+// Only available while boot is paused. Preserve the displaced record and
+// use the same atomic publication and conflict check as a regular save.
 async function recoverStoredState(inspected,raw){
   if(!retryStorageInit || storageMode==="ready")throw Error("이미 시작한 뷰어입니다.");
   const parsed=parseViewerState(raw);
-  const meta={id:crypto.randomUUID(),at:Date.now(),...stateCounts(parsed),snapshot:0};
-  const value=JSON.stringify({...parsed,__storageRevision:meta.id});
+  const next={id:crypto.randomUUID(),at:Date.now(),...stateCounts(parsed)};
+  const plan={restore:true,expected:inspected.meta?.id,original:inspected.physical,known:[],next};
+  const packet=await packStateParts({extraModules:[],characters:[],chatMessages:[],...parsed},plan);
   const db=await openAssetDB();
   try{
-    await new Promise((resolve,reject)=>{
-      const tx=db.transaction(IDB_STORE,"readwrite"),st=tx.objectStore(IDB_STORE);
-      const current=st.get(STATE_KEYS.current),revision=st.get(STATE_KEYS.revision);
-      tx.onabort=()=>reject(Error("저장소가 변경됐거나 공간이 부족합니다. 다시 확인하세요."));
-      tx.oncomplete=()=>resolve();
-      revision.onsuccess=()=>{
-        if(current.result!==inspected.raw || revision.result?.id!==inspected.meta?.id){tx.abort();return;}
-        if(current.result!==undefined)st.put(current.result,"__app_before_restore__");
-        st.put(value,STATE_KEYS.current);
-        st.put(meta,STATE_KEYS.revision);
-      };
-    });
-  }finally{db.close();}
+    if(await commitViewerState(db,STATE_KEYS,plan,packet)!=="ok")throw Error("저장본이 바뀌었습니다. 다시 읽어 주세요.");
+  }catch(e){storageEvent("restore",e);throw e;}
+  finally{db.close();}
 }
-
+async function readStorageVersion(v){
+  const db=await openAssetDB();
+  try{
+    if(!v.digest || !isPartManifest(v.root))throw Error("version");
+    const raw=await unpackStateParts(db,v.root,v.digest);
+    const s=parseViewerState(raw);
+    if(s.__storageRevision!==v.id)throw Error("version");
+    return s;
+  }catch{throw Error("이 시점의 데이터를 검증할 수 없습니다. 다른 시점을 선택하세요.");}
+  finally{db.close();}
+}
+// A missing message must not make unrelated rooms inaccessible. Only expose
+// rooms whose complete set of messages and variables can be verified. Do not
+// execute a card, guess which room a loose row belongs to, or rewrite the DB.
+async function extractVersionRooms(v,add,action,parent){
+  if(!v.digest || !isPartManifest(v.root) || await partDigest(v.root)!==v.digest)
+    throw Error("시점 목록을 확인할 수 없습니다. 다른 시점을 선택하세요.");
+  const doc=JSON.parse(v.root);
+  partKeys(doc);
+  const db=await openAssetDB();
+  parent.replaceChildren();
+  const status=add("div","채팅방을 확인하고 있습니다…",parent);
+  let good=0,bad=0;
+  try{
+    for(const card of doc.cards){
+      let name="";
+      try{name=(await checkedParts(db,[card.key]))(card.key).name||"";}catch{}
+      for(const r of card.rooms){
+        if(!parent.isConnected)return;
+        try{
+          const read=await checkedParts(db,[r.key,...new Set(r.rows)]);
+          const room=portableChat({...read(r.key),messages:r.rows.map(read)});
+          action((name||"캐릭터 미확인")+" · "+room.title+" · "+room.messages.length+"개 받기",()=>{
+            saveLocalJson({format:CHAT_JSON_FORMAT,version:1,character:name,chat:room},"soakma-room");
+          },parent);
+          good++;
+        }catch{bad++;}
+      }
+    }
+  }finally{db.close();}
+  status.textContent="추출 가능한 방 "+good+"개 · 손상 또는 형식 미지원 "+bad+"개";
+}
+function addStorageVersions(data,dlg,add,action,parent){
+  const versions=data.history.filter(v=>v?.root!==data.physical || storageMode!=="ready");
+  if(!versions.length)return;
+  const list=add("details","",parent);
+  list.open=storageMode!=="ready";
+  add("summary","이전 저장 시점 "+versions.length+"개 · 확인 및 복구",list).style.cssText="cursor:pointer;padding:12px 0";
+  add("small","최근 변경과 이전 시점을 최대 8개 보관합니다. 복구하면 전체 목록이 바뀝니다. 직접 삭제한 미디어는 원본 파일이 필요합니다.",list);
+  for(const v of versions){
+    if(!v?.root)continue;
+    const line=add("div",new Date(v.at).toLocaleString()+" · 캐릭터 "+v.cards+" · 방 "+v.rooms+" · 메시지 "+v.messages+" · 모듈 "+v.modules,list);
+    line.style.cssText="padding-top:10px;border-top:1px solid var(--card-border)";
+    action("JSON 받기",async()=>saveLocalJson(stateBackup(await readStorageVersion(v)),"soakma-version"),line);
+    const rooms=add("div","",line);
+    action("방별 추출",()=>extractVersionRooms(v,add,action,rooms),line);
+    if(retryStorageInit || storageMode==="ready")action("이 시점으로 복구",async()=>{
+      const s=await readStorageVersion(v);
+      if(retryStorageInit){
+        if(!await confirmRecovery(countLabel(s)+"\n이 시점으로 교체할까요? 현재 기록은 별도 보관합니다."))return;
+        await recoverStoredState(data,JSON.stringify(s));
+        dlg.close();await retryStorageInit();
+      }else{
+        const ok=await restoreFullSettings({state:s});
+        if(ok)dlg.close();
+      }
+    },line);
+  }
+}
+function addStorageEvents(add,parent){
+  const events=safeStorageEvents();
+  const list=add("details","",parent);
+  add("summary","저장 오류 기록 "+events.length+"건",list).style.cssText="cursor:pointer;padding:12px 0";
+  add("small","이 모드의 최근 32건만 기록합니다. 본문과 이름은 저장하지 않습니다.",list);
+  const stages={read:"읽기",write:"쓰기",worker:"백그라운드",guard:"보호",restore:"복구"};
+  for(const e of events.reverse())add("div",new Date(e.at).toLocaleString()+" · "+stages[e.stage]+" · "+e.reason,list);
+}
 async function openStorageRecovery(){
   const blocked=storageMode!=="ready";
   const old=document.getElementById("storageRecovery");
@@ -14218,6 +14337,7 @@ async function openStorageRecovery(){
     orphan:"캐릭터와 대화 목록이 비어 있지만 이전 사용 흔적이 있습니다. 복구 후보를 먼저 확인하세요.",
     mismatch:"저장 버전과 본문이 다릅니다. 다른 버전의 뷰어가 기록을 변경했을 수 있습니다.",
     damaged:"저장 형식을 확인하지 못했습니다. 원본을 유지했습니다.",
+    shrink:"예상하지 못한 캐릭터·모듈·채팅방 또는 메시지 감소를 감지했습니다. 기기에 저장된 기록을 유지했습니다. 이 탭을 백업하고 새로고침하면 이전 기록으로 돌아갑니다.",
     conflict:"다른 탭에서 기록이 바뀌었습니다. 이 탭의 작업을 백업한 뒤 AIS를 새로고침하세요.",
     quota:"기기 저장 공간이 부족합니다. 사이트 데이터는 유지하고 다른 파일을 정리한 뒤 다시 저장하세요.",
     writeFailed:"변경 내용을 저장하지 못했습니다. 먼저 이 탭을 백업하세요."
@@ -14226,6 +14346,13 @@ async function openStorageRecovery(){
   if(!retryStorageInit){
     action("이 탭 JSON 백업",exportAllSettings);
     if(!blocked)action("닫기",()=>dlg.close());
+    if(storageMode==="shrink")action("감소한 내용 확인",async()=>{
+      const shape=JSON.stringify(libraryShape(STATE));
+      if(!await confirmRecovery("저장됨 · "+countLabel(parseViewerState((await readStateHead()).raw))+"\n이 탭 · "+countLabel(STATE)+"\n목록이 줄었습니다. 이 탭의 내용으로 교체할까요?"))return;
+      if(shape!==JSON.stringify(libraryShape(STATE)))throw Error("내용이 바뀌었습니다. 다시 확인하세요.");
+      importedLibrary=shape;
+      dlg.close();storageMode="ready";flushSaveStateNow();
+    });
     if(["writeFailed","quota"].includes(storageMode))action("저장 재시도",()=>{
       dlg.close();storageMode="ready";flushSaveStateNow();
     });
@@ -14234,6 +14361,8 @@ async function openStorageRecovery(){
   }
   const list=add("div","저장 항목 확인 중…");
   document.body.append(dlg);dlg.showModal();
+  addStorageEvents(add,dlg);
+  addExternalBackup(add,action,dlg);
   let data;
   try{data=await inspectStorage();}
   catch{
@@ -14244,9 +14373,11 @@ async function openStorageRecovery(){
   }
   if(!dlg.isConnected)return;
   list.textContent="";
-  for(const [key,title] of [["raw","현재 저장본"],["backup","자동 복구본"],["legacy","구버전 임시본"],["displaced","수동 복구 직전"]]){
+  addStorageScan(add,action,list);
+  addStorageVersions(data,dlg,add,action,list);
+  for(const [key,title] of [["raw","현재 저장본"],["backup","구버전 복구본"],["migration","업데이트 직전"],["legacy","구버전 임시본"],["displaced","수동 복구 직전"]]){
     const raw=data[key];
-    if(raw==null && (key==="displaced" || key==="legacy"))continue;
+    if(raw==null && (key==="migration" || key==="displaced" || key==="legacy"))continue;
     const block=add("div","",list);
     block.style.cssText="border-top:1px solid var(--card-border);padding:10px 0";
     add("strong",title,block);
@@ -14265,6 +14396,7 @@ async function openStorageRecovery(){
     }
   }
   add("p","캐릭터 관련 키 "+data.cards+"개 · 모듈 미디어 키 "+data.mods+"개 · 플러그인 목록 "+(data.plugins?"있음":"없음")+". 이미지나 음악만으로 대화는 재구성할 수 없습니다.");
+  addRecoveryImports(dlg,add,action,dlg);
   const found=add("div","");
   action("플러그인 대화 찾기",async()=>{
     const rooms=await findPluginTranscripts();
@@ -14280,7 +14412,7 @@ async function openStorageRecovery(){
     if(!await confirmRecovery("복구 후보를 백업하셨나요? 자동 저장이 다시 켜집니다. 기존 미디어와 플러그인은 삭제하지 않습니다."))return;
     dlg.close();await retryStorageInit(true);
   });
-  if(storageMode==="damaged" || storageMode==="mismatch"){
+  if(retryStorageInit && (storageMode==="damaged" || storageMode==="mismatch")){
     const input=add("input","");
     input.type="file";input.accept=".json";input.hidden=true;
     action("전체 설정 백업 파일 열기",()=>input.click());
@@ -14303,14 +14435,957 @@ async function openStorageRecovery(){
   }
 }
 
+// Immutable content-addressed records in the existing IDB store. No version
+// upgrade, object-store recreation, or migration writes during a normal read.
+async function partDigest(text){
+  const bytes=new TextEncoder().encode(text);
+  const hash=await crypto.subtle.digest("SHA-256",bytes);
+  return Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,"0")).join("");
+}
+function isPartManifest(raw){
+  return typeof raw==="string" && raw.startsWith('{"format":"soakma-parts-v2",');
+}
+function partKeys(doc){
+  const keys=new Set([doc.base,...doc.modules,...doc.loose]);
+  for(const c of doc.cards){
+    keys.add(c.key);
+    for(const r of c.rooms){
+      keys.add(r.key);
+      for(const k of r.rows)keys.add(k);
+    }
+  }
+  for(const k of keys)if(!/^z:soa2:[bcmrt]:[a-f0-9]{64}$/.test(k))throw Error("Invalid part key");
+  return keys;
+}
+// Serialize everything synchronously before the first await. A mutable message,
+// a swipe or a plugin edit must not race a queued digest. Cache exact strings
+// only in the dedicated worker, never by message ID (branches can share IDs).
+async function packStateParts(state,plan,cache){
+  const known=new Set(plan.known);
+  const parts=new Map(), jobs=[], fresh=new Map();
+  function add(kind,value,assign){
+    const raw=JSON.stringify(value);
+    if(typeof raw!=="string")throw Error("Missing state value");
+    jobs.push(async()=>{
+      let hash=cache?.get(raw);
+      if(!hash)hash=await partDigest(raw);
+      if(cache && raw.length<131072)fresh.set(raw,hash);
+      const key="z:soa2:"+kind+":"+hash;
+      if(!known.has(key))parts.set(key,raw);
+      assign(key);
+    });
+  }
+  function rows(list){
+    const ids=[];
+    list.forEach((m,i)=>add("t",m,k=>ids[i]=k));
+    return ids;
+  }
+  const doc={format:"soakma-parts-v2",id:plan.next.id,base:"",modules:[],cards:[],loose:[]};
+  // Preserve field order for the complete legacy JSON exposed to exporters.
+  const base={...state,characters:null,extraModules:null,chatMessages:null,__storageRevision:null};
+  add("b",base,k=>doc.base=k);
+  state.extraModules.forEach((m,i)=>add("m",m,k=>doc.modules[i]=k));
+  for(const ch of state.characters){
+    const card={key:"",rooms:[]};
+    doc.cards.push(card);
+    add("c",{...ch,chats:null},k=>card.key=k);
+    for(const chat of ch.chats){
+      const room={key:"",rows:rows(chat.messages)};
+      add("r",{...chat,messages:null},k=>room.key=k);
+      card.rooms.push(room);
+    }
+  }
+  if(state.activeCharId){
+    const owner=state.characters.find(c=>c.id===state.activeCharId);
+    const live=owner?.chats.find(r=>r.id===owner.activeChatId)||owner?.chats[0];
+    if(!live || (state.chatMessages!==live.messages && JSON.stringify(state.chatMessages)!==JSON.stringify(live.messages)))
+      throw Error("Chat mirror mismatch");
+  }else doc.loose=rows(state.chatMessages);
+  for(let i=0;i<jobs.length;i+=64)await Promise.all(jobs.slice(i,i+64).map(run=>run()));
+  if(cache){
+    cache.clear();
+    for(const [k,v] of fresh)cache.set(k,v);
+  }
+  const root=JSON.stringify(doc);
+  return {root,parts,digest:await partDigest(root)};
+}
+
+async function checkedParts(db,keys){
+  const blocks=new Map();
+  const values=await readStorage(db,st=>keys.map(k=>st.get(k)));
+  for(let i=0;i<keys.length;i+=64){
+    await Promise.all(keys.slice(i,i+64).map(async(k,j)=>{
+      const text=values[i+j];
+      if(typeof text!=="string" || k.slice(-64)!==await partDigest(text))throw Error("Missing or invalid state part");
+      blocks.set(k,text);
+    }));
+  }
+  return k=>JSON.parse(blocks.get(k)); // do not alias independent branches
+}
+async function unpackStateParts(db,raw,digest){
+  if(!isPartManifest(raw))return raw;
+  if(digest && await partDigest(raw)!==digest)throw Error("Manifest checksum mismatch");
+  const doc=JSON.parse(raw),read=await checkedParts(db,[...partKeys(doc)]);
+  const s=read(doc.base);
+  s.__storageRevision=doc.id;
+  s.extraModules=doc.modules.map(read);
+  s.characters=doc.cards.map(c=>({
+    ...read(c.key),chats:c.rooms.map(r=>({...read(r.key),messages:r.rows.map(read)}))
+  }));
+  if(s.activeCharId){
+    const ch=s.characters.find(c=>c.id===s.activeCharId);
+    s.chatMessages=(ch.chats.find(r=>r.id===ch.activeChatId)||ch.chats[0]).messages;
+  }else s.chatMessages=doc.loose.map(read);
+  return JSON.stringify(s);
+}
+
+// Include the current manifest in the history index so losing only the two
+// public head keys does not hide the latest recoverable revision. Keep the
+// latest four, three older checkpoints and two older daily checkpoints.
+function retainedVersions(head,old){
+  const kept=[head,...old.slice(0,3)];
+  for(const [span,count] of [[600000,3],[86400000,2]]){
+    let n=0, time=kept.at(-1).at;
+    for(const v of old.slice(3)){
+      if(v.at<=time-span && !kept.includes(v)){
+        kept.push(v);time=v.at;
+        if(++n===count)break;
+      }
+    }
+  }
+  // Do not throw away fast consecutive edits until space is actually needed.
+  for(const v of old)if(kept.length<9 && !kept.includes(v))kept.push(v);
+  const keep=new Set(kept);
+  return [head,...old.filter(v=>keep.has(v))];
+}
+function versionKeys(versions){
+  const keys=new Set();
+  for(const v of versions)for(const k of partKeys(JSON.parse(v.root)))keys.add(k);
+  return keys;
+}
+function stateTransaction(db){
+  try{return db.transaction(IDB_STORE,"readwrite",{durability:"strict"});}
+  catch(e){if(e.name!=="TypeError")throw e;return db.transaction(IDB_STORE,"readwrite");}
+}
+// Worker prepares *only* an immutable delta. The foreground owns the single
+// commit point. Cancelling the worker can no longer lead to two live writers.
+async function commitViewerState(db,keys,plan,packet){
+  return new Promise((resolve,reject)=>{
+    const tx=stateTransaction(db),st=tx.objectStore(IDB_STORE);
+    let result="conflict",failure;
+    const timer=setTimeout(()=>{try{tx.abort();}catch{}},30000);
+    tx.onerror=e=>{failure=e.target?.error;};
+    tx.onabort=()=>{clearTimeout(timer);reject(failure||tx.error||Error("idb commit aborted"));};
+    tx.oncomplete=()=>{clearTimeout(timer);resolve(result);};
+    const rev=st.get(keys.revision),current=st.get(keys.current),history=st.get(keys.history);
+    const migration=st.getKey(keys.migration);
+    const present=plan.known.length?st.getAllKeys(IDBKeyRange.bound("z:soa2:","z:soa2;",false,true)):null;
+    const displaced=st.get("__app_before_restore__");
+    displaced.onsuccess=()=>{
+      try{
+        const previous=current.result, index=history.result||[];
+        if(rev.result?.id!==plan.expected || previous!==plan.original)return;
+        if(!plan.restore && (index[0]?.id!==plan.indexId ||
+            (plan.known.length && index[0]?.root!==previous)))return;
+        if(present){
+          const available=new Set(present.result);
+          if(plan.known.some(k=>!available.has(k))){result="damaged";return;}
+        }
+        if(plan.restore && previous!==undefined)st.put(previous,"__app_before_restore__");
+        if(migration.result===undefined && !plan.restore && (plan.legacy || (previous!==undefined && !isPartManifest(previous)))){
+          // Exact, unconverted pre-upgrade bytes. Never overwrite a legacy
+          // checkpoint which may predate a loss of data.
+          st.put(previous??plan.legacy,keys.migration);
+        }
+        const {root,parts,digest}=packet;
+        const next={...plan.next,digest};
+        const versions=retainedVersions({...next,root},index);
+        if(index.length>=versions.length){
+          const keep=versionKeys(versions);
+          const pin=plan.restore?previous:displaced.result;
+          // A malformed displaced manifest must never prevent a repair.
+          if(isPartManifest(pin))try{for(const key of partKeys(JSON.parse(pin)))keep.add(key);}catch{}
+          const dropped=index.filter(v=>!versions.includes(v));
+          for(const key of versionKeys(dropped))if(!keep.has(key))st.delete(key);
+        }
+        for(const [k,v] of parts)st.put(v,k);
+        for(const [kind,id] of plan.media||[]){
+          const prefix=kind+":"+id+":";
+          st.delete(IDBKeyRange.bound(prefix,kind+":"+id+";",false,true));
+          if(kind==="m")st.delete("__mod_manifest__:"+id);
+        }
+        st.put(versions,keys.history);
+        st.put(root,keys.current);
+        st.put(next,keys.revision);
+        result="ok";
+      }catch(e){failure=e;tx.abort();}
+    };
+  });
+}
+
+// Browser downloads are requests. <a download> cannot confirm a file reached disk.
+// Consent stays on this device and in this mode. Never transfer it via STATE.
+const externalBackupKey="__soakma_download_v1_"+(window===window.parent?"direct":"embedded");
+const externalBackupPeriod=6*60*60*1000;
+let externalBackupTimer=null, externalBackupError="", externalBackupSuspended=false;
+function externalBackupPreference(){
+  try{
+    const p=JSON.parse(localStorage.getItem(externalBackupKey));
+    if(!externalBackupSuspended && p?.enabled===true && Number.isSafeInteger(p.last) &&
+       p.last>=0 && typeof p.id==="string")return p;
+  }catch{}
+  return null;
+}
+function refreshExternalBackup(){
+  const el=document.querySelector("#storageRecovery #externalBackupStatus");
+  const toggle=document.querySelector("#storageRecovery #externalBackupToggle");
+  if(!el || !toggle)return;
+  const p=externalBackupPreference();
+  el.textContent=(p?"켜짐 · "+(p.last?"마지막 요청 "+new Date(p.last).toLocaleString():"저장할 기록 대기 중"):"꺼짐")+
+    (externalBackupError?" · "+externalBackupError:"");
+  toggle.textContent=p?"자동 백업 끄기":"자동 백업 켜기";
+}
+function stopExternalBackup(){
+  clearTimeout(externalBackupTimer);
+  externalBackupTimer=null;
+  externalBackupSuspended=true;
+  externalBackupError="";
+  try{localStorage.removeItem(externalBackupKey);externalBackupSuspended=false;}
+  catch{externalBackupError="이 탭에서만 중단했습니다. 다시 열 때 설정을 확인하세요.";}
+  refreshExternalBackup();
+}
+function downloadExternalBackup(s){
+  const doc=stateBackup(s);
+  // Custom endpoints can also contain tokens in their paths/query strings.
+  if(doc.state.aux){
+    delete doc.state.aux.openaiUrl;
+    delete doc.state.aux.imgGenUrl;
+  }
+  saveLocalJson(doc,"soakma-recovery-"+crypto.randomUUID().slice(0,8));
+  showToast("백업 다운로드를 요청했습니다. 다운로드 목록에서 파일을 확인하세요.");
+}
+async function requestExternalBackup(){
+  const canRun=()=>storageMode==="ready" && !resettingState && !document.hidden;
+  if(!canRun() || !externalBackupPreference())return;
+  // Read a committed revision, never an unsaved or partially switched room.
+  const {raw,meta,physical,damaged,mismatch}=await readStateHead();
+  const p=externalBackupPreference();
+  const id=meta?.id || "legacy";
+  if(!p || !canRun() || meta?.id!==stateHead?.meta?.id ||
+     (!meta && (!raw || raw!==stateHead?.legacyRaw)) ||
+     id===p.id || Date.now()-p.last<externalBackupPeriod)return;
+  if(damaged || mismatch || physical!==stateHead.physical)throw Error("mismatch");
+  const state=parseViewerState(raw);
+  if(meta && state.__storageRevision!==id)throw Error("revision");
+  if(!isLibrary(stateCounts(state)))return;
+  downloadExternalBackup(state);
+  localStorage.setItem(externalBackupKey,JSON.stringify({enabled:true,last:Date.now(),id}));
+  externalBackupError="";
+  refreshExternalBackup();
+}
+function scheduleExternalBackup(meta){
+  const p=externalBackupPreference();
+  if(!p || (!meta?.id && !stateHead?.legacyRaw) || p.id===(meta?.id||"legacy") || externalBackupError)return;
+  // A busy chat cannot postpone the deadline indefinitely.
+  if(externalBackupTimer!==null)return;
+  const wait=Math.max(1000,Math.min(externalBackupPeriod,p.last+externalBackupPeriod-Date.now()));
+  externalBackupTimer=setTimeout(async()=>{
+    externalBackupTimer=null;
+    try{
+      if(navigator.locks)await navigator.locks.request(externalBackupKey,requestExternalBackup);
+      else await requestExternalBackup();
+    }catch{
+      storageEvent("write","Backup");
+      externalBackupError="자동 요청 실패 · 이 탭에서 중지됨";
+      refreshExternalBackup();
+      showToast("파일 백업 실패 · 저장소 진단에서 직접 내려받으세요.");
+    }
+  },wait);
+}
+document.addEventListener("visibilitychange",()=>{
+  if(!document.hidden)scheduleExternalBackup(stateHead?.meta);
+});
+window.addEventListener("storage",e=>{
+  if(e.key!==externalBackupKey && e.key!==null)return;
+  clearTimeout(externalBackupTimer);
+  externalBackupTimer=null;
+  externalBackupError="";
+  refreshExternalBackup();
+  scheduleExternalBackup(stateHead?.meta);
+});
+function addExternalBackup(add,action,parent){
+  if(storageMode!=="ready" && !externalBackupPreference())return;
+  const block=add("section","",parent);
+  block.style.cssText="padding:12px 0;border-top:1px solid var(--card-border)";
+  add("strong","기기에 JSON 자동 백업",block);
+  const status=add("div","",block);
+  status.id="externalBackupStatus";
+  status.setAttribute("role","status");
+  action("",async()=>{
+    if(externalBackupPreference()){stopExternalBackup();return;}
+    if(storageMode!=="ready")throw Error("저장소를 복구한 뒤 다시 시도하세요.");
+    if(!await confirmRecovery("이 기기의 현재 뷰어 모드에서 자동 백업을 켤까요?\n저장한 기록이 있으면 첫 파일을 요청하고, 이후 변경 시 6시간 간격으로 새 파일을 요청합니다.\n모든 캐릭터의 개인 대화·변수·설정이 암호화되지 않은 JSON으로 다운로드됩니다. 미디어 파일과 보조 API 키·주소는 제외됩니다. 파일은 직접 관리해야 합니다."))return;
+    localStorage.setItem(externalBackupKey,JSON.stringify({enabled:true,last:0,id:""}));
+    externalBackupSuspended=false;
+    externalBackupError="";
+    refreshExternalBackup();
+    scheduleExternalBackup(stateHead?.meta);
+  },block).id="externalBackupToggle";
+  if(storageMode==="ready")action("지금 파일 받기",()=>{
+    commitStateToActiveChar();
+    downloadExternalBackup(STATE);
+  },block);
+  add("div","변경 시 6시간마다 새 파일을 요청합니다. 브라우저가 차단할 수 있으니 다운로드 목록을 확인하세요. 개인 대화가 평문으로 포함됩니다.",block).style.fontSize="13px";
+  refreshExternalBackup();
+}
+
+// Import text only. Do not hydrate cards, run hooks or copy model settings,
+// system instructions, attachment IDs or hidden reasoning from an AIS file.
+function parseAisHistory(doc){
+  let source,rows;
+  if(doc?.type==="risuChat" && (doc.data?.name==="AIS에서 복구한 대화" ||
+      doc.source==="google-ai-studio") && Array.isArray(doc.data?.message)){
+    source="bridge";rows=doc.data.message;
+  }else if(Array.isArray(doc?.chunkedPrompt?.chunks)){
+    source="chunkedPrompt";rows=doc.chunkedPrompt.chunks;
+  }else if(Array.isArray(doc?.contents) && doc.contents.some(m=>Array.isArray(m?.parts) && typeof m.role==="string")){
+    source="contents";rows=doc.contents;
+  }else return null;
+
+  const hidden=p=>p?.isThought || p?.thought || p?.isThinking || p?.isSystemInstruction ||
+    p?.role==="system" || p?.role==="developer" || p?.type==="thought";
+  function clean(role,raw){
+    let text=raw.replace(/\r\n?/g,"\n").trim();
+    if(role==="user"){
+      // buildLiveTurnPayload separates injected setup from the user's text.
+      const marker=/^[ \t]*\[User's Message\][ \t]*$/im.exec(text);
+      if(marker)text=text.slice(marker.index+marker[0].length);
+      else if(/^\[(?:Previous Opening Scene — Assistant's First Turn|Card System Directive \(Dynamic Session Setup)/i.test(text))return "";
+      const suffix=text.search(/<!--[ \t]*\[(?:Triggered Lorebook Context|Retrieved Past Memories \(Hypa\)|System Reminder)\]/i);
+      if(suffix!==-1)text=text.slice(0,suffix);
+    }else{
+      // Discard a leading reasoning envelope, including an unfinished one.
+      // Keep literal examples in code blocks and the rest of the answer intact.
+      text=text.replace(/^(?:\s*<(think|thoughts?|thinking)>[\s\S]*?(?:<\/\1>|$))+/i,"");
+    }
+    return text.trim();
+  }
+  const messages=[];
+  const omitted=doc.recovery?.skipped;
+  let skipped=source==="bridge" && Number.isSafeInteger(omitted) && omitted>0 ? omitted : 0,turn=null;
+  function flush(){
+    if(!turn)return;
+    const {role,ts}=turn,raw=clean(role,turn.parts.join(""));
+    if(raw)messages.push(ts===undefined?{role,raw}:{role,raw,ts});
+    else skipped++;
+    turn=null;
+  }
+  for(const row of rows){
+    const role=row?.role==="user"?"user":(row?.role==="model" ||
+      (source==="bridge" && row?.role==="char") || row?.role==="assistant")?"model":null;
+    if(!role || hidden(row)){flush();skipped++;continue;}
+    let text;
+    if(source==="bridge")text=row.data;
+    else if(Array.isArray(row.parts)){
+      text=row.parts.filter(p=>!hidden(p) && typeof p?.text==="string").map(p=>p.text).join("");
+    }else text=row.text;
+    if(typeof text!=="string" || !text){flush();skipped++;continue;}
+    // A reroll or consecutive model turn is a separate message. Only group
+    // fragments when the export explicitly identifies them as one turn.
+    const id=source==="chunkedPrompt" && (typeof row.turnId==="string" && row.turnId ||
+      Number.isSafeInteger(row.turnId)) ? row.turnId : null;
+    if(id===null || turn?.id!==id || turn.role!==role)flush();
+    if(!turn){
+      const time=source==="bridge"?row.time:
+        typeof row.createTime==="string" ? Date.parse(row.createTime) : undefined;
+      turn={role,id,parts:[],ts:Number.isFinite(time)?time:undefined};
+    }
+    turn.parts.push(text);
+  }
+  flush();
+  return {messages,skipped,source};
+}
+
+// Locate the end of the saved room inside the Studio transcript. Require
+// evidence in both directions. A short acknowledgement, repeated sequence,
+// or approximate match must never decide which branch to append.
+function findAisOverlap(existingMessages,incomingMessages){
+  if(!Array.isArray(existingMessages) || !Array.isArray(incomingMessages))return null;
+  const key=m=>{
+    if(m?.isFirstMes || m?.isComment || m?.disabled || (m?.status && m.status!=="done") ||
+       !["user","model"].includes(m?.role) || typeof m.raw!=="string")return null;
+    const raw=m.raw.replace(/\r\n?/g,"\n").trim();
+    return raw ? {role:m.role,raw} : null;
+  };
+  const saved=existingMessages.map(key),incoming=incomingMessages.map(key);
+  const last=saved.length-1;
+  if(last<1 || !saved[last])return null;
+  // Cap candidate comparisons to keep repeated text linear on long chats.
+  function lengthAt(rows,end,cap){
+    let n=0;
+    while(n<cap && saved[last-n] && rows[end-n]?.role===saved[last-n].role &&
+          rows[end-n].raw===saved[last-n].raw)n++;
+    return n;
+  }
+  let best=0,end=-1,ties=0;
+  for(let i=1;i<incoming.length;i++){
+    const len=lengthAt(incoming,i,8);
+    if(len>best){best=len;end=i;ties=1;}
+    else if(len===best)ties++;
+  }
+  if(best<2 || ties!==1)return null;
+  const anchor=saved.slice(saved.length-best);
+  if(!anchor.some(m=>m.role==="user") ||
+     !anchor.some(m=>m.role==="model" && m.raw.replace(/\s/g,"").length>=32))return null;
+  for(let i=best-1;i<last;i++)if(lengthAt(saved,i,best)===best)return null;
+  return {start:end+1,matched:lengthAt(incoming,end,saved.length)};
+}
+
+// The asset keys carry neither the card definition nor a conversation.
+// Only a user-selected CharX supplies scripts, settings and display metadata.
+async function prepareRecoveryCard(file){
+  if(!(file instanceof Blob) || !/\.charx$/i.test(file.name))throw Error("원본 .charx 파일을 선택하세요.");
+  const dir=await parseZipDirectoryFromFile(file);
+  const bytes=await readZipEntryBytes(file,findZipEntry(dir,"card.json"));
+  if(!bytes)throw Error("원본 카드 정보를 읽을 수 없습니다.");
+  const card=JSON.parse(new TextDecoder().decode(bytes));
+  const data=card?.data||card, name=data?.name;
+  if(typeof name!=="string" || !name.trim() ||
+     ["description","personality","scenario","mes_example","system_prompt","post_history_instructions","first_mes"]
+       .some(k=>data[k]!=null && typeof data[k]!=="string"))throw Error("원본 카드 형식을 확인하세요.");
+  const claimed=id=>(STATE.characters||[]).some(ch=>ch.id===id);
+  function checkName(){
+    if((STATE.characters||[]).some(ch=>ch.name===name))
+      throw Error("같은 이름의 캐릭터가 있습니다. 기존 카드를 선택하고 채팅방 JSON만 가져오세요.");
+  }
+  checkName();
+  const {portraitItem,plan}=planZipImageAssets(dir,data,data.extensions?.risuai||{});
+  const catalog=newMediaCatalog();
+  const names=plan.map(item=>catalog.register(item.name,item.ext,item.kind));
+  let bundledMod=null, separateMedia=false;
+  const bundle=findZipEntry(dir,"module.risum");
+  if(bundle){
+    const blob=await readZipEntryBlob(file,bundle);
+    if(!blob)throw Error("카드의 번들 모듈을 읽을 수 없습니다.");
+    // A module can have binary assets even with an empty metadata list.
+    // Only the regular importer handles the extra RPack asset stream.
+    bundledMod=(await streamRisumFromBlob(blob,null,{skipAssets:true})).mod;
+    const header=new DataView(await blob.slice(0,6).arrayBuffer());
+    const end=6+header.getUint32(2,true);
+    separateMedia=!!bundledMod.assets?.length || (end<blob.size &&
+      new Uint8Array(await blob.slice(end,end+1).arrayBuffer())[0]!==0);
+  }
+  const sameList=list=>Array.isArray(list) && list.length===names.length &&
+    names.every((n,i)=>list[i]===n);
+  const source=item=>readZipEntryBlob(file,item.entry,item.mime);
+  async function sameBytes(a,b){
+    if(!(a instanceof Blob) || !(b instanceof Blob) || a.size!==b.size || !a.size)return false;
+    const chunk=256*1024;
+    for(let pos=0;pos<a.size;pos+=chunk){
+      const [x,y]=await Promise.all([a,b].map(async blob=>
+        new Uint8Array(await blob.slice(pos,pos+chunk).arrayBuffer())));
+      for(let i=0;i<x.length;i++)if(x[i]!==y[i])return false;
+    }
+    return true;
+  }
+  async function matches(db,id){
+    const prefix="c:"+id+":";
+    const [manifest]=await readStorage(db,st=>[st.get(prefix+"__manifest__")]);
+    if(!sameList(manifest))return null;
+    const [portrait]=await readStorage(db,st=>[st.get(prefix+"__portrait__")]);
+    let expected=null;
+    if(portraitItem)expected=await source(portraitItem);
+    else if(dir._zipBaseOffset>100){
+      const magic=new Uint8Array(await file.slice(0,3).arrayBuffer());
+      if(magic[0]===255 && magic[1]===216 && magic[2]===255)
+        expected=file.slice(0,dir._zipBaseOffset,"image/jpeg");
+    }
+    if((portrait || expected) && !await sameBytes(portrait,expected))return null;
+    // Keep a small batch of IDB handles. Inflate one archive entry at a time.
+    for(let i=0;i<names.length;i+=24){
+      const blobs=await readStorage(db,st=>names.slice(i,i+24).map(n=>st.get(prefix+"a:"+n)));
+      for(let j=0;j<blobs.length;j++){
+        const item=plan[i+j];
+        const original=item===portraitItem?expected:await source(item);
+        if(!await sameBytes(blobs[j],original))return null;
+      }
+    }
+    return {charId:id,portraitBlob:portrait,bundledMod,mediaIndex:catalog.metadata(),lazyAssetNames:names};
+  }
+  async function uniqueMatch(){
+    if(!names.length || separateMedia)return null;
+    const db=await openAssetDB();
+    try{
+      let match=null, lower="c:";
+      // Seek past each character prefix without materializing its media keys
+      // or touching the potentially much larger "m:" module collection.
+      while(true){
+        const [key]=await readStorage(db,st=>[st.getKey(IDBKeyRange.bound(lower,"c;",false,true))]);
+        if(key===undefined)return match;
+        const id=/^c:([\w-]+):/.exec(key)?.[1];
+        if(!id){lower=key+"\0";continue;}
+        lower="c:"+id+";";
+        if(claimed(id))continue;
+        const candidate=await matches(db,id);
+        if(!candidate)continue;
+        if(match)return null;
+        match=candidate;
+      }
+    }finally{db.close();}
+  }
+
+  const existing=await uniqueMatch();
+  const charId=existing?.charId || "char_"+crypto.randomUUID();
+  function guard(candidate){
+    if(storageMode!=="ready" || candidate!==name || claimed(charId))
+      throw Error("저장소나 캐릭터 목록이 바뀌었습니다. 다시 확인하세요.");
+    checkName();
+  }
+  let used=false;
+  async function apply(){
+    if(used)throw Error("이미 처리한 복구 요청입니다. 파일을 다시 선택하세요.");
+    used=true;
+    guard(name);
+    const db=await openAssetDB();
+    try{
+      const prefix="c:"+charId+":";
+      const [value]=await readStorage(db,st=>[existing ? st.get(prefix+"__manifest__") :
+        st.getKey(IDBKeyRange.bound(prefix,"c:"+charId+";",false,true))]);
+      if(existing?!sameList(value):value!==undefined)throw Error("에셋 목록이 변경됐습니다. 다시 확인하세요.");
+    }finally{db.close();}
+    guard(name);
+    if(existing){
+      applyLoadedCharacterCard(card,null,null,[],existing);
+    }else{
+      if(STATE.aisOpts.skipAssetsOnImport)throw Error("경량 로드를 해제한 뒤 원본 카드를 복구하세요.");
+      await handleCharCardUpload([file],{charId,guard});
+    }
+    const active=getActiveCharRecord();
+    if(active?.id!==charId || active.name!==name || active.assetCount<names.length)
+      throw Error("카드와 에셋을 모두 확인하지 못했습니다. 채팅방 JSON을 보관하세요.");
+    return active;
+  }
+  return {name,count:names.length+(bundledMod?.assets?.length||0),reused:!!existing,apply};
+}
+
+// A .risum supplies the module definition. An orphan media set can be reused
+// only when every stored Blob matches the corresponding original RPack record.
+// This path never imports, recompresses, writes or deletes media.
+async function prepareRecoveryModule(file,onProgress){
+  if(!(file instanceof Blob) || !/\.risum$/i.test(file.name) || file.size<7)
+    throw Error("원본 .risum 모듈을 선택하세요.");
+  const header=new DataView(await file.slice(0,6).arrayBuffer());
+  const first=6+header.getUint32(2,true);
+  if(header.getUint16(0,true)!==111 || first>=file.size)
+    throw Error("에셋이 포함된 원본 .risum 모듈을 선택하세요.");
+  const {mod}=await streamRisumFromBlob(file,null,{skipAssets:true});
+  const rows=mod?.assets, fallback=file.name.replace(/\.risum$/i,"");
+  const name=mod?.name||fallback;
+  if(typeof name!=="string" || !name.trim() || !Array.isArray(rows) || !rows.length)
+    throw Error("대조할 에셋 목록이 없습니다. 에셋이 없는 모듈은 일반 모듈 가져오기를 이용하세요.");
+  const catalog=newMediaCatalog();
+  const names=rows.map((row,i)=>{
+    const pair=Array.isArray(row)?row:[];
+    return catalog.register(String(pair[0] || "asset_"+(i+1)),String(pair[2] || "png"));
+  });
+  const count=names.length;
+  const keyPrefix="__mod_manifest__:";
+  function claimed(id){
+    return MODULE_ASSETS.has(id) || (STATE.extraModules||[]).some(m=>
+      m.id===id || m.name===name || (mod.id && m.sourceId===mod.id));
+  }
+  async function sameManifest(db,id){
+    const range=IDBKeyRange.bound("m:"+id+":","m:"+id+";",false,true);
+    const [list,n]=await readStorage(db,st=>[st.get(keyPrefix+id),st.count(range)]);
+    return n===count && Array.isArray(list) && list.length===count && names.every((k,i)=>list[i]===k);
+  }
+  async function matches(db,id){
+    const dec=getRPackDecodeTable(),prefix="m:"+id+":";
+    let pos=first,base=first,buf=new Uint8Array(),view,last=0;
+    // Sequential read windows keep even large clips off the JS heap. The
+    // comparison decodes just the bytes being inspected, never the length.
+    async function refill(){
+      base=pos;
+      buf=new Uint8Array(await file.slice(base,base+4*1024*1024).arrayBuffer());
+      view=new DataView(buf.buffer);
+    }
+    for(let i=0;i<count;i+=48){
+      const stored=await readStorage(db,st=>names.slice(i,i+48).map(k=>st.get(prefix+k)));
+      for(const blob of stored){
+        if(pos+5>file.size)return false;
+        if(pos+5>base+buf.length)await refill();
+        if(buf[pos-base]!==1 || !(blob instanceof Blob))return false;
+        const length=view.getUint32(pos-base+1,true);
+        pos+=5;
+        if(!length || length!==blob.size || pos+length>file.size)return false;
+        for(let offset=0;offset<length;){
+          if(pos===base+buf.length)await refill();
+          const n=Math.min(256*1024,length-offset,base+buf.length-pos);
+          if(n<=0)return false;
+          const bytes=new Uint8Array(await blob.slice(offset,offset+n).arrayBuffer());
+          if(bytes.length!==n)return false;
+          for(let j=0,k=pos-base;j<n;j++)if(dec[buf[k+j]]!==bytes[j])return false;
+          offset+=n;
+          pos+=n;
+        }
+      }
+      if(onProgress && (performance.now()-last>200 || i+stored.length===count)){
+        last=performance.now();
+        onProgress(i+stored.length,count);
+      }
+    }
+    // Reject trailing asset records missing from the metadata.
+    return pos===file.size || (pos+1===file.size && new Uint8Array(await file.slice(pos,pos+1).arrayBuffer())[0]===0);
+  }
+  const db=await openAssetDB();
+  let id=null;
+  try{
+    const [keys]=await readStorage(db,st=>[st.getAllKeys(IDBKeyRange.bound(keyPrefix,"__mod_manifest__;",false,true))]);
+    for(const key of keys){
+      const candidate=key.slice(keyPrefix.length);
+      if(!/^[\w-]+$/.test(candidate) || claimed(candidate))continue;
+      if(!await sameManifest(db,candidate) || !await matches(db,candidate))continue;
+      if(id)throw Error("동일한 에셋 묶음이 여러 개 있어 원래 모듈 ID를 구분할 수 없습니다. 아무것도 변경하지 않았습니다.");
+      id=candidate;
+    }
+  }finally{db.close();}
+  if(!id)throw Error("연결할 수 있는 원본 에셋 묶음이 없습니다. 등록된 모듈, 누락·재압축된 파일은 자동 연결하지 않습니다.");
+  const entry=buildModuleRecord(id,mod,fallback,catalog,names,false);
+  const refs=new Set(moduleReferences(entry));
+  function hasScope(){
+    const refers=list=>scopeIds(list).some(k=>refs.has(k));
+    return refers(STATE.enabledModules) ||
+      String(STATE.moduleIntergration||"").split(",").some(k=>refs.has(k.trim())) ||
+      (STATE.personas||[]).some(p=>refers(p.modules) || refs.has(p.embeddedModule?.id)) ||
+      (STATE.characters||[]).some(ch=>refers(ch.moduleIds) || refers(ch.modules) ||
+        (ch.chats||[]).some(room=>refers(room.modules)));
+  }
+  const hasBindings=hasScope();
+  async function apply(allowBindings=false){
+    const db=await openAssetDB();
+    try{
+      if(!await sameManifest(db,id))throw Error("에셋 목록이 바뀌었습니다. 다시 확인하세요.");
+    }finally{db.close();}
+    if(storageMode!=="ready" || claimed(id))throw Error("저장소나 모듈 목록이 바뀌었습니다. 다시 확인하세요.");
+    const bound=hasScope();
+    if(bound && (!hasBindings || allowBindings!==true))throw Error("이미 이 모듈을 참조하는 설정이 있어 활성화 확인이 필요합니다.");
+    registerLazyModManifest(id,names);
+    STATE.extraModules.push(entry);
+    const changed=bound && applyModuleScope();
+    saveState();
+    renderExtraModulesUI();
+    if(changed){
+      resetLuaEngines();
+      rebuildToggleGroups();
+      renderToggles();
+      compileForAIS();
+      updateTurnMatches();
+      renderChatStream();
+    }
+    return entry;
+  }
+  return {name,count,reused:true,hasBindings,apply};
+}
+
+// Explicit, readonly search. Only inspect our databases and web-storage keys.
+// The anonymous report has a fixed schema; never include raw keys, user names,
+// asset names, chat content, settings, full URLs or exception messages.
+async function scanStorageEvidence(){
+  const report={format:"soakma-storage-diagnostic",version:1,embedded:window.parent!==window,
+    mode:storageMode,databases:0,stores:0,savedAt:null,revision:false,profiles:0,
+    errors:0,limited:false,items:[],otherKeys:0,media:{cards:[],modules:[]},pluginRooms:0};
+  const candidates=[];
+  report.events=safeStorageEvents();
+  const labels=new Map([[STATE_KEYS.current,"current"],[STATE_KEYS.backup,"checkpoint"],
+    ["__app_before_restore__","beforeRestore"],[STORAGE_KEY,"legacy"]]);
+  function inspect(raw,source,tag){
+    const item={source,tag,bytes:typeof raw==="string"?new Blob([raw]).size:null};
+    let obj=raw;
+    if(typeof raw==="string")try{obj=JSON.parse(raw);}catch{obj=null;}
+    const state=obj?.state||obj;
+    if(state?.charCard && state?.scenario && state?.toggles){
+      try{
+        const s=parseViewerState(typeof raw==="string" && state===obj?raw:JSON.stringify(state));
+        Object.assign(item,stateCounts(s),{kind:"state",personas:s.personas?.length||0,
+          memories:s.hypa?.memories?.length||0,variables:Object.keys(s.chatVars||{}).length,
+          toggles:Object.keys(s.toggles||{}).length});
+        candidates.push({item,save:()=>saveLocalJson(stateBackup(s),"soakma-found")});
+      }catch{item.kind="invalid";}
+    }else if(obj?.format===CHAT_JSON_FORMAT && obj.version===1 && typeof obj.character==="string"){
+      try{
+        const room=portableChat(obj.chat);
+        Object.assign(item,{kind:"room",rooms:1,messages:room.messages.length,variables:Object.keys(room.chatVars).length});
+        candidates.push({item,save:()=>saveLocalJson({format:CHAT_JSON_FORMAT,version:1,character:obj.character,chat:room},"soakma-room")});
+      }catch{item.kind="invalid";}
+    }else if(tag!=="extra")item.kind="invalid";
+    if(item.kind)report.items.push(item);else report.otherKeys++;
+  }
+  for(const kind of ["localStorage","sessionStorage"]){
+    try{
+      const store=window[kind];
+      for(let i=0;i<store.length;i++){
+        const key=store.key(i);
+        if(!/^(?:__app_|soakma[_-])/i.test(key))continue;
+        if(key===STORAGE_KEY+"_in_idb"){
+          const ts=Number(store.getItem(key));
+          if(kind==="localStorage" && Number.isSafeInteger(ts) && ts>1e12 && ts<1e13)report.savedAt=ts;
+        }else if(key===PROFILES_KEY){
+          if(kind==="localStorage")report.profiles=Object.keys(getSavedProfiles()||{}).length;
+        }else inspect(store.getItem(key),kind,labels.get(key)||"extra");
+      }
+    }catch{report.errors++;}
+  }
+  async function inventory(db,name){
+    // Skip entire media prefixes via key ranges. Do not enumerate 150k Blobs.
+    const read=fn=>new Promise((resolve,reject)=>{
+      const tx=db.transaction(name,"readonly"),q=fn(tx.objectStore(name));
+      tx.onabort=()=>reject(tx.error||Error("read"));
+      tx.oncomplete=()=>resolve(q.result);
+    });
+    report.stores++;
+    for(const [start,end,field] of [["c:","c;","cards"],["m:","m;","modules"]]){
+      let from=start;
+      for(let i=0;;i++){
+        if(i>=1024){report.limited=true;break;}
+        const key=await read(st=>st.getKey(IDBKeyRange.bound(from,end,false,true)));
+        if(key===undefined)break;
+        const group=/^[cm]:([^:]+):/.exec(key);
+        if(!group){from=key+"\0";continue;}
+        const prefix=start+group[1];
+        const keyName=start==="c:"?prefix+":__manifest__":"__mod_manifest__:"+group[1];
+        const list=await read(st=>st.get(keyName));
+        const range=IDBKeyRange.bound(prefix+":",prefix+";",false,true);
+        report.media[field].push({manifest:Array.isArray(list)?list.length:null,keys:await read(st=>st.count(range))});
+        from=prefix+";";
+      }
+    }
+    for(const range of [IDBKeyRange.upperBound("c:",true),IDBKeyRange.bound("c;","m:",false,true),
+        IDBKeyRange.bound("m;","z:soa2:",false,true),IDBKeyRange.lowerBound("z:soa2;")]){
+      const keys=await read(st=>st.getAllKeys(range,1025));
+      if(keys.length>1024)report.limited=true;
+      for(const key of keys.slice(0,1024)){
+        if(key===STATE_KEYS.revision){report.revision=true;continue;}
+        if(typeof key==="string" && /^(?:__mod_manifest__:|__soakma_plugin|a:|__portrait__|__manifest__)/.test(key))continue;
+        if(key===STATE_KEYS.history)continue;
+        try{
+          const raw=await read(st=>st.get(key));
+          inspect(await unpackStateParts(db,raw),"indexedDB",labels.get(key)||"extra");
+        }
+        catch{report.errors++;}
+      }
+    }
+  }
+  let dbs=[{name:IDB_NAME}];
+  if(indexedDB.databases){
+    try{dbs=(await indexedDB.databases()).filter(d=>d.name===IDB_NAME||/^soakma[_-]/i.test(d.name));}
+    catch{report.limited=true;}
+  }else report.limited=true;
+  for(const spec of dbs){
+    let db;
+    try{
+      db=await new Promise((resolve,reject)=>{
+        const req=indexedDB.open(spec.name);
+        // A deleted or unavailable database must not be recreated by a scan.
+        req.onupgradeneeded=()=>req.transaction.abort();
+        req.onerror=()=>reject(req.error);
+        req.onsuccess=()=>resolve(req.result);
+      });
+      report.databases++;
+      for(const name of db.objectStoreNames){
+        try{await inventory(db,name);}catch{report.errors++;}
+      }
+    }catch{report.errors++;}
+    finally{db?.close();}
+  }
+  if(dbs.some(d=>d.name===IDB_NAME)){
+    try{report.pluginRooms=(await findPluginTranscripts()).length;}catch{report.errors++;}
+  }
+  try{
+    const stat=await navigator.storage?.estimate?.();
+    if(stat)for(const k of ["usage","quota"])if(Number.isFinite(stat[k]))report[k+"MiB"]=Math.ceil(stat[k]/1048576);
+  }catch{}
+  return {report,candidates};
+}
+
+function addStorageScan(add,action,parent){
+  const panel=add("div","",parent);
+  const button=action("저장소 정밀 검사",async()=>{
+    panel.textContent="저장 항목과 에셋 목록을 읽고 있습니다…";
+    const {report:r,candidates}=await scanStorageEvidence();
+    panel.replaceChildren();
+    const usable=candidates.filter(c=>c.item.messages||c.item.cards||c.item.modules);
+    const when=r.savedAt?new Date(r.savedAt).toLocaleString():"시각 정보 없음";
+    add("p","마지막 저장 표시 · "+when+"\n대화·카드·모듈이 있는 저장본 "+usable.length+"건 · 토글 프로필 "+r.profiles+"개 · 플러그인 대화 "+r.pluginRooms+"개\n남은 미디어 묶음 · 캐릭터 "+r.media.cards.length+"개 · 모듈 "+r.media.modules.length+"개",panel).style.whiteSpace="pre-line";
+    if(r.limited||r.errors)add("p","일부 저장 영역은 확인하지 못했습니다. 검사 오류 "+r.errors+"건",panel);
+    if(!usable.length)add("p","읽을 수 있는 저장 항목에서 기록을 찾지 못했습니다. 이미 덮인 값과 다른 브라우저·탭 구획은 검사할 수 없습니다.",panel);
+    for(const [i,c] of candidates.entries()){
+      const n=c.item;
+      action("저장본 "+(i+1)+" · 메시지 "+n.messages+"개 · 변수 "+n.variables+"개 저장",c.save,panel);
+    }
+    if(r.profiles)action("토글 프로필 보관",()=>saveLocalJson({profiles:getSavedProfiles()},"soakma-profiles"),panel);
+    action("진단 결과만 저장",()=>saveLocalJson(r,"soakma-diagnostic"),panel);
+    add("small","진단 결과에는 수량·저장 시각·용량만 포함되며 대화나 이름, 키 값은 포함되지 않습니다.",panel);
+    panel.scrollIntoView({block:"nearest"});
+  },parent);
+  panel.before(button);
+}
+
+// All recovery imports are additive. Select files explicitly, validate before
+// activating the card, and do not send restored turns through the model.
+async function readRecoveryFiles(files){
+  let list=Array.from(files);
+  if(list.length===1 && /\.zip$/i.test(list[0].name)){
+    const archive=list[0],dir=await parseZipDirectoryFromFile(archive);
+    list=[];
+    for(const entry of dir.values()){
+      if(!/\.(?:charx|chat\.json)$/i.test(entry.name))continue;
+      if(entry.method!==0 || entry.compSize!==entry.uncompSize)
+        throw Error("압축한 ZIP은 기기에서 먼저 풀고 원본 카드와 대화 파일을 선택하세요.");
+      const blob=await readZipEntryBlob(archive,entry);
+      if(!blob || blob.size!==entry.compSize)throw Error("ZIP 파일이 잘렸습니다.");
+      list.push(new File([blob],entry.name.split(/[\\/]/).pop()));
+    }
+  }
+  const cards=list.filter(f=>/\.charx$/i.test(f.name));
+  if(cards.length!==1)throw Error("원본 .charx 카드 한 개와 필요하면 해당 카드의 채팅 JSON을 선택하세요.");
+  const card=await prepareRecoveryCard(cards[0]),rooms=[];
+  for(const f of list){
+    if(f===cards[0])continue;
+    if(!/\.json$/i.test(f.name))throw Error("카드와 해당 채팅방 JSON만 선택하세요.");
+    const doc=JSON.parse(await f.text());
+    if(doc?.format!==CHAT_JSON_FORMAT || doc.version!==1 || doc.character!==card.name)
+      throw Error("선택한 카드와 채팅방의 이름 또는 형식이 다릅니다. AIS 기록은 카드 복구 후 가져오세요.");
+    rooms.push(portableChat(doc.chat));
+  }
+  return {card,rooms};
+}
+function insertRecoveredRooms(ch,rooms){
+  const titles=new Set(ch.chats.map(c=>c.title));
+  for(const room of rooms){
+    room.id="chat_"+crypto.randomUUID();
+    room.updatedAt=Date.now();
+    const base=room.title.trim()||"복구한 대화";
+    room.title=base;
+    for(let n=2;titles.has(room.title);n++)room.title=base+" ("+n+")";
+    titles.add(room.title);
+  }
+  ch.chats.unshift(...rooms);
+  activateChatSession(ch,rooms[0]);
+}
+async function checkRecoveryWrite(test){
+  flushSaveStateNow();
+  for(let i=0;i<500 && (stateWriterBusy||pendingStateJson!==null);i++)await waitStorage(40);
+  if(storageMode!=="ready" || stateWriterBusy || pendingStateJson!==null)throw Error("저장 완료를 확인하지 못했습니다. 원본을 보관하세요.");
+  const head=await readStateHead();
+  if(!test(parseViewerState(head.raw)))throw Error("저장본 검증에 실패했습니다. 원본 파일을 보관하세요.");
+}
+function addRecoveryImports(dlg,add,action,parent){
+  if(storageMode!=="orphan" && storageMode!=="ready")return;
+  const busy=()=>chatTransferBusy() || importingChat || editingMsgIdx!==-1 || !!pendingLuaUserMsg;
+  const panel=add("div","",parent);
+  add("strong","기록을 덮어쓰지 않고 추가",panel);
+  add("p","먼저 정밀 검사와 백업을 마치세요. 신뢰하는 원본 카드와 해당 채팅 JSON을 함께 고르거나, 두 파일이 든 무압축 ZIP을 선택하세요. 카드와 모듈의 미디어는 전부 대조합니다.",panel);
+  const log=add("div","",panel);
+  log.setAttribute("role","status");
+  const picker=add("input","",panel);
+  picker.type="file";picker.hidden=true;picker.multiple=true;
+  action("카드·채팅 복구",()=>{picker.multiple=true;picker.accept=".charx,.json,.zip,application/octet-stream,application/zip,application/json";picker.click();},panel);
+  action("기존 모듈 연결",()=>{picker.multiple=false;picker.accept=".risum,application/octet-stream";picker.click();},panel);
+  const stop=e=>e.preventDefault();
+  picker.onchange=async()=>{
+    if(!picker.files.length || panel.inert)return;
+    const files=Array.from(picker.files);
+    picker.value="";
+    const mode=storageMode,id=STATE.activeCharId;
+    const buttons=[...dlg.querySelectorAll("button")].filter(b=>!b.disabled);
+    dlg.addEventListener("cancel",stop);
+    for(const b of buttons)b.disabled=true;
+    panel.inert=true;
+    const progress=t=>{log.textContent=t;};
+    try{
+      if(busy())throw Error("진행 중인 작업이 끝난 뒤 다시 시도하세요.");
+      progress("기기 미디어와 대조 중…");
+      const module=picker.multiple?null:await prepareRecoveryModule(files[0],(done,total)=>progress("미디어 대조 중 · "+done+" / "+total));
+      const {card,rooms}=module?{}:await readRecoveryFiles(files);
+      const notice=module?
+        module.name+" · 일치하는 미디어 "+module.count+"개\n"+(module.hasBindings?"기존 연결 설정 때문에 활성화될 수 있습니다.":"비활성 모듈로 추가합니다."):
+        card.name+" · "+(card.reused?"기존 미디어 "+card.count+"개 재사용":"일치하는 묶음이 없어 별도로 저장합니다. 기기 공간을 확인하세요.")+
+        "\n채팅방 "+rooms.length+"개 · 메시지 "+rooms.reduce((n,r)=>n+r.messages.length,0)+"개 · 변수 "+rooms.reduce((n,r)=>n+Object.keys(r.chatVars).length,0)+"개"+
+        "\n이 카드에 포함된 스크립트가 실행될 수 있습니다.";
+      if(!await confirmRecovery(notice+(mode==="orphan"?"\n저장된 목록이 비어 있어 자동 저장이 재개됩니다.":"")+"\n기존 목록을 유지하고 추가할까요?")){
+        progress("취소했습니다.");return;
+      }
+      if(!dlg.isConnected || storageMode!==mode || STATE.activeCharId!==id || busy())throw Error("상태가 바뀌었습니다. 다시 확인하세요.");
+      if(mode==="orphan"){
+        const current=await readStateHead();
+        if(current.meta || (current.raw && isLibrary(stateCounts(parseViewerState(current.raw)))))
+          throw Error("저장 목록이 바뀌었습니다. 먼저 다시 읽어 주세요.");
+        await retryStorageInit(true);
+        if(storageMode!=="ready" || isLibrary(stateCounts(STATE)))throw Error("기존 저장본을 먼저 확인하세요.");
+      }
+      progress("등록한 뒤 저장본을 확인하고 있습니다…");
+      if(module){
+        const added=await module.apply(module.hasBindings);
+        await checkRecoveryWrite(s=>s.extraModules.some(m=>m.id===added.id));
+      }else{
+        const ch=await card.apply();
+        if(rooms.length)insertRecoveredRooms(ch,rooms);
+        await checkRecoveryWrite(s=>s.characters.some(c=>c.id===ch.id && rooms.every(r=>
+          c.chats.some(t=>t.id===r.id && t.messages.length===r.messages.length))));
+      }
+      dlg.close();
+      showToast(module?"모듈 연결과 저장을 확인했습니다.":"카드 및 채팅방 저장을 확인했습니다.");
+    }catch(e){
+      const msg=e instanceof SyntaxError?"선택한 JSON 형식을 확인하세요.":e.message;
+      progress(msg);
+      if(!dlg.isConnected)showToast(msg);
+      if(mode==="orphan" && storageMode==="ready" && dlg.isConnected){
+        dlg.close();await openStorageRecovery();showToast(msg);
+      }
+    }finally{
+      dlg.removeEventListener("cancel",stop);
+      panel.inert=false;
+      for(const b of buttons)b.disabled=false;
+    }
+  };
+}
+
+async function importAisHistory(history,ch,prior,canOpen){
+  const {messages,skipped}=history;
+  if(!messages.length)throw Error("가져올 수 있는 본문이 없습니다.");
+  const base=portableChat({...prior,messages:STATE.chatMessages,chatVars:STATE.chatVars,localLore:STATE.localLore});
+  const overlap=skipped?null:findAisOverlap(base.messages,messages);
+  const notice="선택한 카드 · "+ch.name+"\nAIS 본문 "+messages.length+"개 · 건너뛴 항목 "+skipped+"개\n";
+  let room;
+  if(overlap && overlap.start<messages.length){
+    const tail=messages.slice(overlap.start);
+    if(!await confirmRecovery(notice+"현재 방 끝의 "+overlap.matched+"개 메시지가 일치합니다. 이후 "+tail.length+"개를 이어 별도 사본을 만들까요?\n원래 방은 그대로 둡니다. 변수는 기존 방 시점이며, 이후 카드 버튼과 스크립트 변경은 재실행하지 않습니다."))return;
+    room=portableChat({...base,title:base.title+" · AIS 이어받기",messages:[...base.messages,...tail],aisSyncedFirstMes:true});
+  }else{
+    const reason=overlap?"현재 방 이후에 추가할 메시지가 없습니다.":skipped?
+      "일부 항목이 빠져 자동으로 이어 붙이지 않습니다.":"현재 방과 일치하는 끝부분을 확인할 수 없습니다.";
+    if(!await confirmRecovery(notice+reason+"\n이 카드에 AIS 본문만 별도 방으로 추가할까요? 원래 방은 그대로 둡니다. 지침이 일부 남을 수 있고 이전 변수와 토글은 복구되지 않습니다."))return;
+    const opening=ch.greetings?.[0];
+    const rows=messages.slice();
+    if(opening?.trim() && !(rows[0].role==="model" && rows[0].raw===opening))
+      rows.unshift({role:"model",isFirstMes:true,raw:opening});
+    else if(opening?.trim())rows[0]={...rows[0],isFirstMes:true};
+    room=portableChat({title:"AIS에서 복구한 대화",messages:rows,chatVars:{...ch.defaultVariables},localLore:[],aisSyncedFirstMes:true});
+  }
+  canOpen();
+  commitStateToActiveChar();
+  insertRecoveredRooms(ch,[room]);
+  await checkRecoveryWrite(s=>s.characters.some(c=>c.id===ch.id && c.chats.some(t=>t.id===room.id && t.messages.length===room.messages.length)));
+  showToast("AIS 기록을 별도 방에 저장했습니다.");
+}
+
 let pendingStateJson = null;
 let stateWriterBusy = false;
 let resettingState=false;
 const backgroundSave=Symbol("background save");
 let stateWorker=null, workerUnavailable=false, workerIdleTimer=null, cancelStateWrite=null;
 
-// Preserve the same atomic JSON record and transaction semantics. The worker
-// does both stringify and IndexedDB's large-string copy off the main thread.
+// Large states are serialized and hashed in a worker. Only changed parts return.
 function needsBackgroundSave() {
   return !workerUnavailable && typeof Worker==="function" && STATE_IDB_OK &&
     (STATE.charCard?.lorebook?.length>150 || STATE.charCard?.backgroundHTML?.length>65536 ||
@@ -14327,16 +15402,11 @@ function writeStateInBackground(plan) {
   clearTimeout(workerIdleTimer);
   if(!stateWorker) {
     const source=[
-      "const IDB_NAME="+JSON.stringify(IDB_NAME)+",IDB_STORE="+JSON.stringify(IDB_STORE)+",IDB_STATE_KEY="+JSON.stringify(IDB_STATE_KEY)+";",
-      openAssetDB.toString(),commitViewerState.toString(),
-      `self.onmessage=async ({data})=>{
-        let db;
-        try {
-          const json=JSON.stringify({...data.state,__storageRevision:data.plan.next.id});
-          db=await openAssetDB();
-          self.postMessage(await commitViewerState(db,data.keys,data.plan,json));
-        } catch { self.postMessage(false); }
-        finally { db?.close(); }
+      partDigest.toString(),packStateParts.toString(),
+      `const cache=new Map();
+      self.onmessage=async ({data})=>{
+        try { self.postMessage(await packStateParts(data.state,data.plan,cache)); }
+        catch { self.postMessage(false); }
       } `
     ].join("\n");
     const url=URL.createObjectURL(new Blob([source],{type:"text/javascript"}));
@@ -14345,7 +15415,7 @@ function writeStateInBackground(plan) {
   }
   return new Promise(resolve=>{
     const worker=stateWorker;
-    const timeout=setTimeout(()=>stopStateWorker(),20000);
+    const timeout=setTimeout(stopStateWorker,20000);
     const finish=ok=>{
       clearTimeout(timeout);
       cancelStateWrite=null;
@@ -14357,53 +15427,71 @@ function writeStateInBackground(plan) {
     worker.onmessage=e=>finish(e.data);
     worker.onerror=e=>{e.preventDefault();workerUnavailable=true;stopStateWorker();};
     worker.onmessageerror=()=>stopStateWorker();
-    try { worker.postMessage({state:STATE,keys:STATE_KEYS,plan}); }
+    try { worker.postMessage({state:STATE,plan:{known:plan.known,next:plan.next}}); }
     catch(e){stopStateWorker();}
   });
 }
 async function drainStateWriter() {
   if(stateWriterBusy || storageMode!=="ready")return;
   stateWriterBusy=true;
+  let inFlight, replacing;
   try {
     while(pendingStateJson!==null && !resettingState && storageMode==="ready"){
       const background=pendingStateJson===backgroundSave;
       pendingStateJson=null;
       const plan=nextWritePlan();
-      let result;
+      if(plan.blocked){pauseStorage("shrink");break;}
+      inFlight=storagePermissions;
+      storagePermissions=new Map();
+      replacing=importedLibrary;
+      importedLibrary=false;
+      let packet;
       if(background){
-        try{result=await writeStateInBackground(plan);}catch{workerUnavailable=true;}
-      }
-      if(resettingState)return;
-      if(!result){
-        // Reuse the same revision if the worker committed just before
-        // cancellation. A queued pagehide still writes its newer state next.
-        const json=JSON.stringify({...STATE,__storageRevision:plan.next.id});
-        for(let i=0;i<2;i++){
-          let db;
-          try{
-            db=await openAssetDB();
-            result=await commitViewerState(db,STATE_KEYS,plan,json);
-            break;
-          }catch(e){
-            if(i===1 || e.name==="QuotaExceededError")throw e;
-            await waitStorage(250);
-          }finally{db?.close();}
-          if(resettingState)return;
+        try{packet=await writeStateInBackground(plan);}catch{workerUnavailable=true;}
+        if(resettingState)return;
+        if(!packet){
+          // A pagehide or worker failure may coincide with a newer edit.
+          // Rebuild both the guard and the packet from that same latest state.
+          storagePermissions=new Map([...inFlight,...storagePermissions]);
+          importedLibrary=replacing;
+          pendingStateJson=true;
+          inFlight=null;
+          if(!document.hidden)storageEvent("worker","Fallback");
+          continue;
         }
+      }else packet=await packStateParts(STATE,plan);
+      if(resettingState)return;
+      let result;
+      for(let i=0;i<2;i++){
+        let db;
+        try{
+          db=await openAssetDB();
+          if(resettingState)return;
+          result=await commitViewerState(db,STATE_KEYS,plan,packet);
+          break;
+        }catch(e){
+          storageEvent("write",e);
+          if(i===1 || e.name==="QuotaExceededError")throw e;
+          await waitStorage(250);
+        }finally{db?.close();}
       }
-      if(result!=="ok"){
-        storageMode="conflict";
-        pendingStateJson=null;
-        break;
-      }
-      noteStateSaved(plan);
+      if(result!=="ok"){pauseStorage(result==="damaged"?"damaged":"conflict");break;}
+      inFlight=null;
+      noteStateSaved(plan,packet);
     }
   }catch(e){
+    if(inFlight)storagePermissions=new Map([...inFlight,...storagePermissions]);
+    // Never carry a one-shot permission for a full replacement across errors.
+    storageEvent("write",e);
     storageMode=e.name==="QuotaExceededError"?"quota":"writeFailed";
-    pendingStateJson=null;
   }finally{
     stateWriterBusy=false;
-    if(storageMode!=="ready" && !resettingState)openStorageRecovery();
+    if(storageMode!=="ready" && !resettingState){
+      pendingStateJson=null;
+      clearTimeout(saveStateTimer);
+      saveStateTimer=null;
+      openStorageRecovery();
+    }
   }
 }
 function flushSaveStateNow(event) {
@@ -14420,8 +15508,9 @@ function flushSaveStateNow(event) {
 function saveState() {
   if(resettingState || storageMode!=="ready")return;
   commitStateToActiveChar();
+  if(!saveStateTimer)firstDirtyAt=performance.now();
   clearTimeout(saveStateTimer);
-  saveStateTimer=setTimeout(flushSaveStateNow,180);
+  saveStateTimer=setTimeout(flushSaveStateNow,Math.max(0,Math.min(180,1500-(performance.now()-firstDirtyAt))));
 }
 window.addEventListener("pagehide",flushSaveStateNow);
 window.addEventListener("beforeunload",flushSaveStateNow);
@@ -14604,6 +15693,10 @@ async function importAllSettings(files) {
   try {
     const obj = JSON.parse(await files[0].text());
     if(obj?.format===CHAT_JSON_FORMAT || isRisuChatDocument(obj))return importChatJson(files[0],obj);
+    return await restoreFullSettings(obj);
+  } catch { showToast("❌ 백업 JSON 오류"); }
+}
+async function restoreFullSettings(obj){
     if(storageMode!=="ready" || activeStreamReqId || preparingTurn || pendingOutputs)return showToast("저장 및 전송 상태를 먼저 확인하세요.");
     const next=parseViewerState(JSON.stringify(obj.state));
     if(!await confirmRecovery(countLabel(next)+"\n현재 전체 설정과 채팅 목록을 이 백업으로 교체할까요?"))return;
@@ -14620,33 +15713,48 @@ async function importAllSettings(files) {
     CHAR_PORTRAITS.clear();
     for(const entry of MODULE_ASSETS.values())for(const url of entry.map.values())URL.revokeObjectURL(url);
     MODULE_ASSETS.clear();
-    firstCommit=true;
+    importedLibrary=JSON.stringify(libraryShape(STATE));
     flushSaveStateNow();
     await loadAssetsFromIDB();
     rebuildToggleGroups();
-    if (obj.profiles) try{localStorage.setItem(PROFILES_KEY, JSON.stringify(obj.profiles));}catch{}
+    while(stateWriterBusy)await waitStorage(50);
+    if (storageMode==="ready" && obj.profiles) try{localStorage.setItem(PROFILES_KEY, JSON.stringify(obj.profiles));}catch{}
     applyTheme(); applyUiOpts(); renderExtraModulesUI(); renderLeftDrawer(); updateTopbarCharUI();
     syncAisOptCheckboxes(); syncAuxConfigUI(); syncScenarioInputs(); renderCharCardUI(); renderHypaList(); renderToggles(); renderSavedProfiles(); setStartMode(STATE.startMode,false);
     updateTurnMatches(); renderChatStream(); updateChatComposerPills(); updateFirstMesSyncUI(); syncSystemDirtyUI();
     while(stateWriterBusy)await waitStorage(50);
-    if(storageMode==="ready")showToast("📥 백업 복원 완료!");
-  } catch { showToast("❌ 백업 JSON 오류"); }
+    if(storageMode==="ready"){showToast("📥 백업 복원 완료!");return true;}
 }
 function factoryReset() {
-  if (!confirm("모든 설정과 캐릭터·하이파 기억을 초기화할까요?")) return;
+  if (storageMode!=="ready" || !confirm("이 모드의 대화·캐릭터·모듈·미디어·플러그인 및 자동 복구본까지 모두 삭제할까요? 파일로 백업하지 않은 기록은 되돌릴 수 없습니다.")) return;
   resettingState=true;
   stopStateWorker();
   clearTimeout(saveStateTimer);
   pendingStateJson = null;
-  try { localStorage.removeItem(STORAGE_KEY); localStorage.removeItem(STORAGE_KEY + "_in_idb"); } catch {}
   (async () => {
+    let db;
     try {
       while(stateWriterBusy)await new Promise(r=>setTimeout(r,20));
-      const db = await openAssetDB();
-      await idbWriteBatch(db, st => { st.clear(); });
-      db.close();
-    } catch {}
-    location.reload();
+      db = await openAssetDB();
+      await new Promise((resolve,reject)=>{
+        const tx=stateTransaction(db),st=tx.objectStore(IDB_STORE);
+        const raw=st.get(STATE_KEYS.current),rev=st.get(STATE_KEYS.revision);
+        rev.onsuccess=()=>{
+          if(raw.result!==stateHead.physical || rev.result?.id!==stateHead.meta?.id)tx.abort();
+          else st.clear();
+        };
+        tx.onabort=()=>reject(tx.error||Error("reset aborted"));
+        tx.oncomplete=resolve;
+      });
+      stopExternalBackup();
+      try { localStorage.removeItem(STORAGE_KEY); localStorage.removeItem(STORAGE_KEY + "_in_idb"); } catch {}
+      location.reload();
+    } catch(e) {
+      resettingState=false;
+      storageEvent("write",e);
+      pauseStorage("conflict");
+      openStorageRecovery();
+    } finally { db?.close(); }
   })();
 }
 function switchTab(tabId, btn) {
@@ -18983,6 +20091,7 @@ const plugins = (() => {
       return old;
     });
     target.messages=[...arr.filter(m=>m.isFirstMes),...updated];
+    if(target.messages.length===arr.length-1)permitShorterRoom(target.messages.length,ch,target);
     if(prepared)tail.old.pluginPrepared=true;
     if(typeof chat.name==="string" && chat.name.trim())target.title=chat.name;
     if(local)target.localLore=local;
