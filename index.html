@@ -1089,7 +1089,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       <div class="risu-quick-menu" id="risuQuickMenu">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;padding:0 2px;">
           <strong style="font-size:12.5px;color:var(--text);" id="qmBridgeSummary">🔴 AIS 대기중</strong>
-          <small id="qmViewerVersion" style="color:var(--text2);margin-left:auto;font-size:11px;white-space:nowrap">뷰어 v1.11.0</small>
+          <small id="qmViewerVersion" style="color:var(--text2);margin-left:auto;font-size:11px;white-space:nowrap">뷰어 v1.11.1</small>
           <button class="chip" aria-label="빠른 메뉴 닫기" style="padding:2px 8px;font-size:11px;" onclick="closeQuickMenu()">✕</button>
         </div>
         <div class="mobile-shortcuts">
@@ -1101,6 +1101,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
             <button type="button" class="chip" data-jump="bottom">끝</button>
           </nav>
         </div>
+        <button class="risu-qm-btn" type="button" style="width:100%" onclick="closeQuickMenu();openStorageRecovery()">저장소 진단 · 복구</button>
         <div class="plug-actions" id="pluginQuick"></div>
         <button type="button" class="risu-qm-btn" id="onboardingMenu" style="display:none;width:100%" onclick="openOnboarding()">시작 설정 다시 열기</button>
         <div id="bgmControls" style="display:none;align-items:center;gap:8px;margin:6px 2px 10px;font-size:12px">
@@ -1532,7 +1533,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       </select>
 
       <div id="auxTabPanel" hidden>
-        <div class="card-desc">브릿지 v1.11.0 이상을 권장합니다. 보조 지침은 전용 탭의 System Instructions에 넣고 매번 빈 대화에서 실행합니다. 메인과 사용 한도를 공유할 수 있습니다.</div>
+        <div class="card-desc">브릿지 v1.11.1 이상을 권장합니다. 보조 지침은 전용 탭의 System Instructions에 넣고 매번 빈 대화에서 실행합니다. 메인과 사용 한도를 공유할 수 있습니다.</div>
         <div class="btn-row">
           <button type="button" class="btn btn-primary" id="auxTabOpen" onclick="auxTab.open()">보조 탭 열기</button>
           <button type="button" class="chip" id="auxWindowOpen" onclick="auxTab.open(true)">별도 창으로 열기</button>
@@ -1792,6 +1793,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
     <div class="card">
       <div class="card-title"><span>🔄 전체 설정 백업 / 복원</span></div>
       <div class="btn-row">
+        <button class="btn btn-secondary" onclick="openStorageRecovery()">저장소 진단 · 복구</button>
         <button class="btn btn-secondary" onclick="exportAllSettings()">📤 JSON 백업</button>
         <button class="btn btn-secondary" onclick="document.getElementById('importSettingsFile').click()">📥 백업 복원</button>
       </div>
@@ -3635,8 +3637,8 @@ function renderExtraModulesUI() {
         </div>
         <div class="char-stats" style="margin-top:5px;">
           ${moduleScopeControls(m)}
-          <span class="badge badge-ais">로어 ${m.lorebook.length}</span>
-          <span class="badge badge-wash">정규식 ${m.regex.length}</span>
+          <span class="badge badge-ais">로어 ${m.lorebook?.length||0}</span>
+          <span class="badge badge-wash">정규식 ${m.regex?.length||0}</span>
           <span class="badge badge-ais">에셋 ${loadedAssets}</span>
           ${hasCss ? `<span class="badge badge-wash">CSS</span>` : ""}
           ${hasToggles ? `<span class="badge badge-warn">전용토글</span>` : ""}
@@ -5910,7 +5912,7 @@ function buildMiniPHI() {
 // ============================================================
 // 6. START MODES & DYNAMIC TURN BUILDER
 // ============================================================
-function setCleanTextMode(enabled) {
+function setCleanTextMode(enabled,persist=true) {
   STATE.aisOpts.cleanTextMode = Boolean(enabled);
   document.getElementById("visBtnViewer").classList.toggle("active", !enabled);
   document.getElementById("visBtnClean").classList.toggle("active", enabled);
@@ -5921,7 +5923,7 @@ function setCleanTextMode(enabled) {
     b.textContent = enabled ? "📖 직관 텍스트 ON" : "🖼️ 뷰어 연동";
     b.className = "badge " + (enabled ? "badge-ais" : "badge-wash");
   }
-  saveState();
+  if(persist)saveState();
   compileForAIS();
 }
 
@@ -11119,7 +11121,7 @@ function initBridgeClient() {
       else if (msg.type === "http_result") handleIncomingBridgeHttpResult(msg.payload);
       updateBridgeStatusUI();
     });
-    try { window.parent.postMessage({ __soakmaBridge: true, dir: "to-ais", type: "hello", payload:{viewerVersion:"1.11.0"} }, "*"); } catch {}
+    try { window.parent.postMessage({ __soakmaBridge: true, dir: "to-ais", type: "hello", payload:{viewerVersion:"1.11.1"} }, "*"); } catch {}
   }
 
   // 1. CustomEvent transport (100% MV3 / Mobile Edge / Firefox safe!)
@@ -13776,7 +13778,7 @@ function toggleActiveFilter() {
   renderToggles();
 }
 
-function applyProfile(name) {
+function applyProfile(name,persist=true) {
   if (name === "reset") { STATE.toggles = {}; showToast("🧹 토글 초기화 완료!"); }
   else if (name === "gem4") {
     STATE.toggles = { model:"0", response_mode:"0", writing_style:"0", response_language:"1", writing_mode:"1", paragraph_length:"3", argonlaw:"1", ban_overpass:"1", noreptargon:"1", morekorean:"1", ban_foreshadowing:"1", ban_question:"1", nohelena:"1", model_canon_recall:"1" };
@@ -13795,7 +13797,7 @@ function applyProfile(name) {
     STATE.toggles = { model:"0", trpgmode:"1", response_mode:"0", writing_style:"0", response_language:"1", writing_mode:"2", paragraph_length:"3", argonlaw:"1", ban_overpass:"1", aoc:"1", morekorean:"1" };
     showToast("🎲 TRPG 마스터 모드 적용!");
   }
-  syncAisOptCheckboxes(); saveState(); renderToggles(); compileForAIS();
+  syncAisOptCheckboxes(); if(persist)saveState(); renderToggles(); compileForAIS();
 }
 
 // ============================================================
@@ -13922,10 +13924,385 @@ async function handlePresetModuleUpload(files) {
 // 11. PERSISTENCE & COMMON UI HELPERS
 // ============================================================
 let saveStateTimer = null;
-let lastQuotaWarnAt = 0;
+
 // ===== State persistence moved from localStorage (5MB hard cap) -> IndexedDB (uses free phone disk, hundreds of MB+) =====
 const IDB_STATE_KEY = "__app_state_v1__";
-let STATE_IDB_OK = true;          // flips false only if IndexedDB is unavailable -> localStorage fallback
+let STATE_IDB_OK = true;
+// Keep the legacy JSON key compatible. Revision and checkpoint belong to
+// the same object store, so a crash cannot split a change across databases.
+const STATE_KEYS = {
+  current:IDB_STATE_KEY, revision:"__app_revision_v1__", backup:"__app_checkpoint_v1__"
+};
+let storageMode="loading", stateHead=null, firstCommit=true, migrationSource=null;
+let retryStorageInit=null;
+const waitStorage=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+function stateCounts(s){
+  const chars=s.characters||[];
+  let rooms=0, messages=0;
+  for(const ch of chars)for(const room of ch.chats||[]){
+    rooms++;
+    messages+=room.messages?.length||0;
+  }
+  return {cards:chars.length||Number(!!s.charCard?.loaded),modules:s.extraModules?.length||0,
+    rooms,messages:Math.max(messages,s.chatMessages?.length||0)};
+}
+function isLibrary(s){
+  return s.cards || s.modules || s.rooms || s.messages;
+}
+function parseViewerState(raw){
+  if(typeof raw!=="string")throw Error("저장된 형식 오류");
+  const s=JSON.parse(raw);
+  const object=v=>v && typeof v==="object" && !Array.isArray(v);
+  if(!object(s) || !object(s.scenario) || !object(s.charCard) || !object(s.toggles) ||
+     ["characters","extraModules","chatMessages","personas"].some(k=>k in s && !Array.isArray(s[k])) ||
+     s.characters?.some(c=>!object(c) || !c.id || !Array.isArray(c.chats) ||
+        c.chats.some(r=>!object(r) || !Array.isArray(r.messages))) ||
+     s.extraModules?.some(m=>!object(m)) ||
+     (s.activeCharId && !s.characters?.some(c=>c.id===s.activeCharId)))
+    throw Error("저장된 항목 일부가 손상되었습니다.");
+  return s;
+}
+
+// Unlike optional image reads, a failed state read must never look like
+// a missing key. Resolve only after the whole readonly transaction commits.
+function readStorage(db,requests){
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction(IDB_STORE,"readonly");
+    const st=tx.objectStore(IDB_STORE);
+    const operations=requests(st);
+    const timer=setTimeout(()=>{try{tx.abort();}catch{}reject(Error("idb read timeout"));},20000);
+    tx.oncomplete=()=>{clearTimeout(timer);resolve(operations.map(r=>r.result));};
+    tx.onabort=()=>{clearTimeout(timer);reject(tx.error||Error("idb read aborted"));};
+  });
+}
+async function readStateHead(){
+  const db=await openAssetDB();
+  try{
+    const [raw,meta,checkpoint,card,mod,old,plugin]=await readStorage(db,st=>[
+      st.get(STATE_KEYS.current),st.get(STATE_KEYS.revision),st.getKey(STATE_KEYS.backup),
+      st.getKey(IDBKeyRange.bound("c:","c;")),st.getKey(IDBKeyRange.bound("__mod_manifest__:","__mod_manifest__;")),
+      st.getKey("__manifest__"),st.getKey("__soakma_plugins_v1__")
+    ]);
+    return {raw,meta,checkpoint,remains:!!(card||mod||old||plugin)};
+  }finally{db.close();}
+}
+function readLegacy(){
+  try{return localStorage.getItem(STORAGE_KEY);}catch{return null;}
+}
+async function loadStateAsync(allowEmpty=false){
+  storageMode="loading";
+  clearTimeout(saveStateTimer);
+  saveStateTimer=null;
+  migrationSource=null;
+  let head;
+  for(let i=0;i<3;i++){
+    try{head=await readStateHead();break;}
+    catch(e){
+      if(i===2 || e.name==="SecurityError")break;
+      await waitStorage(i===0?250:650);
+    }
+  }
+  if(!head){storageMode="unreadable";return false;}
+  const {raw,meta,checkpoint,remains}=head;
+  const legacy=readLegacy();
+  let marker=false;
+  try{marker=!!localStorage.getItem(STORAGE_KEY+"_in_idb");}catch{}
+  const absent=raw===undefined;
+  const useLegacy=absent && !meta && !checkpoint && legacy!==null;
+  const source=useLegacy?legacy:raw;
+  let state;
+  try{
+    if(source!==undefined)state=parseViewerState(source);
+  }catch{storageMode="damaged";return false;}
+  if(meta && (!meta.id || !state || state.__storageRevision!==meta.id)){
+    storageMode="mismatch";return false;
+  }
+  if(!allowEmpty && !meta && (!state || !isLibrary(stateCounts(state))) &&
+     (remains || checkpoint || (absent && marker && !useLegacy) || (!absent && legacy!==null))){
+    storageMode="orphan";return false;
+  }
+  if(state && !applyLoadedStateJson(source,state)){storageMode="damaged";return false;}
+  stateHead={meta,legacyRaw:meta?undefined:raw,hadData:!!(state && isLibrary(stateCounts(state)))};
+  firstCommit=true;
+  storageMode="ready";
+  if(useLegacy){
+    migrationSource=legacy;
+    flushSaveStateNow();
+  }
+  return !!state;
+}
+
+// This function also runs in the save worker. Check and commit inside a
+// single readwrite transaction, never after a separate asynchronous check.
+function commitViewerState(db,keys,plan,json){
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction(IDB_STORE,"readwrite"),st=tx.objectStore(IDB_STORE);
+    let result="conflict";
+    tx.onabort=()=>reject(tx.error||Error("저장 중단"));
+    tx.oncomplete=()=>resolve(result);
+    const check=st.get(keys.revision);
+    check.onsuccess=()=>{
+      const current=check.result;
+      if(current?.id===plan.next.id){result="ok";return;}
+      if(current?.id!==plan.expected)return;
+      function write(previous){
+        if(!current && previous!==plan.legacyRaw)return;
+        try{
+          if(plan.checkpoint==="old" && previous!==undefined)st.put(previous,keys.backup);
+          if(plan.checkpoint==="new")st.put(json,keys.backup);
+          st.put(json,keys.current);
+          st.put(plan.next,keys.revision);
+          result="ok";
+        }catch{tx.abort();}
+      }
+      if(!current || plan.checkpoint==="old"){
+        const get=st.get(keys.current);
+        get.onsuccess=()=>write(get.result);
+      }else write();
+    };
+  });
+}
+function nextWritePlan(){
+  const prev=stateHead.meta, now=Date.now(), counts=stateCounts(STATE);
+  const next={id:crypto.randomUUID(),at:now,...counts,snapshot:prev?.snapshot||0};
+  // Save a populated checkpoint at first use, at a session boundary, before
+  // losing library entries and at intervals. Do not clone large JSON per keypress.
+  let checkpoint="";
+  const populated=prev ? isLibrary(prev) : stateHead.hadData && stateHead.legacyRaw!==undefined;
+  if(populated && (firstCommit || now-next.snapshot>600000 ||
+     Object.keys(counts).some(k=>counts[k]<prev?.[k])))checkpoint="old";
+  else if(!next.snapshot && isLibrary(counts))checkpoint="new";
+  if(checkpoint)next.snapshot=now;
+  return {expected:prev?.id,legacyRaw:stateHead.legacyRaw,next,checkpoint};
+}
+function noteStateSaved(plan){
+  stateHead={meta:plan.next};
+  firstCommit=false;
+  try{
+    if(migrationSource!==null && readLegacy()===migrationSource)localStorage.removeItem(STORAGE_KEY);
+    localStorage.setItem(STORAGE_KEY+"_in_idb",String(plan.next.at));
+  }catch{}
+  migrationSource=null;
+}
+
+let storageBridgeReady=false;
+// window.confirm may be suppressed in the cross-origin Studio frame.
+function confirmRecovery(message){
+  return new Promise(resolve=>{
+    const box=document.createElement("dialog");
+    box.id="confirmRecovery";
+    box.setAttribute("aria-label","복구 확인");
+    box.style.cssText="width:min(390px,90vw);max-height:85dvh;box-sizing:border-box;overflow:auto;background:var(--card);color:var(--text);padding:18px;border:1px solid var(--card-border);border-radius:16px";
+    const p=document.createElement("p");
+    p.style.cssText="white-space:pre-line;font-size:14px;line-height:1.65";
+    p.textContent=message;
+    box.append(p);
+    for(const name of ["취소","계속"]){
+      const button=document.createElement("button");
+      button.className=name==="계속"?"btn btn-primary":"btn btn-secondary";
+      button.style.cssText="min-height:44px;margin-right:8px";
+      button.textContent=name;
+      button.onclick=()=>box.close(name);
+      box.append(button);
+    }
+    box.onclose=()=>{box.remove();resolve(box.returnValue==="계속");};
+    document.body.append(box);
+    box.showModal();
+  });
+}
+function saveLocalJson(doc,stem){
+  const url=URL.createObjectURL(new Blob([JSON.stringify(doc)],{type:"application/json"}));
+  const a=document.createElement("a");
+  a.href=url;
+  a.download=stem+"-"+Date.now()+".json";
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),60000);
+}
+function stateBackup(s){
+  const {__storageRevision,...state}=s;
+  if(state.aux)state.aux={...state.aux,geminiKey:"",openaiKey:"",imgGenKey:""};
+  return {state,profiles:getSavedProfiles()};
+}
+function countLabel(s){
+  const n=stateCounts(s);
+  return "캐릭터 "+n.cards+" · 방 "+n.rooms+" · 메시지 "+n.messages+" · 모듈 "+n.modules;
+}
+
+// Read only the plugin's private message snapshots on explicit request.
+// Never run plugin code or include its storage keys, settings or system prompts.
+async function findPluginTranscripts(){
+  const db=await openAssetDB(),rooms=[];
+  try{
+    const prefix="__soakma_plugin_data_v1__:";
+    const [keys]=await readStorage(db,st=>[st.getAllKeys(IDBKeyRange.bound(prefix,prefix+"\uffff"))]);
+    for(const key of keys){
+      const [store]=await readStorage(db,st=>[st.get(key)]);
+      if(!(store?.private instanceof Map))continue;
+      for(const snapshot of store.private.values()){
+        if(!Array.isArray(snapshot?.chat))continue;
+        const message=snapshot.chat.filter(m=>["assistant","user","char","model"].includes(m?.role) &&
+          typeof m.content==="string" && m.content.trim()).map(m=>({
+            role:m.role==="user"?"user":"char",data:m.content
+          }));
+        if(message.length)rooms.push({name:"복구한 대화 "+(rooms.length+1),message});
+      }
+    }
+    return rooms;
+  }finally{db.close();}
+}
+async function inspectStorage(){
+  const db=await openAssetDB();
+  try{
+    const [raw,meta,backup,displaced,cards,mods,plugins]=await readStorage(db,st=>[
+      st.get(STATE_KEYS.current),st.get(STATE_KEYS.revision),st.get(STATE_KEYS.backup),st.get("__app_before_restore__"),
+      st.count(IDBKeyRange.bound("c:","c;")),st.count(IDBKeyRange.bound("m:","m;")),st.count("__soakma_plugins_v1__")
+    ]);
+    return {raw,meta,backup,displaced,cards,mods,plugins,legacy:readLegacy()};
+  }finally{db.close();}
+}
+
+// Only available while boot is paused. Keep the previous record even if
+// malformed, and refuse the operation if a different tab has written since.
+async function recoverStoredState(inspected,raw){
+  if(!retryStorageInit || storageMode==="ready")throw Error("이미 시작한 뷰어입니다.");
+  const parsed=parseViewerState(raw);
+  const meta={id:crypto.randomUUID(),at:Date.now(),...stateCounts(parsed),snapshot:0};
+  const value=JSON.stringify({...parsed,__storageRevision:meta.id});
+  const db=await openAssetDB();
+  try{
+    await new Promise((resolve,reject)=>{
+      const tx=db.transaction(IDB_STORE,"readwrite"),st=tx.objectStore(IDB_STORE);
+      const current=st.get(STATE_KEYS.current),revision=st.get(STATE_KEYS.revision);
+      tx.onabort=()=>reject(Error("저장소가 변경됐거나 공간이 부족합니다. 다시 확인하세요."));
+      tx.oncomplete=()=>resolve();
+      revision.onsuccess=()=>{
+        if(current.result!==inspected.raw || revision.result?.id!==inspected.meta?.id){tx.abort();return;}
+        if(current.result!==undefined)st.put(current.result,"__app_before_restore__");
+        st.put(value,STATE_KEYS.current);
+        st.put(meta,STATE_KEYS.revision);
+      };
+    });
+  }finally{db.close();}
+}
+
+async function openStorageRecovery(){
+  const blocked=storageMode!=="ready";
+  const old=document.getElementById("storageRecovery");
+  if(old){old.close();old.remove();}
+  const dlg=document.createElement("dialog");
+  dlg.id="storageRecovery";
+  dlg.setAttribute("aria-label","저장소 진단 · 복구");
+  dlg.style.cssText="width:min(460px,92vw);max-height:84dvh;overflow:auto;overscroll-behavior:contain;background:var(--card,#20212a);color:var(--text);padding:18px;border-radius:16px;border:1px solid var(--card-border);font-size:14px;line-height:1.6;overflow-wrap:anywhere;box-sizing:border-box";
+  const add=(tag,title,parent=dlg)=>{
+    const e=document.createElement(tag);e.textContent=title;parent.append(e);return e;
+  };
+  function action(label,fn,parent=dlg){
+    const el=add("button",label,parent);
+    el.className="btn btn-secondary";
+    el.style.cssText="min-height:44px;margin:5px 6px 5px 0;white-space:normal";
+    el.onclick=async()=>{
+      el.disabled=true;
+      try{await fn();}
+      catch(e){status.textContent=e.message||"작업에 실패했습니다.";status.scrollIntoView({block:"nearest"});}
+      finally{el.disabled=false;}
+    };
+    return el;
+  }
+  dlg.addEventListener("cancel",e=>{if(blocked)e.preventDefault();});
+  dlg.addEventListener("close",()=>dlg.remove(),{once:true});
+  add("strong",blocked?"자동 저장 일시 중지":"저장소 진단 · 복구").style.fontSize="18px";
+  const status=add("p",({
+    unreadable:"저장소를 읽지 못했습니다. 사이트 데이터를 삭제하지 말고 다시 읽어 주세요.",
+    orphan:"캐릭터와 대화 목록이 비어 있지만 이전 사용 흔적이 있습니다. 복구 후보를 먼저 확인하세요.",
+    mismatch:"저장 버전과 본문이 다릅니다. 다른 버전의 뷰어가 기록을 변경했을 수 있습니다.",
+    damaged:"저장 형식을 확인하지 못했습니다. 원본을 유지했습니다.",
+    conflict:"다른 탭에서 기록이 바뀌었습니다. 이 탭의 작업을 백업한 뒤 AIS를 새로고침하세요.",
+    quota:"기기 저장 공간이 부족합니다. 사이트 데이터는 유지하고 다른 파일을 정리한 뒤 다시 저장하세요.",
+    writeFailed:"변경 내용을 저장하지 못했습니다. 먼저 이 탭을 백업하세요."
+  })[storageMode]||"아래 검사는 기록을 변경하지 않습니다. 내려받은 파일에는 개인 대화가 있으니 안전하게 보관하세요.");
+  status.setAttribute("role","status");
+  if(!retryStorageInit){
+    action("이 탭 JSON 백업",exportAllSettings);
+    if(!blocked)action("닫기",()=>dlg.close());
+    if(["writeFailed","quota"].includes(storageMode))action("저장 재시도",()=>{
+      dlg.close();storageMode="ready";flushSaveStateNow();
+    });
+  }else{
+    action("다시 읽기",async()=>{dlg.close();await retryStorageInit();});
+  }
+  const list=add("div","저장 항목 확인 중…");
+  document.body.append(dlg);dlg.showModal();
+  let data;
+  try{data=await inspectStorage();}
+  catch{
+    list.textContent="IndexedDB에 연결하지 못했습니다.";
+    const legacy=readLegacy();
+    if(legacy)action("구버전 JSON 백업",()=>saveLocalJson(stateBackup(parseViewerState(legacy)),"legacy"));
+    return;
+  }
+  if(!dlg.isConnected)return;
+  list.textContent="";
+  for(const [key,title] of [["raw","현재 저장본"],["backup","자동 복구본"],["legacy","구버전 임시본"],["displaced","수동 복구 직전"]]){
+    const raw=data[key];
+    if(raw==null && (key==="displaced" || key==="legacy"))continue;
+    const block=add("div","",list);
+    block.style.cssText="border-top:1px solid var(--card-border);padding:10px 0";
+    add("strong",title,block);
+    if(raw===undefined){add("div","없음",block);continue;}
+    let counts;
+    try{counts=countLabel(parseViewerState(raw));}
+    catch{add("div","형식 확인 불가 · 원본 보존 중",block);continue;}
+    add("div",counts,block);
+    action(title+" JSON",()=>saveLocalJson(stateBackup(parseViewerState(raw)),"soakma-"+key),block);
+    if(retryStorageInit && (key!=="raw" || storageMode==="mismatch")){
+      action("이 기록으로 복구",async()=>{
+        if(!await confirmRecovery(title+" · "+counts+"\n현재 저장본을 교체할까요? 직전 저장본은 한 개만 보관됩니다."))return;
+        await recoverStoredState(data,raw);
+        dlg.close();await retryStorageInit();
+      },block);
+    }
+  }
+  add("p","캐릭터 관련 키 "+data.cards+"개 · 모듈 미디어 키 "+data.mods+"개 · 플러그인 목록 "+(data.plugins?"있음":"없음")+". 이미지나 음악만으로 대화는 재구성할 수 없습니다.");
+  const found=add("div","");
+  action("플러그인 대화 찾기",async()=>{
+    const rooms=await findPluginTranscripts();
+    found.replaceChildren();
+    if(!rooms.length){found.textContent="읽을 수 있는 플러그인 대화가 없습니다.";return;}
+    add("p","최근 일부만 남아 있을 수 있습니다. 원본 카드를 연 뒤 채팅 JSON으로 가져오세요.",found);
+    action("대화 "+rooms.length+"개 JSON 저장",()=>saveLocalJson({type:"risuAllChats",ver:2,data:rooms,folders:[]},"plugin-chats"),found);
+    for(const room of rooms)action(room.name+" · 메시지 "+room.message.length+"개",()=>
+      saveLocalJson({type:"risuChat",ver:2,data:room,folders:[]},"plugin-chat"),found);
+  },list);
+  add("p","AIS에 대화가 남아 있다면 상단 ▾ 메뉴의 ‘AIS 대화 저장’을 이용하세요. 전체 설정 JSON은 AIS·도구에서, 대화 JSON은 해당 카드의 채팅방 메뉴에서 가져옵니다.");
+  if(storageMode==="orphan")action("현재 상태로 계속",async()=>{
+    if(!await confirmRecovery("복구 후보를 백업하셨나요? 자동 저장이 다시 켜집니다. 기존 미디어와 플러그인은 삭제하지 않습니다."))return;
+    dlg.close();await retryStorageInit(true);
+  });
+  if(storageMode==="damaged" || storageMode==="mismatch"){
+    const input=add("input","");
+    input.type="file";input.accept=".json";input.hidden=true;
+    action("전체 설정 백업 파일 열기",()=>input.click());
+    input.onchange=async()=>{
+      try{
+        if(!input.files.length)return;
+        const raw=JSON.stringify(JSON.parse(await input.files[0].text()).state);
+        const counts=countLabel(parseViewerState(raw));
+        if(!await confirmRecovery(counts+"\n저장본을 이 백업으로 교체할까요? 직전 저장본은 한 개만 보관됩니다."))return;
+        await recoverStoredState(data,raw);
+        dlg.close();await retryStorageInit();
+      }catch{status.textContent="파일 및 저장소를 확인하세요. 전체 설정 백업 JSON을 선택해야 합니다.";}
+      finally{input.value="";}
+    };
+    if(storageMode==="damaged")action("원본 보관 후 새로 시작",async()=>{
+      if(!await confirmRecovery("복구할 수 없는 원본은 별도 항목에 보관하고 새로 시작합니다. 수동 복구 직전 기록은 한 개만 유지됩니다. 계속할까요?"))return;
+      await recoverStoredState(data,JSON.stringify(STATE));
+      dlg.close();await retryStorageInit();
+    });
+  }
+}
+
 let pendingStateJson = null;
 let stateWriterBusy = false;
 let resettingState=false;
@@ -13946,19 +14323,18 @@ function stopStateWorker() {
   stateWorker=null;
   cancelStateWrite?.();
 }
-function writeStateInBackground() {
+function writeStateInBackground(plan) {
   clearTimeout(workerIdleTimer);
   if(!stateWorker) {
     const source=[
       "const IDB_NAME="+JSON.stringify(IDB_NAME)+",IDB_STORE="+JSON.stringify(IDB_STORE)+",IDB_STATE_KEY="+JSON.stringify(IDB_STATE_KEY)+";",
-      openAssetDB.toString(),idbWriteBatch.toString(),
+      openAssetDB.toString(),commitViewerState.toString(),
       `self.onmessage=async ({data})=>{
         let db;
         try {
-          const json=JSON.stringify(data);
+          const json=JSON.stringify({...data.state,__storageRevision:data.plan.next.id});
           db=await openAssetDB();
-          await idbWriteBatch(db,st=>st.put(json,IDB_STATE_KEY));
-          self.postMessage(true);
+          self.postMessage(await commitViewerState(db,data.keys,data.plan,json));
         } catch { self.postMessage(false); }
         finally { db?.close(); }
       } `
@@ -13978,154 +14354,98 @@ function writeStateInBackground() {
       resolve(ok);
     };
     cancelStateWrite=()=>finish(false);
-    worker.onmessage=e=>finish(e.data===true);
+    worker.onmessage=e=>finish(e.data);
     worker.onerror=e=>{e.preventDefault();workerUnavailable=true;stopStateWorker();};
     worker.onmessageerror=()=>stopStateWorker();
-    try { worker.postMessage(STATE); }
+    try { worker.postMessage({state:STATE,keys:STATE_KEYS,plan}); }
     catch(e){stopStateWorker();}
   });
 }
-function noteStateSaved() {
-  try {
-    if (localStorage.getItem(STORAGE_KEY) !== null) localStorage.removeItem(STORAGE_KEY);
-    localStorage.setItem(STORAGE_KEY + "_in_idb", String(Date.now()));
-  } catch {}
-}
-
-function warnQuota(msg) {
-  if (Date.now() - lastQuotaWarnAt > 8000) {
-    lastQuotaWarnAt = Date.now();
-    showToast(msg);
-  }
-}
-
-function writeStateToLocalStorageFallback(json) {
-  try {
-    localStorage.setItem(STORAGE_KEY, json);
-  } catch (err) {
-    const isQuota = err && (err.name === "QuotaExceededError" || err.code === 22 || /quota/i.test(String(err.message || "")));
-    if (isQuota) warnQuota("⚠️ 저장 실패: 이 브라우저는 IndexedDB를 못 쓰고 localStorage(5MB)도 가득 찼습니다. 시크릿 모드를 끄고 다시 열어주세요.");
-  }
-}
-
 async function drainStateWriter() {
-  if (stateWriterBusy) return;
-  stateWriterBusy = true;
+  if(stateWriterBusy || storageMode!=="ready")return;
+  stateWriterBusy=true;
   try {
-    while (pendingStateJson !== null && !resettingState) {
-      let json = pendingStateJson;
-      pendingStateJson = null;
-      if(json===backgroundSave) {
-        let written=false;
-        try {written=await writeStateInBackground();}catch {workerUnavailable=true;}
-        if(written){noteStateSaved();continue;}
-        if(resettingState || pendingStateJson!==null)continue;
-        // CSP, partitioned storage or a failed worker must not lose the save.
-        try {json=JSON.stringify(STATE);} catch {continue;}
+    while(pendingStateJson!==null && !resettingState && storageMode==="ready"){
+      const background=pendingStateJson===backgroundSave;
+      pendingStateJson=null;
+      const plan=nextWritePlan();
+      let result;
+      if(background){
+        try{result=await writeStateInBackground(plan);}catch{workerUnavailable=true;}
       }
-      if (!STATE_IDB_OK) { writeStateToLocalStorageFallback(json); continue; }
-      try {
-        const db = await openAssetDB();
-        try {
-          await idbWriteBatch(db, st => { st.put(json, IDB_STATE_KEY); });
-        } finally { try { db.close(); } catch {} }
-        // Success: free the 5MB localStorage slot completely (keep only a tiny marker)
-        noteStateSaved();
-      } catch (err) {
-        const msg = String(err && err.message ? err.message : err || "");
-        const isQuota = err && (err.name === "QuotaExceededError" || /quota/i.test(msg));
-        const isPermanentNoIdb = !err || err.name === "SecurityError" || /no idb/i.test(msg);
-        if (isQuota) {
-          warnQuota("⚠️ 폰 저장공간(디스크) 자체가 부족합니다. 사진/앱 정리 후 다시 시도하거나 ☰에서 에셋 큰 봇을 삭제하세요.");
-        } else if (isPermanentNoIdb) {
-          STATE_IDB_OK = false;
-          writeStateToLocalStorageFallback(json);
-        } else {
-          // Transient IDB hiccup (e.g. busy disk / blocked) -> retry once before falling back!
-          try {
-            await new Promise(r => setTimeout(r, 250));
-            const db2 = await openAssetDB();
-            try { await idbWriteBatch(db2, st => { st.put(json, IDB_STATE_KEY); }); } finally { try { db2.close(); } catch {} }
-            noteStateSaved();
-          } catch {
-            writeStateToLocalStorageFallback(json);
-          }
+      if(resettingState)return;
+      if(!result){
+        // Reuse the same revision if the worker committed just before
+        // cancellation. A queued pagehide still writes its newer state next.
+        const json=JSON.stringify({...STATE,__storageRevision:plan.next.id});
+        for(let i=0;i<2;i++){
+          let db;
+          try{
+            db=await openAssetDB();
+            result=await commitViewerState(db,STATE_KEYS,plan,json);
+            break;
+          }catch(e){
+            if(i===1 || e.name==="QuotaExceededError")throw e;
+            await waitStorage(250);
+          }finally{db?.close();}
+          if(resettingState)return;
         }
       }
+      if(result!=="ok"){
+        storageMode="conflict";
+        pendingStateJson=null;
+        break;
+      }
+      noteStateSaved(plan);
     }
-  } finally {
-    stateWriterBusy = false;
+  }catch(e){
+    storageMode=e.name==="QuotaExceededError"?"quota":"writeFailed";
+    pendingStateJson=null;
+  }finally{
+    stateWriterBusy=false;
+    if(storageMode!=="ready" && !resettingState)openStorageRecovery();
   }
 }
-
 function flushSaveStateNow(event) {
-  if(resettingState)return;
+  if(resettingState || storageMode!=="ready")return;
+  if(event && !saveStateTimer && !stateWriterBusy && pendingStateJson===null)return;
   clearTimeout(saveStateTimer);
-  saveStateTimer = null;
-  if (typeof commitStateToActiveChar === "function") commitStateToActiveChar();
+  saveStateTimer=null;
+  commitStateToActiveChar();
   const closing=event?.type==="pagehide" || event?.type==="beforeunload" || document.hidden;
-  if(!closing && needsBackgroundSave()) {
-    pendingStateJson=backgroundSave;
-  } else {
-    if(closing && cancelStateWrite)stopStateWorker();
-    try { pendingStateJson=JSON.stringify(STATE); } catch { return; }
-  }
+  if(closing && cancelStateWrite)stopStateWorker();
+  pendingStateJson=!closing && needsBackgroundSave()?backgroundSave:true;
   drainStateWriter();
 }
 function saveState() {
-  if (typeof commitStateToActiveChar === "function") commitStateToActiveChar();
+  if(resettingState || storageMode!=="ready")return;
+  commitStateToActiveChar();
   clearTimeout(saveStateTimer);
-  saveStateTimer = setTimeout(flushSaveStateNow, 180);
+  saveStateTimer=setTimeout(flushSaveStateNow,180);
 }
-window.addEventListener("pagehide", flushSaveStateNow);
-window.addEventListener("beforeunload", flushSaveStateNow);
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushSaveStateNow(); });
-async function loadStateAsync() {
-  // 1) Legacy / fallback full state still sitting in localStorage -> use it (and migrate to IDB on next save)
-  let raw = null;
-  try { raw = localStorage.getItem(STORAGE_KEY); } catch {}
-  // 2) Otherwise read the primary IndexedDB copy
-  if (!raw) {
-    try {
-      const db = await openAssetDB();
-      try { raw = await idbGetOne(db, IDB_STATE_KEY); } finally { try { db.close(); } catch {} }
-    } catch (err) {
-      // A blocked or timed-out read must not disable subsequent IndexedDB writes.
-      if (err?.name === "SecurityError" || err?.message === "no idb") STATE_IDB_OK = false;
-    }
-  }
-  if (!raw || typeof raw !== "string") return false;
-  const ok = applyLoadedStateJson(raw);
-  // Migrate legacy localStorage blob -> IndexedDB immediately, freeing the 5MB slot
-  try { if (ok && localStorage.getItem(STORAGE_KEY) !== null && STATE_IDB_OK) flushSaveStateNow(); } catch {}
-  return ok;
-}
+window.addEventListener("pagehide",flushSaveStateNow);
+window.addEventListener("beforeunload",flushSaveStateNow);
+document.addEventListener("visibilitychange",()=>{if(document.hidden)flushSaveStateNow({type:"visibilitychange"});});
 
-function loadState() {
+function applyLoadedStateJson(raw, parsed) {
+  const previous=STATE;
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return false;
-    return applyLoadedStateJson(raw);
-  } catch { return false; }
-}
-
-function applyLoadedStateJson(raw) {
-  try {
-    const p = JSON.parse(raw);
+    const p = parsed || parseViewerState(raw);
+    STATE={...previous};
     STATE.toggles = p.toggles || {};
     STATE.startMode = p.startMode || "system";
-    STATE.aisOpts = Object.assign(STATE.aisOpts, p.aisOpts || {});
-    STATE.uiOpts = Object.assign(STATE.uiOpts, p.uiOpts || {});
-    STATE.scenario = Object.assign(STATE.scenario, p.scenario || {});
-    STATE.charCard = Object.assign(STATE.charCard, p.charCard || {});
+    STATE.aisOpts = Object.assign({}, STATE.aisOpts, p.aisOpts || {});
+    STATE.uiOpts = Object.assign({}, STATE.uiOpts, p.uiOpts || {});
+    STATE.scenario = Object.assign({}, STATE.scenario, p.scenario || {});
+    STATE.charCard = Object.assign({}, STATE.charCard, p.charCard || {});
     if (!Array.isArray(STATE.charCard.triggers)) STATE.charCard.triggers = [];
     if (!STATE.charCard.defaultVariables || typeof STATE.charCard.defaultVariables !== "object") STATE.charCard.defaultVariables = {};
     STATE.extraModules = Array.isArray(p.extraModules) ? p.extraModules : [];
     STATE.chatVars = (p.chatVars && typeof p.chatVars === "object") ? p.chatVars : { ...STATE.charCard.defaultVariables };
     STATE.localLore = Array.isArray(p.localLore) ? p.localLore : [];
-    STATE.aisSync = Object.assign(STATE.aisSync, p.aisSync || {});
-    STATE.hypa = Object.assign(STATE.hypa, p.hypa || {});
-    STATE.aux = Object.assign(ensureAuxState(), p.aux || {});
+    STATE.aisSync = Object.assign({}, STATE.aisSync, p.aisSync || {});
+    STATE.hypa = Object.assign({}, STATE.hypa, p.hypa || {});
+    STATE.aux = Object.assign({},ensureAuxState(), p.aux || {});
     STATE.chatMessages = Array.isArray(p.chatMessages) ? p.chatMessages : [];
     STATE.characters = Array.isArray(p.characters) ? p.characters : [];
     STATE.activeCharId = p.activeCharId || null;
@@ -14148,7 +14468,7 @@ function applyLoadedStateJson(raw) {
       upsertActiveCharRecord(migId, false);
     }
     return true;
-  } catch { return false; }
+  } catch { STATE=previous;return false; }
 }
 
 function saveCustomProfile() {
@@ -14215,7 +14535,7 @@ function syncAisOptCheckboxes() {
   if (compEl) compEl.checked = Boolean(STATE.aisOpts.compressAssetsOptIn);
   const llEl = document.getElementById("optLowLevelAccess");
   if (llEl) llEl.checked = STATE.aisOpts.lowLevelAccess !== false;
-  setCleanTextMode(Boolean(STATE.aisOpts.cleanTextMode));
+  setCleanTextMode(Boolean(STATE.aisOpts.cleanTextMode),false);
 }
 function onScenarioChange() {
   STATE.scenario.user = document.getElementById("scUser").value;
@@ -14275,22 +14595,41 @@ function downloadSystemTxt() {
   const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "soakma_AIS_prompt.txt"; a.click(); URL.revokeObjectURL(a.href);
 }
 function exportAllSettings() {
-  const safeState = JSON.parse(JSON.stringify(STATE));
-  if (safeState.aux) { safeState.aux.geminiKey = ""; safeState.aux.openaiKey = ""; safeState.aux.imgGenKey = ""; }
-  const blob = new Blob([JSON.stringify({ state: safeState, profiles: getSavedProfiles() }, null, 2)], { type: "application/json" });
-  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "soakma_ais_v2_backup.json"; a.click(); URL.revokeObjectURL(a.href);
-  showToast("📤 백업 JSON 저장됨! (보안상 API 키 제외)");
+  commitStateToActiveChar();
+  saveLocalJson(stateBackup(STATE),"soakma_ais_v2_backup");
+  showToast("백업 다운로드를 요청했습니다. 미디어 파일과 API 키는 제외됩니다.");
 }
 async function importAllSettings(files) {
   if (!files || !files.length) return;
   try {
     const obj = JSON.parse(await files[0].text());
     if(obj?.format===CHAT_JSON_FORMAT || isRisuChatDocument(obj))return importChatJson(files[0],obj);
-    if (obj.state) { STATE = Object.assign(STATE, obj.state); saveState(); }
+    if(storageMode!=="ready" || activeStreamReqId || preparingTurn || pendingOutputs)return showToast("저장 및 전송 상태를 먼저 확인하세요.");
+    const next=parseViewerState(JSON.stringify(obj.state));
+    if(!await confirmRecovery(countLabel(next)+"\n현재 전체 설정과 채팅 목록을 이 백업으로 교체할까요?"))return;
+    if(stateWriterBusy || saveStateTimer){
+      flushSaveStateNow();
+      while(stateWriterBusy)await waitStorage(50);
+      if(storageMode!=="ready")return;
+    }
+    detachCardView();
+    resetLuaEngines();
+    if(!applyLoadedStateJson(null,next))throw Error("backup");
+    revokeRuntimeAssets();
+    for(const url of CHAR_PORTRAITS.values())URL.revokeObjectURL(url);
+    CHAR_PORTRAITS.clear();
+    for(const entry of MODULE_ASSETS.values())for(const url of entry.map.values())URL.revokeObjectURL(url);
+    MODULE_ASSETS.clear();
+    firstCommit=true;
+    flushSaveStateNow();
+    await loadAssetsFromIDB();
     rebuildToggleGroups();
-    if (obj.profiles) localStorage.setItem(PROFILES_KEY, JSON.stringify(obj.profiles));
-    syncAisOptCheckboxes(); syncAuxConfigUI(); syncScenarioInputs(); renderCharCardUI(); renderHypaList(); renderToggles(); renderSavedProfiles(); setStartMode(STATE.startMode); compileForAIS();
-    showToast("📥 백업 복원 완료!");
+    if (obj.profiles) try{localStorage.setItem(PROFILES_KEY, JSON.stringify(obj.profiles));}catch{}
+    applyTheme(); applyUiOpts(); renderExtraModulesUI(); renderLeftDrawer(); updateTopbarCharUI();
+    syncAisOptCheckboxes(); syncAuxConfigUI(); syncScenarioInputs(); renderCharCardUI(); renderHypaList(); renderToggles(); renderSavedProfiles(); setStartMode(STATE.startMode,false);
+    updateTurnMatches(); renderChatStream(); updateChatComposerPills(); updateFirstMesSyncUI(); syncSystemDirtyUI();
+    while(stateWriterBusy)await waitStorage(50);
+    if(storageMode==="ready")showToast("📥 백업 복원 완료!");
   } catch { showToast("❌ 백업 JSON 오류"); }
 }
 function factoryReset() {
@@ -19264,13 +19603,22 @@ const plugins = (() => {
   return {init,draw,install,installEditor,edit,enable,remove,has,pipe,before,output,attach,provider,running,records,cancelSend,finishSend};
 })();
 
-const viewerReady = (async function init() {
+const viewerReady = (async function init(allowEmpty=false) {
+  document.body.inert=true;
   // Ask browser to keep our IndexedDB data persistent (not auto-evicted under storage pressure)
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch {}
-  const hadSaved = await loadStateAsync();
+  const hadSaved = await loadStateAsync(allowEmpty===true);
+  document.body.inert=false;
+  if(storageMode!=="ready"){
+    retryStorageInit=init;
+    if(!storageBridgeReady){initBridgeClient();storageBridgeReady=true;}
+    await openStorageRecovery();
+    return;
+  }
+  retryStorageInit=null;
   rebuildToggleGroups();
   if (!hadSaved) {
-    applyProfile("gem4");
+    applyProfile("gem4",false);
     // On PC desktop fresh launch, default Enter-to-send ON (Shift+Enter for newline)
     try {
       if (window.matchMedia && window.matchMedia("(pointer: fine)").matches && window.innerWidth >= 900) {
@@ -19287,14 +19635,14 @@ const viewerReady = (async function init() {
   updateFileInfo();
   // Resolve the manifests before the first render. Plugin startup below will
   // refresh the chat itself if it installs display hooks.
-  initBridgeClient();
+  if(!storageBridgeReady){initBridgeClient();storageBridgeReady=true;}
   await loadAssetsFromIDB();
   renderCharCardUI();
   renderExtraModulesUI();
   renderHypaList();
   renderToggles();
   renderSavedProfiles();
-  setStartMode(STATE.startMode || "system",!hadSaved);
+  setStartMode(STATE.startMode || "system",false);
   updateTurnMatches();
   renderChatStream();
   updateTopbarCharUI();
