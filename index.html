@@ -1104,7 +1104,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       <div class="risu-quick-menu" id="risuQuickMenu">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;padding:0 2px;">
           <strong style="font-size:12.5px;color:var(--text);" id="qmBridgeSummary">🔴 AIS 대기중</strong>
-          <small id="qmViewerVersion" style="color:var(--text2);margin-left:auto;font-size:11px;white-space:nowrap">뷰어 v1.14.5</small>
+          <small id="qmViewerVersion" style="color:var(--text2);margin-left:auto;font-size:11px;white-space:nowrap">뷰어 v1.14.6</small>
           <button class="chip" aria-label="빠른 메뉴 닫기" style="padding:2px 8px;font-size:11px;" onclick="closeQuickMenu()">✕</button>
         </div>
         <div class="mobile-shortcuts">
@@ -1559,7 +1559,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       </select>
 
       <div id="auxTabPanel" hidden>
-        <div class="card-desc">브릿지 v1.14.5 이상을 권장합니다. 보조 지침은 전용 탭의 System Instructions에 넣고 매번 빈 대화에서 실행합니다. 메인과 사용 한도를 공유할 수 있습니다.</div>
+        <div class="card-desc">브릿지 v1.14.6 이상을 권장합니다. 보조 지침은 전용 탭의 System Instructions에 넣고 매번 빈 대화에서 실행합니다. 메인과 사용 한도를 공유할 수 있습니다.</div>
         <div class="btn-row">
           <button type="button" class="btn btn-primary" id="auxTabOpen" onclick="auxTab.open()">보조 탭 열기</button>
           <button type="button" class="chip" id="auxWindowOpen" onclick="auxTab.open(true)">별도 창으로 열기</button>
@@ -6156,6 +6156,15 @@ function evalMacro(inner, ctx) {
     case "hash": return quickHashStr(args[0]?evalCBS(args[0],ctx):"");
     case "pick":
     case "random": return cbsChoose(args.map(arg=>evalCBS(arg,ctx)), cmd==="pick" ? cbsPickSequence()(0) : ctx.rng());
+    case "randint": {
+      if(args.length<2)return "NaN";
+      const min=Number(evalCBS(args[0],ctx)),max=Number(evalCBS(args[1],ctx));
+      return Number.isFinite(min) && Number.isFinite(max) ? String(min+Math.floor(ctx.rng()*(max-min+1))) : "NaN";
+    }
+    case "dice": {
+      const notation=evalCBS(args[0]||"",ctx);
+      return /^\d+d\d+$/.test(notation) ? cbsRoll(notation,ctx.rng) : "NaN";
+    }
     case "roll":
     case "rollp":
     case "rollpick": return args.length ? cbsRoll(evalCBS(args[0],ctx), cmd==="roll" ? ctx.rng : cbsPickSequence()) : "1";
@@ -6205,6 +6214,10 @@ function evalMacro(inner, ctx) {
     }
     case "history":
     case "messages": return cbsHistory(args.map(arg=>evalCBS(arg,ctx)),ctx);
+    case "userhistory":
+    case "usermessages": return cbsHistory([],ctx,"user");
+    case "charhistory":
+    case "charmessages": return cbsHistory([],ctx,"char");
     case "messagecount": return String(risuChatLength());
     case "charmessagecount": return String(getRisuChatArray().filter(m => m.role !== "user").length);
     case "screenwidth":
@@ -6330,7 +6343,7 @@ function cbsRoll(notation,rand) {
   for(let i=0;i<count;i++)total+=Math.floor(rand(i)*sides)+1;
   return String(total);
 }
-function cbsHistory(args,ctx) {
+function cbsHistory(args,ctx,onlyRole) {
   if(ctx.inHistory)return "[]";
   const rows=getRisuChatArray();
   const role=m=>m.role==="user" ? "user" : "char";
@@ -6338,9 +6351,12 @@ function cbsHistory(args,ctx) {
     const prefix=args.includes("role");
     return JSON.stringify(rows.map(m=>(prefix ? role(m)+": " : "")+(m.raw||"")));
   }
-  const history=[{role:"char",data:STATE.scenario.firstMes||""},...rows.map(m=>({
-    role:role(m),data:m.raw||"",time:m.ts||0,chatId:m.id||""
-  }))];
+  // Role-specific matchers read chat.message only (no first_mes).
+  const history=onlyRole ? [] : [{role:"char",data:STATE.scenario.firstMes||""}];
+  for(const m of rows){
+    if(onlyRole && role(m)!==onlyRole)continue;
+    history.push({role:role(m),data:m.raw||"",time:m.ts||0,chatId:m.id||""});
+  }
   // History is a read-only snapshot. Do not execute persistent assignments
   // or recursively expand {{history}} when a message references itself.
   return JSON.stringify(history.map(m=>{
@@ -10160,7 +10176,7 @@ async function runLuaEditInput(text, meta = {}) {
   return cur;
 }
 
-async function runLuaEditOutput(text, meta = {}) {
+async function runLuaEditOutput(text, meta = {}, effects = {}) {
   if (!STATE.aisOpts.enableLuaEngine || !hasAnyLuaTrigger()) return text;
   const generation=luaCalls;
   const triggers = getAllActiveTriggers();
@@ -10171,6 +10187,7 @@ async function runLuaEditOutput(text, meta = {}) {
     const ef = tr.effect && tr.effect[0];
     if (!ef || ef.type !== "triggerlua" || !ef.code || !ef.code.trim()) continue;
     const r = await runLuaScripted(`${tr._src}_${ti}`, ef.code, { accessPath:[tr._src], mode: "editOutput", data: cur, meta });
+    if (r.mutated) effects.mutated = true;
     if (typeof r.res === "string") cur = r.res;
   }
   return cur;
@@ -10414,6 +10431,37 @@ function compiledRisuRule(rx,ctx) {
   }
   return re;
 }
+// Studio serializes rendered <br> nodes as LF. A few cards declare a complete
+// tagged record made of literal keys and single-line captures. Recover breaks
+// only in those values, never by enabling dotAll on arbitrary card patterns.
+function displayRecordSpec(rule){
+  if(rule.type!=="editdisplay" || rule.bundled || typeof rule.in!=="string" || !rule.in.startsWith("<") ||
+     !rule.in.includes("\\|") || rule.meta.actions.size || /[^gu]/.test(rule.meta.flags) ||
+     typeof rule.out!=="string" || !rule.out.includes("$<") || rule.out.startsWith("@@"))return null;
+  const tag=/^<([a-zA-Z][\w-]*)>/.exec(rule.in)?.[1];
+  if(!tag || !rule.in.endsWith("</"+tag+">"))return null;
+  const parts=rule.in.slice(tag.length+2,-tag.length-3).split("\\|");
+  if(parts.length<3)return null;
+  const keys=parts.map(part=>/^([a-zA-Z_]\w*):\(\?<\1>\.\*\?\)$/.exec(part)?.[1]);
+  if(keys.includes(undefined) || new Set(keys).size!==keys.length)return null;
+  return {open:"<"+tag+">",close:"</"+tag+">",keys,
+    blocks:new RegExp("<"+tag+">((?:[^<]|<br\\s*\\/?>)*)</"+tag+">","g")};
+}
+function restoreRecordBreaks(text,spec){
+  if(!text.includes(spec.open) || !/[\r\n\u2028\u2029]/.test(text))return text;
+  return transformProse(text,part=>part.replace(spec.blocks,(block,body)=>{
+    // Never infer missing fields, join two records or consume masked markup.
+    if(!/[\r\n\u2028\u2029]/.test(body) || /\uE114|\{\{/.test(body))return block;
+    const fields=body.split("|");
+    if(fields.length!==spec.keys.length)return block;
+    for(let i=0;i<fields.length;i++){
+      const key=spec.keys[i]+":", field=fields[i].trim();
+      if(!field.startsWith(key))return block;
+      fields[i]=key+field.slice(key.length).trim().replace(/\r\n|[\r\n\u2028\u2029]/g,"<br>");
+    }
+    return spec.open+fields.join("|")+spec.close;
+  }));
+}
 function applyRisuRegex(text, rx, ctx) {
   let matched = 0;
   let dynamic=String(rx.in||"").includes("{{");
@@ -10468,15 +10516,17 @@ function applyRisuRegex(text, rx, ctx) {
     }
     if(tpl.endsWith(">")&&!meta.actions.has("no_end_nl"))tpl+="\n";
     let moved="";
-    let next=text.replace(re,(...args)=>{
+    const source=rx.record && ctx?.chatRole==="char" && !ctx.isFirstMsg && !ctx.isBackgroundDom
+      ? restoreRecordBreaks(text,rx.record) : text;
+    let next=source.replace(re,(...args)=>{
       matched++;
       const named=typeof args.at(-1)==="object"?args.at(-1):null;
       const pos=args.at(named?-3:-2),count=args.length-(named?3:2);
       let sub=tpl.replace(/\$\$|\$&|\$<([^>]+)>|\$(\d{1,2})|\$['\x60]|\{\{data\}\}/g,(tok,name,n)=>{
         if(tok==="$$")return "$";
         if(tok==="$&"||tok==="{{data}}")return args[0];
-        if(tok==="$'")return text.slice(pos+args[0].length);
-        if(tok==="$\x60")return text.slice(0,pos);
+        if(tok==="$'")return source.slice(pos+args[0].length);
+        if(tok==="$\x60")return source.slice(0,pos);
         if(name!==undefined)return named ? named[name]??"" : tok;
         if(+n>0 && +n<count)return args[+n]??"";
         if(n.length===2 && +n[0]>0 && +n[0]<count)return (args[+n[0]]??"")+n[1];
@@ -10485,8 +10535,9 @@ function applyRisuRegex(text, rx, ctx) {
       if(moveTop||moveBottom){moved+=(moved?"\n":"")+sub;return "";}
       return sub;
     });
+    if(!matched)return {text,matched,dynamic};
     if(moved)next=moveTop?moved+"\n"+next:next+"\n"+moved;
-    if(matched && next.includes("{{")){
+    if(next.includes("{{")){
       // A literal pattern can reuse its substitution, but its CBS still
       // reads live variables and may have side effects on every display.
       if(!dynamic && performanceMode.high && rx.type==="editdisplay" && next.length<=24576)
@@ -10540,9 +10591,9 @@ function renderRules(){
   // Ordinary cards retain their existing pre-display CBS and Lua input.
   for(let i=lastRenderRules.length-1;i>=0;i--){
     const rule=lastRenderRules[i];
-    if(rule.type==="editdisplay" && /\\\{\\\{raw::/i.test(rule.in)){
+    rule.record=displayRecordSpec(rule);
+    if(!rawConsumers.has(lastRenderRules) && rule.type==="editdisplay" && /\\\{\\\{raw::/i.test(rule.in)){
       rawConsumers.set(lastRenderRules,i);
-      break;
     }
   }
   return lastRenderRules;
@@ -12418,7 +12469,7 @@ function initBridgeClient() {
       else if (msg.type === "http_result") handleIncomingBridgeHttpResult(msg.payload);
       updateBridgeStatusUI();
     });
-    try { window.parent.postMessage({ __soakmaBridge: true, dir: "to-ais", type: "hello", payload:{viewerVersion:"1.14.5"} }, "*"); } catch {}
+    try { window.parent.postMessage({ __soakmaBridge: true, dir: "to-ais", type: "hello", payload:{viewerVersion:"1.14.6"} }, "*"); } catch {}
   }
 
   // 1. CustomEvent transport (100% MV3 / Mobile Edge / Firefox safe!)
@@ -14861,7 +14912,10 @@ function finishModelReply(msg){
       // version is transformed here, never again on a redraw or restore.
       let edited=await plugins.pipe("replace:afterRequest",submitted,"model");
       if(!current())return;
-      edited=await runLuaEditOutput(edited,{index});
+      // An edit listener may only set variables, leaving the reply identical.
+      // Share the final refresh with onOutput, under the same turn guard.
+      const effects={};
+      edited=await runLuaEditOutput(edited,{index},effects);
       if(!current())return;
       edited=await plugins.pipe("script:output",edited);
       if(!current())return;
@@ -14880,7 +14934,7 @@ function finishModelReply(msg){
       if(!current())return;
       await plugins.output(msg);
       if(!current())return;
-      if(out.mutated){
+      if(out.mutated || effects.mutated){
         saveState();
         compileForAIS(true);
         if(await checkpoint() && current())renderChatStream(performanceMode.high?{turn:true}:undefined);
