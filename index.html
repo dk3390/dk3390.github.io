@@ -268,6 +268,25 @@ textarea.ctrl.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas,
 .char-stats { font-size: 11.5px; color: var(--text2); margin-top: 3px; display: flex; gap: 6px; flex-wrap: wrap; }
 
 /* Lorebook & Memory Lists */
+.library-import { display:grid; gap:9px; min-width:0; margin:6px 0 12px; font-size:12.5px; line-height:1.5; overflow-wrap:anywhere; }
+.library-import [hidden] { display:none!important; }
+.library-import .lib-row { display:flex; gap:7px; flex-wrap:wrap; align-items:center; }
+.library-import .lib-row > button { min-height:36px; flex:1 0 auto; justify-content:center; }
+.library-import .lib-box { display:grid; min-width:0; gap:9px; padding:11px; border:1px solid var(--card-border); border-radius:12px; background:var(--bg2); }
+.library-import label { color:var(--text2); font-weight:600; }
+.library-import .ctrl { min-width:0; margin:0; font-size:14px; }
+.library-import textarea.ctrl { min-height:116px; resize:vertical; }
+.library-import .lib-list { max-height:min(36dvh,300px); overflow:auto; overscroll-behavior:contain; }
+.library-import summary { cursor:pointer; padding:7px 0; }
+.library-import .lib-detail { color:var(--text2); white-space:pre-wrap; }
+.library-import [role=status] { color:var(--text2); }
+.library-import [role=status]:empty { display:none; }
+.library-import [role=status][data-error] { color:var(--amber); }
+.library-import select { max-width:100%; }
+.library-import .lib-thumb { width:38px; height:38px; object-fit:cover; vertical-align:middle; border-radius:9px; margin-right:6px; }
+.library-actions { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+.library-actions button.chip { min-height:32px; }
+@media(max-width:600px){ .library-import .ctrl { font-size:16px; } .library-import .lib-row > button { min-height:40px; } }
 .entry-list { max-height: 290px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
 .entry-item {
   background: var(--bg2); border: 1px solid var(--card-border);
@@ -1104,7 +1123,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       <div class="risu-quick-menu" id="risuQuickMenu">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;padding:0 2px;">
           <strong style="font-size:12.5px;color:var(--text);" id="qmBridgeSummary">🔴 AIS 대기중</strong>
-          <small id="qmViewerVersion" style="color:var(--text2);margin-left:auto;font-size:11px;white-space:nowrap">뷰어 v1.14.6</small>
+          <small id="qmViewerVersion" style="color:var(--text2);margin-left:auto;font-size:11px;white-space:nowrap">뷰어 v1.14.7</small>
           <button class="chip" aria-label="빠른 메뉴 닫기" style="padding:2px 8px;font-size:11px;" onclick="closeQuickMenu()">✕</button>
         </div>
         <div class="mobile-shortcuts">
@@ -1334,7 +1353,44 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
         </div>
         <label class="sw"><input type="checkbox" id="optIncludeAllLore" onchange="onAisOptChange()"><span class="sw-track"></span></label>
       </div>
+      <div class="library-import" id="loreImport">
+        <div class="lib-row">
+          <label for="loreScope">추가할 위치</label>
+          <select class="chip" id="loreScope"><option value="card">이 캐릭터의 모든 방</option><option value="room">이 방에만</option></select>
+        </div>
+        <div class="lib-row">
+          <input id="loreCardInput" type="file" multiple hidden accept=".json,.lorebook,.txt,.risum,.png,.charx,.jpg,.jpeg,.zip">
+          <button class="btn btn-primary" type="button" onclick="document.getElementById('loreCardInput').click()">파일 가져오기</button>
+          <button class="btn btn-secondary" type="button" id="loreWrite">직접 작성</button>
+          <button class="btn btn-secondary" type="button" id="lorePaste">붙여넣기</button>
+        </div>
+        <div class="lib-detail">JSON · .lorebook · TXT · .risum · 캐릭터 카드에서 로어북만 추가합니다.</div>
+        <div id="lorePasteBox" class="lib-box" hidden>
+          <label for="loreJson">RisuAI 로어북 JSON 또는 일반 텍스트</label>
+          <textarea class="ctrl" id="loreJson" spellcheck="false" placeholder="복사한 내용을 여기에 붙여넣으세요."></textarea>
+          <div class="lib-row"><button type="button" class="btn btn-primary" id="loreParse">내용 확인</button><button type="button" class="chip" id="lorePasteCancel">취소</button></div>
+        </div>
+        <div id="loreEditor" class="lib-box" hidden>
+          <label>제목<input class="ctrl" id="loreTitle" placeholder="예) 북쪽 항구"></label>
+          <label>본문<textarea class="ctrl" id="loreContent" placeholder="직접 쓰거나 복사한 설정을 붙여넣으세요."></textarea></label>
+          <label>키워드<input class="ctrl" id="loreKeys" placeholder="예) 항구, 부둣가"></label>
+          <label>추가 조건<input class="ctrl" id="loreSecondary" placeholder="선택 · 이 중 하나도 함께 등장할 때"></label>
+          <div class="lib-row">
+            <label><input type="checkbox" id="loreAlways" checked> 상시</label>
+            <label><input type="checkbox" id="loreRegex"> 정규식</label>
+            <label><input type="checkbox" id="loreEnabled" checked> 사용</label>
+            <label>순서 <input type="number" class="ctrl" style="width:82px" id="loreOrder" value="100"></label>
+          </div>
+          <div class="lib-row"><button class="btn btn-primary" type="button" id="loreSave">로어북 추가</button><button class="chip" type="button" id="loreEditCancel">취소</button></div>
+        </div>
+        <div id="loreImportStatus" role="status"></div>
+        <div id="lorePreview" class="lib-box" hidden>
+          <div id="lorePreviewList" class="lib-list"></div>
+          <div class="lib-row"><button type="button" class="btn btn-primary" id="loreImportApply">추가</button><button type="button" class="chip" id="loreImportCancel">취소</button></div>
+        </div>
+      </div>
       <div id="lorebookList" class="entry-list"></div>
+      <div id="roomLoreBox" hidden><div class="f-lbl" style="margin-top:12px">이 방에 추가한 로어북</div><div id="roomLoreList" class="entry-list"></div></div>
       <label class="f-lbl" style="margin-top:10px;"><span>➕ 수동 추가 로어북 (직접 메모)</span></label>
       <textarea class="ctrl" id="scLore" style="min-height:64px;" placeholder="카드 외에 추가로 넣고 싶은 세계관/NPC 설정..." oninput="onScenarioChange()"></textarea>
     </div>
@@ -1559,7 +1615,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       </select>
 
       <div id="auxTabPanel" hidden>
-        <div class="card-desc">브릿지 v1.14.6 이상을 권장합니다. 보조 지침은 전용 탭의 System Instructions에 넣고 매번 빈 대화에서 실행합니다. 메인과 사용 한도를 공유할 수 있습니다.</div>
+        <div class="card-desc">브릿지 v1.14.7 이상을 권장합니다. 보조 지침은 전용 탭의 System Instructions에 넣고 매번 빈 대화에서 실행합니다. 메인과 사용 한도를 공유할 수 있습니다.</div>
         <div class="btn-row">
           <button type="button" class="btn btn-primary" id="auxTabOpen" onclick="auxTab.open()">보조 탭 열기</button>
           <button type="button" class="chip" id="auxWindowOpen" onclick="auxTab.open(true)">별도 창으로 열기</button>
@@ -4718,6 +4774,7 @@ function fillLoreList(lbWrap,cc){
           <button class="chip" style="padding:2px 8px; font-size:10.5px;" onclick="toggleLoreConstant(${idx})">${lb.constant ? "키워드로" : "상시로"}</button>
         </div>
         ${!lb.constant && lb.keys.length ? `<div class="entry-keys">🔑 ${escHtml(lb.keys.slice(0,8).join(", "))}${lb.keys.length>8?" ...":""}</div>` : ""}
+        ${librarySettings.actions(lb,idx,"card")}
       </div>
     `).join("");
   }
@@ -4765,6 +4822,7 @@ function renderCharCardUI() {
 
   // Lorebook list
   document.getElementById("loreTotalCnt").textContent = cc.lorebook.length;
+  librarySettings.syncRoom();
   const lbWrap = document.getElementById("lorebookList");
   // The closed Studio drawer can otherwise mount thousands of invisible
   // inputs. Never preserve old checkboxes across a card or room switch.
@@ -12469,7 +12527,7 @@ function initBridgeClient() {
       else if (msg.type === "http_result") handleIncomingBridgeHttpResult(msg.payload);
       updateBridgeStatusUI();
     });
-    try { window.parent.postMessage({ __soakmaBridge: true, dir: "to-ais", type: "hello", payload:{viewerVersion:"1.14.6"} }, "*"); } catch {}
+    try { window.parent.postMessage({ __soakmaBridge: true, dir: "to-ais", type: "hello", payload:{viewerVersion:"1.14.7"} }, "*"); } catch {}
   }
 
   // 1. CustomEvent transport (100% MV3 / Mobile Edge / Firefox safe!)
@@ -12869,7 +12927,7 @@ function getActiveChatRecord(charRec = getActiveCharRecord()) {
 }
 
 function personaImageUrl(persona=getActivePersona()) {
-  const icon=persona?.icon;
+  const icon=persona?.avatarDataUrl || persona?.icon;
   return typeof icon==="string" && /^(?:data:image\/|blob:)/i.test(icon)?icon:"";
 }
 // Resolve local identifiers only in display contexts so a persona's data URL
@@ -13612,15 +13670,16 @@ function renderLeftDrawer() {
     body.innerHTML = html;
   } else if (currentLeftTab === "personas") {
     const list = STATE.personas || [];
-    let html = `<button class="btn btn-primary btn-full" style="margin-bottom:10px;padding:10px;" onclick="addOrEditPersona()">＋ 새 페르소나 추가</button>`;
+    let html = `<button class="btn btn-primary btn-full" style="padding:10px;" onclick="addOrEditPersona()">＋ 새 페르소나 추가</button><div id="personaImportMount"></div>`;
     html += list.map(p => {
       const active = p.id === getActivePersona().id;
       const pinned=getActiveChatRecord()?.bindedPersona===p.id;
       return `<div class="roster-item ${active ? "active" : ""}" onclick="switchPersona('${p.id}')">
-        <div class="roster-ava" style="width:36px;height:36px;font-size:16px;">${escHtml(p.icon || "👤")}</div>
+        <div class="roster-ava" style="width:36px;height:36px;font-size:16px;">${personaImageUrl(p)?`<img alt="" src="${escHtml(personaImageUrl(p))}" style="width:100%;height:100%;object-fit:cover">`:escHtml(p.icon || "👤")}</div>
         <div class="roster-info">
           <div class="roster-name">${escHtml(p.name || "유저")}</div>
           <div class="roster-meta">${escHtml((p.desc || "설명 없음").slice(0, 36))}</div>
+          ${p.note?`<button class="chip" onclick="event.stopPropagation();librarySettings.note('${p.id}')">메모</button>`:""}
         </div>
         ${getActiveChatRecord()?`<button class="chip ${pinned?"accent":""}" aria-pressed="${pinned}" onclick="event.stopPropagation();bindRoomPersona('${p.id}')">${pinned?"고정 해제":"이 방 고정"}</button>`:""}
         <button class="risu-tool-btn" onclick="event.stopPropagation(); addOrEditPersona('${p.id}')" title="수정">✏️</button>
@@ -13628,6 +13687,7 @@ function renderLeftDrawer() {
       </div>`;
     }).join("");
     body.innerHTML = html;
+    librarySettings.mountPersona(document.getElementById("personaImportMount"));
   } else if (currentLeftTab === "bookmarks") {
     const bms = (STATE.chatMessages || []).map((m, i) => ({ m, i })).filter(x => x.m.bookmarked);
     if (!bms.length) {
@@ -13662,6 +13722,7 @@ function closeStudioDrawer() {
 }
 function switchStudioTab(tabId) {
   if(tabId==="tab-char"){
+    librarySettings.syncRoom();
     const list=document.getElementById("lorebookList");
     if(list.__deferred)fillLoreList(list,STATE.charCard);
   }
@@ -18809,6 +18870,421 @@ function restoreRoomNote(room){
     delete STATE.unboundAuthorNote;
   }
 }
+
+// Settings-only readers. Never load a character, register modules, execute
+// triggers or write assets while inspecting a file.
+const libraryFiles=(()=>{
+  const limit=32*1024*1024;
+  const record=x=>x && typeof x==="object" && !Array.isArray(x);
+  function checkSize(size){
+    if(!Number.isSafeInteger(size) || size<0 || size>limit)
+      throw Error("텍스트 데이터가 너무 큽니다. 32MB 이하로 나눠 주세요.");
+  }
+  function parse(text){
+    try{return JSON.parse(text.trim().replace(/^\x60\x60\x60(?:json)?\s*([\s\S]*?)\s*\x60\x60\x60$/i,"$1"));}
+    catch{throw Error("JSON을 읽을 수 없습니다. 괄호와 따옴표를 확인하세요.");}
+  }
+  // PNG cards can also contain very large asset chunks. Copy only relevant
+  // chunks into the existing PNG decoder. The bitmap itself stays on disk.
+  async function png(file,keys){
+    const signature=await file.slice(0,8).arrayBuffer();
+    if(String(new Uint8Array(signature))!=="137,80,78,71,13,10,26,10")throw Error("PNG 카드가 아닙니다.");
+    const fields={};
+    for(let pos=8;pos+12<=file.size;){
+      const head=new Uint8Array(await file.slice(pos,pos+32).arrayBuffer());
+      const length=new DataView(head.buffer).getUint32(0);
+      const end=pos+12+length;
+      if(end>file.size)throw Error("PNG 카드의 일부가 잘렸습니다.");
+      const type=String.fromCharCode(...head.subarray(4,8));
+      if(type==="IEND")break;
+      if(type==="tEXt" || type==="iTXt"){
+        const key=String.fromCharCode(...head.subarray(8,head.indexOf(0,8)));
+        if(keys.includes(key)){
+          checkSize(length);
+          const data=parsePngChunks(await new Blob([signature,file.slice(pos,end)]).arrayBuffer());
+          if(data[key])fields[key]=data[key];
+          if(fields[keys[0]])break;
+        }
+      }
+      pos=end;
+    }
+    const value=keys.map(k=>fields[k]).find(Boolean);
+    if(!value)throw Error(keys[0]==="persona"?"페르소나 정보가 없는 PNG입니다. RisuAI에서 페르소나를 내보낸 파일을 선택하세요.":"캐릭터 정보가 없는 PNG입니다.");
+    try{return parse(decodeBase64Utf8(value));}
+    catch{throw Error("PNG에 들어 있는 카드 정보를 읽을 수 없습니다.");}
+  }
+  async function portrait(file){
+    // Strip the persona metadata from the displayed image, including notes.
+    const url=URL.createObjectURL(file),img=new Image();
+    try{
+      img.src=url;
+      await img.decode();
+      const canvas=document.createElement("canvas"),ratio=Math.min(1,512/Math.max(img.naturalWidth,img.naturalHeight));
+      canvas.width=Math.max(1,Math.round(img.naturalWidth*ratio));
+      canvas.height=Math.max(1,Math.round(img.naturalHeight*ratio));
+      canvas.getContext("2d").drawImage(img,0,0,canvas.width,canvas.height);
+      return canvas.toDataURL("image/webp",.92);
+    }catch{throw Error("페르소나 이미지를 열 수 없습니다.");}
+    finally{URL.revokeObjectURL(url);}
+  }
+  async function personas(file){
+    const isPng=/\.png$/i.test(file.name);
+    if(!isPng)checkSize(file.size);
+    const doc=isPng?await png(file,["persona"]):parse(await file.text());
+    const list=Array.isArray(doc)?doc:doc?.personas??[doc];
+    if(!Array.isArray(list) || !list.length || (isPng && list.length!==1))throw Error("페르소나 목록을 확인하세요.");
+    const people=list.map(item=>{
+      if(typeof item?.name!=="string" || !item.name.trim() || typeof item.personaPrompt!=="string" ||
+         !item.personaPrompt.trim())throw Error("이름과 personaPrompt가 있는 페르소나 카드를 선택하세요.");
+      return {id:"p_"+crypto.randomUUID(),name:item.name.trim(),desc:item.personaPrompt,
+        note:typeof item.note==="string"?item.note:"",icon:"👤"};
+    });
+    if(isPng)people[0].avatarDataUrl=await portrait(file);
+    return people;
+  }
+  const personaKey=p=>JSON.stringify([p.name,p.desc,p.note||"",p.avatarDataUrl||""]);
+  const words=v=>(Array.isArray(v)?v:typeof v==="string"?v.split(","):[]).map(k=>String(k).trim()).filter(Boolean);
+  const flag=v=>v===true || v===1 || v==="1" || v==="true";
+  const number=(v,fallback)=>v!=null && v!=="" && Number.isFinite(+v)?+v:fallback;
+  const title=(...values)=>values.find(s=>typeof s==="string" && s.trim())?.trim();
+  function entry(e,index){
+    if(!record(e))throw Error((index+1)+"번째 로어북 항목을 읽을 수 없습니다.");
+    const content=e.content||e.entry||e.text||"";
+    if(typeof content!=="string" || !content.trim())throw Error((index+1)+"번째 항목의 본문이 비어 있습니다.");
+    const ext=e.extensions||e.extentions||{}, fields=loreFields(e);
+    const keys=words(e.key||e.keys||e.keywords),secondary_keys=words(e.secondkey||e.secondary_keys||e.keysecondary);
+    const item={
+      id:"import_lb_"+crypto.randomUUID(),
+      name:title(e.comment,e.name,e.displayName,keys[0],content.split("\n",1)[0].slice(0,44))||"로어북 "+(index+1),
+      content,keys,secondary_keys,selective:flag(e.selective),
+      mode:["child","multiple","constant"].includes(e.mode)?e.mode:"normal",
+      enabled:!flag(e.disable) && flag(e.enabled??true),
+      constant:flag(e.alwaysActive??e.constant??e.forceActivation??(e.mode==="constant")),
+      order:number(e.insertorder??e.insertion_order??e.order??e.priority??e.contextConfig?.budgetPriority,100),
+      use_regex:flag(e.useRegex??e.use_regex??ext.risu_use_regex),
+      caseSensitive:flag(e.caseSensitive??fields.caseSensitive)
+    };
+    if(typeof e.folder==="string")item.folder=e.folder;
+    if(fields.activationPercent!=null)item.activationPercent=number(fields.activationPercent,100);
+    if(fields.matchFullWord!=null)item.matchFullWord=flag(fields.matchFullWord);
+    if(fields.delay!=null)item.delay=number(fields.delay,0);
+    if(fields.scanDepth!=null)item.scanDepth=number(fields.scanDepth,0);
+    return item;
+  }
+  function entries(doc){
+    const data=doc?.data??doc;
+    let list=Array.isArray(doc)?doc:doc?.type==="risu"?doc.data:
+      data?.character_book?.entries??data?.entries??data?.module?.lorebook??data?.lorebook;
+    if(list==null && typeof data?.content==="string")list=[data];
+    if(record(list) && doc?.type!=="risu")list=Object.values(list);
+    if(!Array.isArray(list))throw Error("RisuAI 로어북 또는 entries가 있는 파일을 선택하세요.");
+    // Risu exports include folder headers and intentionally empty slots. Keep
+    // their labels for the manager, but never compile them as instructions.
+    const items=[],folders=new Map();
+    for(const row of list)if(row?.mode==="folder"){
+      const key=words(row.key||row.keys)[0];
+      if(key)folders.set(key,title(row.comment,row.name));
+    }
+    list.forEach((row,i)=>{
+      if(row?.mode==="folder" || (typeof row?.content==="string" && !row.content.trim() && !row.entry && !row.text))return;
+      const item=entry(row,i);
+      // Card comments can contain notes while module.comment holds the name.
+      if(data?.character_book && title(row.name))item.name=row.name.trim();
+      if(folders.get(item.folder))item.folderName=folders.get(item.folder);
+      items.push(item);
+    });
+    return items;
+  }
+  const loreKey=b=>JSON.stringify([b.name,b.content,b.keys||[],b.secondary_keys||[],!!b.selective,
+    !!b.constant,b.order??100,!!b.use_regex,b.mode||"normal",b.activationPercent??100,
+    !!b.caseSensitive,b.matchFullWord,b.delay,b.scanDepth]);
+  async function moduleEntries(blob){
+    if(!blob || blob.size<6)throw Error("모듈 헤더를 읽을 수 없습니다.");
+    checkSize(new DataView(await blob.slice(0,6).arrayBuffer()).getUint32(2,true));
+    const {mod}=await streamRisumFromBlob(blob,null,{skipAssets:true});
+    return mod?.lorebook==null?[]:entries(mod);
+  }
+  async function lore(file){
+    if(/\.risum$/i.test(file.name))return moduleEntries(file);
+    if(/\.png$/i.test(file.name))return entries(await png(file,["ccv3","chara"]));
+    if(/\.(?:charx|zip|jpe?g)$/i.test(file.name)){
+      const dir=await parseZipDirectoryFromFile(file);
+      const card=findZipEntry(dir,"card.json"),bundle=findZipEntry(dir,"module.risum");
+      let rows=[];
+      if(card){
+        checkSize(card.uncompSize);
+        const doc=parse(await (await readZipEntryBlob(file,card)).text());
+        if((doc.data??doc)?.character_book?.entries)rows=entries(doc);
+      }
+      if(bundle){
+        // Compressed ZIP members must be inflated first. Stored .risum
+        // members are slices, so even GB-size media packs need no full read.
+        if(bundle.method!==0)checkSize(bundle.uncompSize);
+        const more=await moduleEntries(await readZipEntryBlob(file,bundle));
+        const mirror=b=>JSON.stringify([b.name,b.content]);
+        rows=mergeModuleMirror(rows,more,mirror);
+      }
+      return rows;
+    }
+    checkSize(file.size);
+    const text=await file.text();
+    if(/\.txt$/i.test(file.name))return [entry({name:file.name.replace(/\.txt$/i,""),content:text,constant:true},0)];
+    return entries(parse(text));
+  }
+  return {personas,personaKey,lore,loreKey,entry,parseLore:text=>entries(parse(text))};
+})();
+
+// Settings only. Staging holds no references to untrusted scripts or media.
+// Changing rooms, picking another file or cancelling invalidates pending work.
+const librarySettings=(()=>{
+  const id=k=>document.getElementById(k);
+  const personas=document.createElement("div");
+  personas.className="library-import";
+  personas.innerHTML=`
+    <input type="file" id="personaCardInput" multiple accept=".png,.json" hidden>
+    <button type="button" class="btn btn-secondary btn-full" id="personaChoose">페르소나 가져오기 · PNG / JSON</button>
+    <div id="personaImportStatus" role="status"></div>
+    <div id="personaPreview" class="lib-box" hidden>
+      <div id="personaPreviewList" class="lib-list"></div>
+      <div class="lib-detail">목록에 추가한 뒤 사용할 페르소나를 선택하세요. 메모는 AI에 보내지 않습니다.</div>
+      <div class="lib-row"><button type="button" class="btn btn-primary" id="personaImportApply">추가</button><button type="button" class="chip" id="personaImportCancel">취소</button></div>
+    </div>`;
+  const personaField=k=>personas.querySelector("#persona"+k);
+  personaField("Choose").onclick=()=>personaField("CardInput").click();
+  const scope=id("loreScope");
+  const loreList=dest=>dest==="room"?STATE.localLore:STATE.charCard.lorebook;
+  const active=()=>[getActiveCharRecord(),getActiveChatRecord()];
+  const scopeName=dest=>dest==="room"?"이 방":"이 캐릭터의 모든 방";
+  function writable(){
+    if(resettingState || storageMode!=="ready")throw Error("저장소 상태를 확인한 뒤 다시 시도하세요.");
+  }
+  function describe(item,person){
+    const photo=person && item.avatarDataUrl?`<img class="lib-thumb" alt="" src="${escHtml(item.avatarDataUrl)}">`:"";
+    const kind=!item.enabled?"꺼짐":item.constant?"상시":item.keys.join(", ")||"키워드 없음";
+    const info=person?item.desc+(item.note?"\n\n메모 · "+item.note:""):item.content;
+    return `<details><summary>${photo}${escHtml(item.name)}${person?"":" · "+escHtml(kind)}</summary><div class="lib-detail">${escHtml(info.slice(0,1600))}${info.length>1600?"…":""}</div></details>`;
+  }
+  function importer(person){
+    const el=person?personaField:k=>id("lore"+k);
+    const input=el("CardInput"),apply=el("ImportApply"),status=el("ImportStatus"),view=el("Preview"),list=el("PreviewList");
+    const key=person?libraryFiles.personaKey:libraryFiles.loreKey;
+    const read=person?libraryFiles.personas:libraryFiles.lore;
+    const target=()=>person?STATE.personas:loreList(scope.value);
+    let ticket=0,staged;
+    function report(msg,error=false){
+      status.textContent=msg;
+      status.toggleAttribute("data-error",error);
+    }
+    function reset(){
+      ticket++;
+      staged=null;
+      apply.disabled=true;
+      view.hidden=true;
+      list.replaceChildren();
+      report("");
+      input.removeAttribute("aria-busy");
+    }
+    function fresh(rows){
+      const seen=new Set(target().map(key));
+      return rows.filter(row=>{
+        const signature=key(row);
+        if(seen.has(signature))return false;
+        seen.add(signature);
+        return true;
+      });
+    }
+    function preview(rows){
+      if(!rows.length)throw Error(person?"가져올 페르소나가 없습니다.":"가져올 로어북 항목이 없습니다.");
+      const items=fresh(rows);
+      if(!items.length)throw Error("모두 이미 등록된 항목입니다.");
+      staged={items,target:target(),room:getActiveChatRecord(),scope:scope.value};
+      const skipped=rows.length-items.length;
+      report((person?"페르소나 목록":scopeName(scope.value))+" · "+items.length+"개 추가 예정"+(skipped?" · 중복 "+skipped+"개 제외":""));
+      list.innerHTML=items.slice(0,50).map(item=>describe(item,person)).join("")+
+        (items.length>50?"<p>처음 50개만 미리 봅니다.</p>":"");
+      apply.textContent=items.length+"개 추가";
+      apply.disabled=false;
+      view.hidden=false;
+    }
+    input.onchange=async()=>{
+      const files=Array.from(input.files);
+      input.value="";
+      if(!files.length)return;
+      reset();
+      if(!person)closeEditor();
+      const seq=ticket,owner=target(),room=getActiveChatRecord();
+      input.setAttribute("aria-busy","true");
+      try{
+        writable();
+        if(!person && !getActiveCharRecord())throw Error("먼저 로어북을 추가할 캐릭터를 선택하세요.");
+        const rows=[];
+        for(const file of files){
+          const batch=await read(file);
+          if(seq!==ticket)return;
+          if(!batch.length)throw Error(file.name+"에서 추가할 항목을 찾지 못했습니다.");
+          for(const item of batch)rows.push(item);
+        }
+        if(owner!==target() || (!person && room!==getActiveChatRecord()))throw Error("대상이 바뀌었습니다. 파일을 다시 선택하세요.");
+        preview(rows);
+      }catch(e){if(seq===ticket)report(e.message||"파일을 읽을 수 없습니다.",true);}
+      finally{if(seq===ticket)input.removeAttribute("aria-busy");}
+    };
+    el("ImportCancel").onclick=reset;
+    apply.onclick=()=>{
+      if(!staged)return;
+      try{
+        writable();
+        if(staged.target!==target() || (!person && (staged.scope!==scope.value || staged.room!==getActiveChatRecord()))){
+          reset();report("대상이 바뀌었습니다. 다시 가져오세요.",true);return;
+        }
+        const rows=fresh(staged.items),owner=target();
+        reset();
+        if(!rows.length){report("이미 등록된 항목입니다.");return;}
+        for(const row of rows)owner.push(row);
+        if(person){saveState();renderLeftDrawer();}
+        else saveLore();
+        report(rows.length+"개를 추가했습니다.");
+      }catch(e){report(e.message,true);}
+    };
+    reset();
+    return {report,reset,preview};
+  }
+  importer(true);
+  const books=importer(false);
+  let owner,editing;
+  function closeEditor(){
+    editing=null;
+    id("loreEditor").hidden=id("lorePasteBox").hidden=true;
+    id("loreJson").value=id("loreContent").value="";
+    scope.disabled=false;
+  }
+  function saveLore(){
+    saveState();
+    compileForAIS();
+    updateTurnMatches();
+    renderCharCardUI();
+  }
+  function edit(dest,entry=null,text=""){
+    books.reset();
+    closeEditor();
+    if(!getActiveCharRecord()){books.report("먼저 캐릭터를 선택하세요.",true);return;}
+    scope.value=dest;
+    scope.disabled=!!entry;
+    editing={entry,owner:loreList(dest),room:getActiveChatRecord()};
+    id("loreEditor").hidden=false;
+    id("loreTitle").value=entry?.name??"";
+    id("loreContent").value=entry?.content??text;
+    id("loreKeys").value=entry?.keys.join(", ")??"";
+    id("loreSecondary").value=entry?.secondary_keys.join(", ")??"";
+    id("loreOrder").value=entry?.order??100;
+    id("loreAlways").checked=entry?.constant??true;
+    id("loreRegex").checked=!!entry?.use_regex;
+    id("loreEnabled").checked=entry?.enabled!==false;
+    id("loreSave").textContent=entry?"수정 저장":"로어북 추가";
+    if(entry)id("loreEditor").scrollIntoView({block:"nearest"});
+  }
+  scope.onchange=()=>{
+    books.reset();
+    if(editing && !editing.entry)editing.owner=loreList(scope.value);
+  };
+  id("loreEditCancel").onclick=id("lorePasteCancel").onclick=()=>{books.reset();closeEditor();};
+  id("loreWrite").onclick=()=>edit(scope.value);
+  id("lorePaste").onclick=()=>{
+    books.reset();closeEditor();
+    id("lorePasteBox").hidden=false;
+    id("loreJson").focus();
+  };
+  id("loreParse").onclick=()=>{
+    books.reset();
+    try{
+      if(!getActiveCharRecord())throw Error("먼저 캐릭터를 선택하세요.");
+      const text=id("loreJson").value;
+      if(!text.trim())throw Error("본문이나 로어북 JSON을 붙여넣으세요.");
+      if(!/^\s*(?:\{(?!\{)|\[\s*[\{\]]|\x60{3}(?:json|\s*\{))/i.test(text)){edit(scope.value,null,text);return;}
+      books.preview(libraryFiles.parseLore(text));
+      closeEditor();
+    }catch(e){books.report(e.message,true);}
+  };
+  id("loreKeys").oninput=()=>{id("loreAlways").checked=!id("loreKeys").value.trim();};
+  id("loreSave").onclick=()=>{
+    if(!editing)return;
+    try{
+      writable();
+      const {entry,owner,room}=editing,keys=id("loreKeys").value,secondary=id("loreSecondary").value;
+      if(owner!==loreList(scope.value) || room!==getActiveChatRecord() || (entry && !owner.includes(entry)))
+        throw Error("대상이 바뀌었습니다. 다시 열어 주세요.");
+      const next=libraryFiles.entry({
+        name:id("loreTitle").value,content:id("loreContent").value,keys,secondkey:secondary,
+        selective:!!secondary.trim(),constant:id("loreAlways").checked,order:id("loreOrder").value,
+        use_regex:id("loreRegex").checked,enabled:id("loreEnabled").checked
+      },0);
+      if(!next.constant && !next.keys.length)throw Error("키워드를 입력하거나 상시를 선택하세요.");
+      if(entry){
+        next.id=entry.id;next.mode=entry.mode;next.caseSensitive=entry.caseSensitive;
+        if(keys===entry.keys.join(", "))next.keys=entry.keys;
+        if(secondary===entry.secondary_keys.join(", ")){
+          next.secondary_keys=entry.secondary_keys;
+          next.selective=entry.selective;
+        }
+      }
+      const signature=libraryFiles.loreKey({...entry,...next});
+      if(owner.some(b=>b!==entry && libraryFiles.loreKey(b)===signature))throw Error("이미 등록된 항목입니다.");
+      if(entry)Object.assign(entry,next);
+      else owner.push(next);
+      closeEditor();saveLore();books.report(entry?"수정했습니다.":"로어북을 추가했습니다.");
+    }catch(e){books.report(e.message,true);}
+  };
+  const managed=b=>b?.id?.startsWith?.("import_lb_");
+  function actions(b,index,dest){
+    if(!managed(b) || b.mode==="folder")return "";
+    const folder=b.folderName?`<div class="entry-keys">📁 ${escHtml(b.folderName)}</div>`:"";
+    return `${folder}<div class="entry-body">${escHtml(b.content.slice(0,140))}</div>
+      <div class="library-actions" data-scope="${dest}" data-index="${index}" data-id="${escHtml(b.id)}">
+        <button class="chip" type="button" data-act="edit">수정</button>
+        <button class="chip" type="button" data-act="delete">삭제</button>
+      </div>`;
+  }
+  function manage(event){
+    const btn=event.target.closest(".library-actions button");
+    if(!btn)return;
+    const {scope:dest,index}=btn.parentNode.dataset;
+    const rows=loreList(dest),entry=rows[index];
+    if(!managed(entry) || entry.id!==btn.parentNode.dataset.id){
+      syncRoom();books.report("목록이 바뀌었습니다. 항목을 다시 선택하세요.",true);return;
+    }
+    if(btn.dataset.act==="edit"){edit(dest,entry);return;}
+    if(!confirm("‘"+entry.name+"’ 항목을 "+scopeName(dest)+"에서 삭제할까요?"))return;
+    try{
+      writable();
+      rows.splice(+index,1);
+      closeEditor();books.reset();saveLore();books.report("삭제했습니다.");
+    }catch(e){books.report(e.message,true);}
+  }
+  for(const container of [id("lorebookList"),id("roomLoreList")])container.addEventListener("click",manage);
+  function syncRoom(){
+    const [ch,room]=active();
+    if(!owner || owner[0]!==ch || owner[1]!==room){
+      owner=[ch,room];books.reset();closeEditor();scope.value="card";
+    }
+    const list=id("roomLoreList");
+    list.replaceChildren();
+    (STATE.localLore||[]).forEach((b,i)=>{
+      if(!managed(b) || b.mode==="folder")return;
+      const row=document.createElement("div");
+      row.className="entry-item";
+      row.innerHTML=`<label class="entry-title"><input type="checkbox" ${b.enabled?"checked":""}>
+        ${escHtml(b.name)} <span class="badge badge-wash">${b.constant?"상시":"키워드"}</span></label>${actions(b,i,"room")}`;
+      row.querySelector("input").onchange=e=>{
+        if(!STATE.localLore.includes(b))return;
+        b.enabled=e.target.checked;saveLore();
+      };
+      list.append(row);
+    });
+    id("roomLoreBox").hidden=!list.childElementCount;
+  }
+  return {mountPersona:mount=>mount.append(personas),syncRoom,actions,
+    note:pid=>risuAlertNormal(STATE.personas.find(p=>p.id===pid)?.note||"")};
+})();
 
 /*
 DOMPurify
