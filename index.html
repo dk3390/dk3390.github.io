@@ -1123,7 +1123,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       <div class="risu-quick-menu" id="risuQuickMenu">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;padding:0 2px;">
           <strong style="font-size:12.5px;color:var(--text);" id="qmBridgeSummary">🔴 AIS 대기중</strong>
-          <small id="qmViewerVersion" style="color:var(--text2);margin-left:auto;font-size:11px;white-space:nowrap">뷰어 v1.14.7</small>
+          <small id="qmViewerVersion" style="color:var(--text2);margin-left:auto;font-size:11px;white-space:nowrap">뷰어 v1.14.8</small>
           <button class="chip" aria-label="빠른 메뉴 닫기" style="padding:2px 8px;font-size:11px;" onclick="closeQuickMenu()">✕</button>
         </div>
         <div class="mobile-shortcuts">
@@ -1615,7 +1615,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       </select>
 
       <div id="auxTabPanel" hidden>
-        <div class="card-desc">브릿지 v1.14.7 이상을 권장합니다. 보조 지침은 전용 탭의 System Instructions에 넣고 매번 빈 대화에서 실행합니다. 메인과 사용 한도를 공유할 수 있습니다.</div>
+        <div class="card-desc">브릿지 v1.14.8 이상을 권장합니다. 보조 지침은 전용 탭의 System Instructions에 넣고 매번 빈 대화에서 실행합니다. 메인과 사용 한도를 공유할 수 있습니다.</div>
         <div class="btn-row">
           <button type="button" class="btn btn-primary" id="auxTabOpen" onclick="auxTab.open()">보조 탭 열기</button>
           <button type="button" class="chip" id="auxWindowOpen" onclick="auxTab.open(true)">별도 창으로 열기</button>
@@ -1861,8 +1861,8 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
     <div class="card">
       <div class="card-title"><span>📦 프리셋 / 모듈 업데이트 (`.risup` · `.risum`)</span></div>
       <table class="param-table" style="margin-bottom:10px;">
-        <tr><td>프리셋</td><td id="filePresetName">-</td></tr>
-        <tr><td>모듈</td><td id="fileModuleName">-</td></tr>
+        <tr><td>프리셋</td><td><span id="filePresetName">-</span> <button class="chip" type="button" id="resetBasePreset" hidden onclick="changeBaseFile('basePreset')">내장 프리셋으로</button></td></tr>
+        <tr><td>모듈</td><td><span id="fileModuleName">-</span> <button class="chip" type="button" id="resetBaseModule" hidden onclick="changeBaseFile('baseModule')">내장 모듈로</button></td></tr>
         <tr><td>토글 수</td><td id="fileToggleCount">-</td></tr>
       </table>
       <div class="btn-row">
@@ -12527,7 +12527,7 @@ function initBridgeClient() {
       else if (msg.type === "http_result") handleIncomingBridgeHttpResult(msg.payload);
       updateBridgeStatusUI();
     });
-    try { window.parent.postMessage({ __soakmaBridge: true, dir: "to-ais", type: "hello", payload:{viewerVersion:"1.14.7"} }, "*"); } catch {}
+    try { window.parent.postMessage({ __soakmaBridge: true, dir: "to-ais", type: "hello", payload:{viewerVersion:"1.14.8"} }, "*"); } catch {}
   }
 
   // 1. CustomEvent transport (100% MV3 / Mobile Edge / Firefox safe!)
@@ -15468,29 +15468,91 @@ async function gunzipBytes(bytes) {
   const ds = new DecompressionStream("gzip"); const w = ds.writable.getWriter(); w.write(bytes); w.close();
   return new Uint8Array(await new Response(ds.readable).arrayBuffer());
 }
-async function handlePresetModuleUpload(files) {
-  if (!files || !files.length) return;
-  const f = files[0], st = document.getElementById("fileStatus");
+// Base files are global settings, independent of room-scoped extra modules.
+// Keep only fields consumed here. In particular, never persist provider
+// credentials, endpoint settings, binary assets or the bundled defaults.
+function baseFileData(key,raw) {
+  const mod=key==="baseModule";
+  const strings=mod?["customModuleToggle","backgroundEmbedding"]:["customPromptTemplateToggle"];
+  const lists=mod?["regex","presetRegex","trigger","lorebook"]:["regex","presetRegex","promptTemplate"];
+  if(typeof raw?.name!=="string" || !raw.name.trim() ||
+     strings.some(k=>raw[k]!=null && typeof raw[k]!=="string") ||
+     lists.some(k=>raw[k]!=null && (!Array.isArray(raw[k]) ||
+       raw[k].some(row=>!row || typeof row!=="object" || Array.isArray(row)))) ||
+     (!mod && raw.promptTemplate?.some(row=>["name","text","innerFormat"].some(k=>row[k]!=null && typeof row[k]!=="string"))))
+    throw Error("기본 "+(mod?"모듈":"프리셋")+" 데이터 형식을 확인하세요.");
+  const data={name:raw.name};
+  for(const k of [...strings,...lists])if(raw[k]!=null)data[k]=raw[k];
+  if(!mod)for(const k of ["temperature","top_p","maxContext","maxResponse"])
+    if(raw[k]!=null && Number.isFinite(+raw[k]))data[k]=+raw[k];
+  return data;
+}
+function restoreBaseFiles(saved) {
+  // Validate both before publishing either. Missing fields in old backups
+  // restore the original references used for bundled-only optimizations.
+  const module=saved.baseModule==null?null:baseFileData("baseModule",saved.baseModule);
+  const preset=saved.basePreset==null?null:baseFileData("basePreset",saved.basePreset);
+  if(module)STATE.baseModule=module;else delete STATE.baseModule;
+  if(preset)STATE.basePreset=preset;else delete STATE.basePreset;
+  MODULE=module||bundledModule;
+  PRESET=preset||bundledPreset;
+}
+async function readBaseFile(key,f) {
+  if(key==="baseModule"){
+    // Read the metadata only, even for multi-GB packs.
+    return (await streamRisumFromBlob(f,null,{skipAssets:true})).mod;
+  }
+  const bytes=new Uint8Array(await f.arrayBuffer());
+  const outer=unpackMsgpack(await gunzipBytes(decodeRPackBytes(bytes)));
+  return unpackMsgpack(aes256GcmDecryptCTR(sha256Ascii("risupreset"),outer.preset || outer.pres));
+}
+let baseFileBusy=false;
+async function changeBaseFile(key,file=null) {
+  if(baseFileBusy)return;
+  const st=document.getElementById("fileStatus"), picker=document.getElementById("presetFileLoader");
+  const owner=STATE, mod=key==="baseModule", label=mod?"모듈":"프리셋";
+  baseFileBusy=true;
+  picker.disabled=true;
   try {
-    if (f.name.toLowerCase().endsWith(".risum")) {
-      // This picker only needs module metadata, even for multi-GB packs.
-      const {mod}=await streamRisumFromBlob(f, null, {skipAssets:true});
-      MODULE = mod;
-      resetLuaEngines();
-      st.textContent = "✅ 모듈 적용: " + MODULE.name; showToast("✅ 모듈 업데이트됨!");
-    } else if (f.name.toLowerCase().endsWith(".risup")) {
-      const bytes = new Uint8Array(await f.arrayBuffer());
-      const outer = unpackMsgpack(await gunzipBytes(decodeRPackBytes(bytes)));
-      PRESET = unpackMsgpack(aes256GcmDecryptCTR(sha256Ascii("risupreset"), outer.preset || outer.pres));
-      st.textContent = "✅ 프리셋 적용: " + PRESET.name; showToast("✅ 프리셋 업데이트됨!");
+    if(!mod && key!=="basePreset")throw Error(".risum 또는 .risup 파일을 선택하세요.");
+    st.textContent=label+" 확인 중…";
+    const next=file?baseFileData(key,await readBaseFile(key,file)):null;
+    if(resettingState || owner!==STATE || storageMode!=="ready")throw Error("저장소 상태를 확인한 뒤 다시 시도하세요.");
+    if(chatTransferBusy() || auxJobs.size)throw Error("진행 중인 작업이 끝난 뒤 다시 시도하세요.");
+    const previous=owner[key];
+    st.textContent=label+" 저장 중…";
+    if(next)owner[key]=next;else delete owner[key];
+    try {
+      // Use the same atomic commit as the library, including a pending save.
+      flushSaveStateNow();
+      while(stateWriterBusy)await waitStorage(25);
+      if(resettingState || storageMode!=="ready" || owner!==STATE)
+        throw Error(label+"을 저장하지 못했습니다. 저장소 상태를 확인하세요.");
+    } catch(e) {
+      if(previous)owner[key]=previous;else delete owner[key];
+      throw e;
     }
+    if(mod){MODULE=next||bundledModule;resetLuaEngines();}
+    else PRESET=next||bundledPreset;
     rebuildToggleGroups();
     renderToggles();
     compileForAIS();
     renderChatStream();
     updateFileInfo();
-  } catch (e) { st.textContent = "❌ " + e.message; showToast("❌ 파일 분석 실패"); }
-  document.getElementById("presetFileLoader").value = "";
+    st.textContent="✅ "+label+" 저장 완료 · "+(mod?MODULE:PRESET).name;
+    showToast("✅ "+label+" 저장 완료");
+  } catch (e) {
+    st.textContent="❌ "+e.message;
+    showToast("❌ "+label+" 변경 실패");
+  } finally {
+    picker.value="";
+    picker.disabled=false;
+    baseFileBusy=false;
+  }
+}
+function handlePresetModuleUpload(files) {
+  const f=files?.[0];
+  if(f)return changeBaseFile(/\.risum$/i.test(f.name)?"baseModule":/\.risup$/i.test(f.name)?"basePreset":null,f);
 }
 
 // ============================================================
@@ -17170,6 +17232,7 @@ function applyLoadedStateJson(raw, parsed) {
       const migId = "char_mig_" + Date.now();
       upsertActiveCharRecord(migId, false);
     }
+    restoreBaseFiles(p);
     return true;
   } catch { STATE=previous;return false; }
 }
@@ -17269,6 +17332,8 @@ function updateFileInfo() {
   document.getElementById("topPresetName").textContent = PRESET.name || "소악마 프리셋";
   document.getElementById("filePresetName").textContent = PRESET.name || "-";
   document.getElementById("fileModuleName").textContent = MODULE.name || "-";
+  document.getElementById("resetBaseModule").hidden=MODULE===bundledModule;
+  document.getElementById("resetBasePreset").hidden=PRESET===bundledPreset;
   document.getElementById("fileToggleCount").textContent = Object.keys(toggleSchema).length + "개";
   document.getElementById("paramTemp").textContent = PRESET.temperature ? (PRESET.temperature/100).toFixed(2) : "1.00";
   document.getElementById("paramTopP").textContent = PRESET.top_p !== undefined ? String(PRESET.top_p) : "0.92";
@@ -17311,7 +17376,7 @@ async function importAllSettings(files) {
   } catch { showToast("❌ 백업 JSON 오류"); }
 }
 async function restoreFullSettings(obj){
-    if(storageMode!=="ready" || activeStreamReqId || preparingTurn || pendingOutputs)return showToast("저장 및 전송 상태를 먼저 확인하세요.");
+    if(storageMode!=="ready" || baseFileBusy || activeStreamReqId || preparingTurn || pendingOutputs)return showToast("저장 및 전송 상태를 먼저 확인하세요.");
     const next=parseViewerState(JSON.stringify(obj.state));
     if(!await confirmRecovery(countLabel(next)+"\n현재 전체 설정과 채팅 목록을 이 백업으로 교체할까요?"))return;
     if(stateWriterBusy || saveStateTimer){
@@ -17331,6 +17396,7 @@ async function restoreFullSettings(obj){
     flushSaveStateNow();
     await loadAssetsFromIDB();
     rebuildToggleGroups();
+    updateFileInfo();
     while(stateWriterBusy)await waitStorage(50);
     if (storageMode==="ready" && obj.profiles) try{localStorage.setItem(PROFILES_KEY, JSON.stringify(obj.profiles));}catch{}
     applyTheme(); applyUiOpts(); renderExtraModulesUI(); renderLeftDrawer(); updateTopbarCharUI();
