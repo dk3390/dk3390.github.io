@@ -1073,7 +1073,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
         </div>
       <!-- Pending Tab-1 Frozen Wake / Manual Pull Bar -->
       <div class="ack-wait-bar" id="ackWaitBar">
-        <span id="ackWaitText" style="flex:1;min-width:160px;">💤 탭1(AIS)이 백그라운드 절전 중입니다. 탭1을 1초 열었다 돌아오면 대기 메시지가 자동 전송됩니다!</span>
+        <span id="ackWaitText" style="flex:1;min-width:160px;">AIS의 요청 수신을 확인하고 있습니다.</span>
         <div style="display:flex;gap:5px;flex-shrink:0;">
           <button class="chip accent" style="padding:4px 8px;font-size:11px;" onclick="pullLatestFromAIS()">📥 최신답변 가져오기</button>
           <button class="chip" style="padding:4px 7px;font-size:11px;" onclick="document.getElementById('ackWaitBar').style.display='none'">✕</button>
@@ -1099,7 +1099,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       <div class="risu-quick-menu" id="risuQuickMenu">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;padding:0 2px;">
           <strong style="font-size:12.5px;color:var(--text);" id="qmBridgeSummary">🔴 AIS 대기중</strong>
-          <small id="qmViewerVersion" style="color:var(--text2);margin-left:auto;font-size:11px;white-space:nowrap">뷰어 v1.13.1</small>
+          <small id="qmViewerVersion" style="color:var(--text2);margin-left:auto;font-size:11px;white-space:nowrap">뷰어 v1.14.2</small>
           <button class="chip" aria-label="빠른 메뉴 닫기" style="padding:2px 8px;font-size:11px;" onclick="closeQuickMenu()">✕</button>
         </div>
         <div class="mobile-shortcuts">
@@ -1544,7 +1544,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       </select>
 
       <div id="auxTabPanel" hidden>
-        <div class="card-desc">브릿지 v1.13.1 이상을 권장합니다. 보조 지침은 전용 탭의 System Instructions에 넣고 매번 빈 대화에서 실행합니다. 메인과 사용 한도를 공유할 수 있습니다.</div>
+        <div class="card-desc">브릿지 v1.14.2 이상을 권장합니다. 보조 지침은 전용 탭의 System Instructions에 넣고 매번 빈 대화에서 실행합니다. 메인과 사용 한도를 공유할 수 있습니다.</div>
         <div class="btn-row">
           <button type="button" class="btn btn-primary" id="auxTabOpen" onclick="auxTab.open()">보조 탭 열기</button>
           <button type="button" class="chip" id="auxWindowOpen" onclick="auxTab.open(true)">별도 창으로 열기</button>
@@ -1878,6 +1878,9 @@ const performanceMode=(()=>{
     try{if(high)localStorage.setItem(key,"high");else localStorage.removeItem(key);}catch{saved=false;}
     paint(document);
     sizeInput();
+    reportViewerPerformance();
+    historyMotion.modeChanged();
+    if(!high)promptSyntax.clear();
     if(historyImageObserver)resetHistoryImageObserver();
     showToast((high?"고사양":"기존 사양")+" 적용"+(saved?"":" · 저장할 수 없어 이 탭에서만 적용됩니다"));
   }
@@ -1952,6 +1955,37 @@ const yieldForLoad=(()=>{
 const historyWork=(()=>{
   let scheduled=false,done=null,ready=Promise.resolve(),styles=null;
   const tasks=new Map();
+  // On a cold open Lua often wraps an image or replaces an entire answer.
+  // Keep at most one provisional paint per off-screen row. A scroll toward
+  // it during a slow hook must still reveal the usual provisional content.
+  let observer=null;
+  const previews=new Map();
+  function cancelPreview(body){
+    if(previews.delete(body))observer.unobserve(body);
+  }
+  function prunePreviews(){
+    for(const body of previews.keys())if(!body.isConnected)cancelPreview(body);
+  }
+  // Explicit jumps need real row heights. Do not block startup on a slow
+  // script and never paint an entire room in a single input handler.
+  function flushPreviews(){
+    for(const [body,paint] of previews){
+      cancelPreview(body);
+      if(body.isConnected)enqueue(body,paint);
+    }
+  }
+  function preview(body,paint){
+    if(!observer)observer=new IntersectionObserver(entries=>{
+      for(const {target,isIntersecting} of entries){
+        const show=previews.get(target);
+        if(!show || !isIntersecting)continue;
+        cancelPreview(target);
+        if(target.isConnected)show();
+      }
+    },{rootMargin:"540px 0px"});
+    previews.set(body,paint);
+    observer.observe(body);
+  }
   function finish(){
     styles=null;
     done?.();
@@ -1990,8 +2024,132 @@ const historyWork=(()=>{
       css:css.replace(/risu-lazy:\/\/[^'")\s]+/g,url=>currentAssetUrl(index,url))};
     return styles.css;
   }
-  return {enqueue,hydrated,get ready(){return ready;},get pending(){return tasks.size>0;},
-    clear(){tasks.clear();finish();}};
+  return {enqueue,hydrated,preview,cancelPreview,prunePreviews,flushPreviews,cancelPaint:body=>tasks.delete(body),
+    get ready(){return ready;},get pending(){return tasks.size>0;},
+    clear(){tasks.clear();previews.clear();observer?.disconnect();finish();}};
+})();
+
+// Only suspend decorative, infinite CSS animations in message shadow roots.
+// One viewport observation per animated message, not per icon/particle.
+const historyMotion=(()=>{
+  const supported=typeof IntersectionObserver==="function" && typeof CSSAnimation==="function"
+    && typeof ShadowRoot.prototype.getAnimations==="function";
+  let observer=null;
+  const tracked=new Map();
+  function resume(owned){
+    for(const a of owned){
+      try{
+        // Do not restart a cancelled effect or an animation superseded by
+        // the card. We never take ownership of an initially paused effect.
+        if(a.playState==="paused" && a.effect?.target?.isConnected)a.play();
+      }catch{}
+    }
+    owned.clear();
+  }
+  function forget(body){
+    observer?.unobserve(body);
+    tracked.delete(body);
+  }
+  function independent(el,memo){
+    if(!el)return false;
+    if(memo.has(el))return memo.get(el);
+    // A floating HUD, popover or sticky child might be visible even when
+    // its parent row is distant. Do not control its animation timeline.
+    const pos=getComputedStyle(el).position;
+    const result=pos==="fixed" || pos==="sticky" || el.hasAttribute("popover") ||
+      el.localName==="dialog" || independent(el.parentElement,memo);
+    memo.set(el,result);
+    return result;
+  }
+  function update(entries,io){
+    if(io!==observer || !performanceMode.high)return;
+    const sleep=[],wake=[],floating=new WeakMap();
+    // Read before writing. getAnimations can otherwise force style resolution
+    // once per character when a long room opens.
+    for(const {target:body,isIntersecting} of entries){
+      const owned=tracked.get(body);
+      if(!owned)continue;
+      if(!body.isConnected){forget(body);continue;}
+      if(isIntersecting){wake.push(owned);continue;}
+      for(const a of owned)if(a.playState!=="paused" || !a.effect?.target?.isConnected)owned.delete(a);
+      let repeat=false;
+      for(const a of body.shadowRoot.getAnimations()){
+        const el=a.effect?.target;
+        if(!(a instanceof CSSAnimation) || !el || a.effect.pseudoElement ||
+           a.timeline!==document.timeline || a.playbackRate!==1 ||
+           a.effect.getTiming().iterations!==Infinity)continue;
+        repeat=true;
+        if(a.playState!=="running" || el.matches(":focus-within") || independent(el,floating))continue;
+        const rect=el.getBoundingClientRect();
+        if(rect.bottom>=0 && rect.top<=innerHeight && rect.right>=0 && rect.left<=innerWidth)continue;
+        sleep.push([a,owned]);
+      }
+      if(!repeat && !owned.size)forget(body);
+    }
+    for(const owned of wake)resume(owned);
+    for(const [a,owned] of sleep){
+      try{a.pause();owned.add(a);}catch{}
+    }
+  }
+  function watch(body){
+    if(!performanceMode.high || !body?.isConnected)return;
+    if(!observer)observer=new IntersectionObserver(update,{rootMargin:"480px 240px"});
+    if(!tracked.has(body))tracked.set(body,new Set());
+    else observer.unobserve(body);
+    observer.observe(body);
+  }
+  function start(e){if(!e.pseudoElement)watch(e.currentTarget.host);}
+  function end(e){
+    const body=e.currentTarget.host;
+    const owned=tracked.get(body);
+    if(!owned)return;
+    if(!body.isConnected){forget(body);return;}
+    for(const a of owned)if(!a.effect?.target?.isConnected || a.playState==="idle")owned.delete(a);
+  }
+  function focus(e){
+    const body=e.currentTarget.host;
+    const owned=tracked.get(body);
+    if(!owned)return;
+    if(e.type==="focusin" && owned.size)resume(owned);
+    watch(body);
+  }
+  function bind(root){
+    if(!supported || !performanceMode.high || root.__motionBound ||
+       !root.host.classList.contains("risu-msg-body"))return;
+    root.__motionBound=true;
+    root.addEventListener("animationstart",start,true);
+    root.addEventListener("animationcancel",end,true);
+    root.addEventListener("focusin",focus,true);
+    root.addEventListener("focusout",focus,true);
+  }
+  function prune(){
+    for(const body of tracked.keys())if(!body.isConnected)forget(body);
+  }
+  function reset(){
+    observer?.disconnect();
+    observer=null;
+    for(const owned of tracked.values())resume(owned);
+    tracked.clear();
+  }
+  function modeChanged(){
+    reset();
+    if(!supported)return;
+    for(const body of document.querySelectorAll("#chatStream .risu-msg-body")){
+      const root=body.shadowRoot;
+      if(!root)continue;
+      if(!performanceMode.high){
+        root.removeEventListener("animationstart",start,true);
+        root.removeEventListener("animationcancel",end,true);
+        root.removeEventListener("focusin",focus,true);
+        root.removeEventListener("focusout",focus,true);
+        root.__motionBound=false;
+      }else{
+        bind(root);
+        if(root.getAnimations().length)watch(body);
+      }
+    }
+  }
+  return {bind,prune,modeChanged};
 })();
 
 
@@ -2001,6 +2159,54 @@ const WASHER_LINKED_TOGGLES = new Set(["ban_cot_out","nocomma","zerocomma","stop
 let PRESET = JSON.parse(document.getElementById("embedded-preset").textContent);
 let MODULE = JSON.parse(document.getElementById("embedded-module").textContent);
 const bundledPreset=PRESET, bundledModule=MODULE;
+
+// Check both provenance and the exact original script captured before any
+// settings/plugin changes. The hook, setState, row tracking and all other
+// listeners still run on every call. Only the bundled pure loop is optional.
+const bundledRequestFilter = {"loop":"        for i, message in ipairs(data) do\n            if message.content and type(message.content) == \"string\" then\n                message.content = message.content:gsub(\"<!%-%-ANTI_KW:.-%-%->%s*\", \"\")\n                message.content = trimMarkdown(message.content, true)\n            end\n        end\n","source":"local function trimMarkdown(str, flag)\n    if flag then\n        if str:find(\"#\", 1, true) then\n        -- 제목 정리\n        str = str:gsub(\"(\\n#+)([^%s\\n#])\", \"%1 %2\")\n        str = str:gsub(\"(\\n#[^\\n]-)\\n\\n+([^#\\n])\", \"%1\\n%2\")\n        str = str:gsub(\"^(#+)([^%s\\n#])\", \"%1 %2\")\n        str = str:gsub(\"(^#[^\\n]-)\\n\\n+([^#\\n])\", \"%1\\n%2\")\n\n        end\n        if str:find(\"\\n***\\n\", 1, true) or str:find(\"\\n---\\n\", 1, true) then\n        -- 수평선 통일\n        str = str:gsub(\"\\n%*%*%*\\n\", \"\\n\\n---\\n\\n\")\n        str = str:gsub(\"\\n%-%-%-\\n\", \"\\n\\n---\\n\\n\")\n\n        end\n        if str:find(\"* **\", 1, true) then\n        -- 리스트 정리\n        str = str:gsub(\"\\n%* %*%*([^%*]+)%*%*:\", \"\\n- %1:\")\n        str = str:gsub(\"\\n%* %*%*([^%*]+):%*%*\", \"\\n- %1:\")\n        str = str:gsub(\"\\n%* %*%*([^%*:]+):\", \"\\n- %1:\")\n        str = str:gsub(\"^%* %*%*([^%*]+)%*%*:\", \"- %1:\")\n        str = str:gsub(\"^%* %*%*([^%*]+):%*%*\", \"- %1:\")\n        str = str:gsub(\"^%* %*%*([^%*:]+):\", \"- %1:\")\n\n        end\n        -- 목록 앞의 공백 묶음을 한 번씩만 읽는다. 여러 %s*가 같은\n        -- 빈 줄을 나눠 매칭하면 긴 문단 간격에서 백트래킹이 폭증한다.\n        if str:find(\"- \", 1, true) then\n            local pieces, pos, keep = {}, 1, 1\n            while true do\n                local a, b = str:find(\"%s+\", pos)\n                if not a then break end\n                pos = b + 1\n                if b > a and str:sub(pos, pos + 1) == \"- \" and pos + 2 <= #str\n                        and str:byte(pos + 2) ~= 10 and str:sub(a,b):find(\"\\n[^\\n]*\\n\") then\n                    pieces[#pieces+1] = str:sub(keep, a-1) .. \"\\n\"\n                    keep = pos\n                    pos = str:find(\"\\n\", pos+2, true)\n                    if not pos then break end\n                end\n            end\n            if keep > 1 then\n                pieces[#pieces+1] = str:sub(keep)\n                str = table.concat(pieces)\n            end\n        end\n\n        if str:find(\"\\226\\128\\139\", 1, true) or str:find(\"\\226\\128\\140\", 1, true) or str:find(\"\\226\\128\\141\", 1, true) or str:find(\"\\194\\160\", 1, true) then\n        -- 특수 문자 제거\n        str = str:gsub(\"\\226\\128\\139\", \"\")\n        str = str:gsub(\"\\226\\128\\140\", \"\")\n        str = str:gsub(\"\\226\\128\\141\", \"\")\n        str = str:gsub(\"\\194\\160\", \"\")\n\n        end\n        -- 전체 공백 정리\n        str = str:gsub(\"^%s+\", \"\")\n        if str:sub(-1):find(\"%s$\") then str = str:match(\"^.*%S\") or \"\" end\n        str = str:gsub(\"\\n(%s+)\", function(tail)\n            if tail:find(\"\\n[^\\n]*\\n\") then\n                return \"\\n\\n\" .. tail:match(\"^.*\\n(.*)\")\n            end\n        end)\n    end\n\n    return str\nend\n\nlocal saved = {}\nfunction __cleanRequestRows(data)\n    local nextRows, staged, count, bytes, misses = {}, {}, 0, 0, 0\n    for i, message in ipairs(data) do\n        local raw = message.content\n        if type(raw) == \"string\" then\n            local clean = nextRows[raw] or saved[raw]\n            if not clean then\n                clean = raw\n                if clean:find(\"\u003c!--ANTI_KW:\", 1, true) then\n                    clean = clean:gsub(\"<!%-%-ANTI_KW:.-%-%->%s*\", \"\")\n                end\n                clean = trimMarkdown(clean, true)\n                misses = misses + 1\n                if misses % 8 == 0 then\n                    local pause = __requestPause()\n                    if pause then coroutine.yield(pause) end\n                end\n            end\n            staged[i] = clean\n            -- One bounded previous request per engine. Never retain tables,\n            -- positional keys, metadata or the rest of a prior conversation.\n            local size = #raw + #clean + 96\n            if not nextRows[raw] and count < 2048 and bytes + size <= 4194304 then\n                nextRows[raw], count, bytes = clean, count + 1, bytes + size\n            end\n        end\n    end\n    -- Commit together so a failed pass can safely run the original loop.\n    for i, clean in pairs(staged) do data[i].content = clean end\n    saved = nextRows\nend\n","mode":"message.content:find(\"\u003c!--TRPG_MODE-->\" )"};
+const bundledRequestSource = bundledModule.trigger?.[0]?.effect?.[0]?.code;
+function prepareRequestFilter(entry,code){
+  const filter=bundledRequestFilter;
+  const trusted=()=>MODULE===bundledModule && entry.accessPath.at(-1)==="base_mod";
+  if(!filter || code!==bundledRequestSource || !trusted() || !code.includes(filter.loop))return code;
+  const engine=entry.engine;
+  let active=false, start=0;
+  engine.global.set("__requestFallback",()=>{
+    active=false;
+    entry.selectRequestFilter=null;
+    console.warn("[RisuLua] Built-in request filter failed, using original loop");
+  });
+  engine.global.set("__requestPause",()=>{
+    if(document.hidden || performance.now()-start<16)return false;
+    return yieldTurnSlice().then(()=>{start=performance.now();return true;});
+  });
+  // A live mode change must not reset a script's local state or other hooks.
+  entry.selectRequestFilter=data=>{
+    const enable=performanceMode.high && trusted() && Array.isArray(data) && data.length>=16;
+    start=performance.now();
+    if(enable===active)return active;
+    try{
+      engine.doStringSync(enable ? filter.source : "__cleanRequestRows = nil");
+      active=enable;
+      return active;
+    }catch(err){
+      entry.selectRequestFilter=null;
+      console.warn("[RisuLua] Built-in request filter unavailable, using original loop",err);
+    }
+  };
+  // Lua's mode pattern always needs TRPG_. Recheck the original pattern
+  // on every candidate, including cached rows; no state decision is cached.
+  return code.replace(filter.mode,()=>
+    '(not __cleanRequestRows or message.content:find("TRPG_",1,true)) and '+filter.mode
+  ).replace(filter.loop,()=>
+    `        if __cleanRequestRows then
+            if pcall(__cleanRequestRows, data) then return data end
+            __cleanRequestRows = nil
+            __requestFallback()
+        end
+`+filter.loop);
+}
+
 
 let parsedGroups = [];
 let toggleSchema = {};
@@ -2792,11 +2998,11 @@ function markAssetIndexDirty() {
 function forgetLazyManifest(manifest) {
   if (manifest) for (const key of manifest.values()) LAZY_KEY_META.delete(key);
 }
-function addLazyAsset(map, list, name, idbKey, modId) {
+function addLazyAsset(map, list, name, idbKey, modId, metadata=LAZY_KEY_META) {
   const item = {name, url:"", idbKey};
   list.push(item);
   map.set(name,idbKey);
-  LAZY_KEY_META.set(idbKey,{scope:modId ? "mod":"char",modId,name,item});
+  metadata.set(idbKey,{scope:modId ? "mod":"char",modId,name,item});
 }
 
 function idbGetOne(db, key) {
@@ -2926,61 +3132,95 @@ async function deleteModAssetsFromIDB(modId, partialNames=null) {
   } catch {} finally { db?.close(); }
 }
 
-async function loadAssetsFromIDB() {
-  LAZY_KEY_META.clear();
-  LAZY_CHAR_ASSETS = new Map();
-  LAZY_MOD_ASSETS = new Map();
+async function loadAssetsFromIDB(cooperative=false) {
+  if(!cooperative){
+    LAZY_KEY_META.clear();
+    LAZY_CHAR_ASSETS = new Map();
+    LAZY_MOD_ASSETS = new Map();
+  }
   markAssetIndexDirty();
+  const revision=assetRevision, owner=STATE.activeCharId;
+  const stale=()=>cooperative && (revision!==assetRevision || owner!==STATE.activeCharId);
+  let db;
   try {
-    const db = await openAssetDB();
+    db = await openAssetDB();
+    if(stale())return;
     const tx = db.transaction(IDB_STORE, "readonly");
     const st = tx.objectStore(IDB_STORE);
     const getOne = (k) => new Promise(res => { const r = st.get(k); r.onsuccess = () => res(r.result); r.onerror = () => res(null); });
 
     // Parallel fetch ONLY portraits + lightweight manifest name arrays (<15ms total!)
     const chars = STATE.characters || [];
-    const portraitBlobs = await Promise.all(chars.map(ch => getOne("c:" + ch.id + ":__portrait__")));
-    chars.forEach((ch, idx) => {
-      if (portraitBlobs[idx]) CHAR_PORTRAITS.set(ch.id, URL.createObjectURL(portraitBlobs[idx]));
-    });
+    const mods = STATE.extraModules || [];
+    const moduleReads=()=>Promise.all(mods.map(m=>getOne("__mod_manifest__:"+m.id)));
+    const portraits=Promise.all(chars.map(ch => getOne("c:" + ch.id + ":__portrait__")));
+    const [portraitBlobs,prefetched]=cooperative
+      ? await Promise.all([portraits,moduleReads()]) : [await portraits,null];
+    if(stale())return;
 
     const pfx = STATE.activeCharId ? ("c:" + STATE.activeCharId + ":") : "";
-    let [pBlob, manifest] = await Promise.all([getOne(pfx + "__portrait__"), getOne(pfx + "__manifest__")]);
+    const known=cooperative && chars.find(c=>c.id===STATE.activeCharId);
+    let [pBlob, manifest] = await Promise.all([known ? portraitBlobs[chars.indexOf(known)] : getOne(pfx + "__portrait__"), getOne(pfx + "__manifest__")]);
     let usePfx = pfx;
     if (!pBlob && !manifest && STATE.activeCharId) {
       [pBlob, manifest] = await Promise.all([getOne("__portrait__"), getOne("__manifest__")]);
       usePfx = "";
     }
-    if (pBlob) {
-      RUNTIME_ASSETS.portraitUrl = URL.createObjectURL(pBlob);
-      if (STATE.activeCharId) CHAR_PORTRAITS.set(STATE.activeCharId, RUNTIME_ASSETS.portraitUrl);
-    }
+    const modManifests = prefetched || await moduleReads();
+    db.close();
+    db=null;
+    if(stale())return;
+    // Do not expose a half-indexed pack while yielding. A newer character
+    // or module import wins without leaving the old manifests empty.
+    const meta=cooperative ? new Map() : LAZY_KEY_META;
+    const charMap=cooperative ? new Map() : LAZY_CHAR_ASSETS;
+    const charList=cooperative ? RUNTIME_ASSETS.list.slice() : RUNTIME_ASSETS.list;
     if (Array.isArray(manifest)) {
       for (const name of manifest) {
         const idbKey = usePfx + "a:" + name;
-        addLazyAsset(LAZY_CHAR_ASSETS,RUNTIME_ASSETS.list,name,idbKey);
+        addLazyAsset(charMap,charList,name,idbKey,undefined,meta);
       }
     }
 
     // Lazy manifest indexing for mounted extra modules!
-    const mods = STATE.extraModules || [];
-    const modManifests = await Promise.all(mods.map(m => getOne("__mod_manifest__:" + m.id)));
-    mods.forEach((mod, idx) => {
+    const lazy=cooperative ? new Map() : LAZY_MOD_ASSETS;
+    const media=cooperative ? new Map(MODULE_ASSETS) : MODULE_ASSETS;
+    let next=performance.now()+6;
+    for(let idx=0;idx<mods.length;idx++){
+      const mod=mods[idx];
       const mMan = modManifests[idx];
       if (Array.isArray(mMan) && mMan.length) {
         const lazyMap = new Map();
         const mMap = new Map(), mList = [];
         for (const name of mMan) {
           const idbKey = "m:" + mod.id + ":" + name;
-          addLazyAsset(lazyMap,mList,name,idbKey,mod.id);
+          addLazyAsset(lazyMap,mList,name,idbKey,mod.id,meta);
+          if(cooperative && !(mList.length%512) && performance.now()>=next){
+            await yieldForLoad();
+            if(stale())return;
+            next=performance.now()+6;
+          }
         }
-        LAZY_MOD_ASSETS.set(mod.id, lazyMap);
-        MODULE_ASSETS.set(mod.id, { map: mMap, list: mList });
+        lazy.set(mod.id, lazyMap);
+        media.set(mod.id, { map: mMap, list: mList });
       }
+    }
+    chars.forEach((ch, idx) => {
+      if (portraitBlobs[idx]) CHAR_PORTRAITS.set(ch.id, URL.createObjectURL(portraitBlobs[idx]));
     });
-    db.close();
+    if (pBlob) {
+      RUNTIME_ASSETS.portraitUrl = (known && usePfx && CHAR_PORTRAITS.get(known.id)) || URL.createObjectURL(pBlob);
+      if (STATE.activeCharId) CHAR_PORTRAITS.set(STATE.activeCharId, RUNTIME_ASSETS.portraitUrl);
+    }
+    if(cooperative){
+      LAZY_KEY_META=meta;
+      LAZY_CHAR_ASSETS=charMap;
+      RUNTIME_ASSETS.list=charList;
+      LAZY_MOD_ASSETS=lazy;
+      MODULE_ASSETS=media;
+    }
     markAssetIndexDirty();
-  } catch {}
+  } catch {} finally { db?.close(); }
 }
 
 // Share reads across overlapping requests from chat, plugins and galleries.
@@ -3088,19 +3328,24 @@ async function prepareAssetIndex(){
   await yieldForLoad();
 }
 function* buildAssetIndex(cooperative){
-  const exact = new Map(), lower = new Map(), noExt = new Map(), dots = new Map(), norm = new Map();
+  const exact = new Map(), lower = new Map(), dots = new Map();
+  // Most packs use bare names. Keep a single map until a transformed
+  // key actually differs, then copy the prefix *before* inserting it.
+  let noExt=cooperative ? lower : new Map(), norm=cooperative ? lower : new Map();
   const allEntries = []; // for fuzzy fallback: [name, val]
   const stripExt = s => s.replace(/\.(png|webp|jpe?g|gif|avif)$/i, "");
   const addEntry = (k, val) => {
     if (!k || !val) return;
     if (!exact.has(k)) exact.set(k, val);
     const kl = k.toLowerCase();
+    const kn = kl.includes(".") ? stripExt(kl) : kl;
+    const kbg = kn.startsWith("bg") ? kn.replace(/^bg[:_./-]/, "") : kn;
+    if(noExt===lower && kn!==kl)noExt=new Map(lower);
+    if(norm===lower && (kbg!==kl || kbg.length<2))norm=new Map(lower);
     if (!lower.has(kl)) lower.set(kl, val);
-    const kn = stripExt(kl);
     if (!noExt.has(kn)) noExt.set(kn, val);
     const kd = kn.replace(/[:_\-\s/]+/g, ".");
     if (!dots.has(kd)) dots.set(kd, val);
-    const kbg = kn.replace(/^bg[:_./-]/, "");
     if (kbg.length >= 2 && !norm.has(kbg)) norm.set(kbg, val);
     allEntries.push([kn, val]);
   };
@@ -3534,6 +3779,43 @@ function buildModuleRecord(modId,mod,fallbackName,catalog,savedAssetNames,attach
   };
 }
 
+// A .module.charx can mirror its native module into the card schema. Match
+// across the two sources only. Repeated items in either list are meaningful
+// (ordered replacements, per-key lore and repeated trigger invocations).
+function mergeModuleMirror(primary,mirror,signature=JSON.stringify){
+  if(!primary?.length)return mirror||[];
+  if(!mirror?.length)return primary;
+  const available=new Map(),merged=primary.slice();
+  for(const item of primary){
+    const key=signature(item);
+    available.set(key,(available.get(key)||0)+1);
+  }
+  for(const item of mirror){
+    const key=signature(item),remaining=available.get(key)||0;
+    if(remaining)available.set(key,remaining-1);
+    else merged.push(item);
+  }
+  return merged;
+}
+function moduleLoreIdentity(e){
+  if(!e)return "";
+  const keys=v=>(Array.isArray(v)?v:typeof v==="string"?v.split(","):[]).map(s=>String(s).trim()).filter(Boolean);
+  return JSON.stringify([e.comment||e.name||"",e.content,e.enabled!==false,
+    keys(e.key||e.keys),keys(e.secondkey||e.secondary_keys),!!e.selective,
+    !!(e.alwaysActive||e.constant),Number(e.insertorder??e.insertion_order??100),
+    !!(e.useRegex||e.use_regex),loreFields(e)]);
+}
+function mergeModuleToggles(native,card){
+  if(!card?.trim())return native;
+  if(!native?.trim())return card;
+  // Explanatory captions can differ across export formats. Compare all
+  // interactive declarations and their group boundaries, not just names.
+  const declarations=s=>s.split(/\r?\n/).map(x=>x.trim()).filter(x=>
+    x && x.split("=")[2]?.trim().toLowerCase()!=="caption").join("\n");
+  const base=declarations(native);
+  if(native.trim()===card.trim() || (base && base===declarations(card)))return native;
+  return native+"\n"+card;
+}
 async function handleExtraModuleUpload(files) {
   if (!files || !files.length) return;
   const target=getActiveCharRecord();
@@ -3627,11 +3909,12 @@ async function handleExtraModuleUpload(files) {
               if (!mod.name) mod.name = cardAsMod.name;
               mod.namespace ||= cardAsMod.namespace;
               mod.hideIcon ||= cardAsMod.hideIcon;
-              mod.lorebook = [...(mod.lorebook || []), ...cardAsMod.lorebook];
-              mod.regex = [...(mod.regex || []), ...cardAsMod.regex];
-              mod.trigger = [...(mod.trigger || []), ...(cardAsMod.trigger || [])];
-              if (cardAsMod.backgroundEmbedding) mod.backgroundEmbedding = (mod.backgroundEmbedding || "") + "\n" + cardAsMod.backgroundEmbedding;
-              if (cardAsMod.customModuleToggle) mod.customModuleToggle = (mod.customModuleToggle || "") + "\n" + cardAsMod.customModuleToggle;
+              mod.lorebook=mergeModuleMirror(mod.lorebook,cardAsMod.lorebook,moduleLoreIdentity);
+              mod.regex=mergeModuleMirror(mod.regex,cardAsMod.regex);
+              mod.trigger=mergeModuleMirror(mod.trigger,cardAsMod.trigger);
+              if(cardAsMod.backgroundEmbedding && mod.backgroundEmbedding!==cardAsMod.backgroundEmbedding)
+                mod.backgroundEmbedding=(mod.backgroundEmbedding||"")+"\n"+cardAsMod.backgroundEmbedding;
+              if(cardAsMod.customModuleToggle)mod.customModuleToggle=mergeModuleToggles(mod.customModuleToggle,cardAsMod.customModuleToggle);
             }
           }
         }
@@ -4271,6 +4554,27 @@ function clearLoadedCard() {
   showToast("🎭 캐릭터 카드를 해제했습니다.");
 }
 
+function fillLoreList(lbWrap,cc){
+  lbWrap.__deferred=false;
+  if (!cc.lorebook.length) {
+    lbWrap.innerHTML = `<div style="font-size:12px; color:var(--text3); padding:6px 2px;">불러온 캐릭터 로어북이 없습니다. (.charx/.png 업로드 시 자동 표시)</div>`;
+  } else {
+    lbWrap.innerHTML = cc.lorebook.map((lb, idx) => `
+      <div class="entry-item" style="${lb.enabled ? "" : "opacity:0.5;"}">
+        <div class="entry-head">
+          <label class="entry-title" style="cursor:pointer;">
+            <input type="checkbox" ${lb.enabled ? "checked" : ""} onchange="toggleLoreEntry(${idx}, this.checked)">
+            <span>${escHtml(lb.name)}</span>
+            ${lb.constant ? `<span class="badge badge-ais">상시</span>` : `<span class="badge badge-wash">키워드</span>`}
+            <span class="badge badge-risu">~${estimateTokens(lb.content)}t</span>
+          </label>
+          <button class="chip" style="padding:2px 8px; font-size:10.5px;" onclick="toggleLoreConstant(${idx})">${lb.constant ? "키워드로" : "상시로"}</button>
+        </div>
+        ${!lb.constant && lb.keys.length ? `<div class="entry-keys">🔑 ${escHtml(lb.keys.slice(0,8).join(", "))}${lb.keys.length>8?" ...":""}</div>` : ""}
+      </div>
+    `).join("");
+  }
+}
 function renderCharCardUI() {
   const cc = STATE.charCard;
   if (lastToggleCard !== cc || lastCardToggleSource !== cc.customModuleToggle) {
@@ -4315,24 +4619,13 @@ function renderCharCardUI() {
   // Lorebook list
   document.getElementById("loreTotalCnt").textContent = cc.lorebook.length;
   const lbWrap = document.getElementById("lorebookList");
-  if (!cc.lorebook.length) {
-    lbWrap.innerHTML = `<div style="font-size:12px; color:var(--text3); padding:6px 2px;">불러온 캐릭터 로어북이 없습니다. (.charx/.png 업로드 시 자동 표시)</div>`;
-  } else {
-    lbWrap.innerHTML = cc.lorebook.map((lb, idx) => `
-      <div class="entry-item" style="${lb.enabled ? "" : "opacity:0.5;"}">
-        <div class="entry-head">
-          <label class="entry-title" style="cursor:pointer;">
-            <input type="checkbox" ${lb.enabled ? "checked" : ""} onchange="toggleLoreEntry(${idx}, this.checked)">
-            <span>${escHtml(lb.name)}</span>
-            ${lb.constant ? `<span class="badge badge-ais">상시</span>` : `<span class="badge badge-wash">키워드</span>`}
-            <span class="badge badge-risu">~${estimateTokens(lb.content)}t</span>
-          </label>
-          <button class="chip" style="padding:2px 8px; font-size:10.5px;" onclick="toggleLoreConstant(${idx})">${lb.constant ? "키워드로" : "상시로"}</button>
-        </div>
-        ${!lb.constant && lb.keys.length ? `<div class="entry-keys">🔑 ${escHtml(lb.keys.slice(0,8).join(", "))}${lb.keys.length>8?" ...":""}</div>` : ""}
-      </div>
-    `).join("");
-  }
+  // The closed Studio drawer can otherwise mount thousands of invisible
+  // inputs. Never preserve old checkboxes across a card or room switch.
+  if(performanceMode.high && STATE.chatMessages.length>=24 && cc.lorebook.length>=128 &&
+     !document.getElementById("risuStudioDrawer").classList.contains("open")){
+    lbWrap.replaceChildren();
+    lbWrap.__deferred=true;
+  }else fillLoreList(lbWrap,cc);
 
   // Assets & Regex card (render only first 24 thumbnails lazily so 1,000+ asset bots never lag!)
   const aBox = document.getElementById("cardAssetsBox");
@@ -5088,6 +5381,10 @@ function evalCalc(expr) {
 }
 
 function splitTopColons(s) {
+  if(performanceMode.high){
+    if(!s.includes("::"))return [s];
+    if(!s.includes("{{") && !s.includes("}}"))return s.split("::");
+  }
   const parts = []; let cur = "", idx = 0, depth = 0;
   while (idx < s.length) {
     if (s[idx]==="{"&&s[idx+1]==="{") { depth++; cur+="{{"; idx+=2; }
@@ -5174,6 +5471,7 @@ function evalWhenExpr(rawArg, ctx) {
 const cbsBlockStart = /^#(if_pure|if|when|each|escape|func|pure_display|puredisplay|pure|code)((?:\s+|::)[\s\S]*)?$/;
 
 function splitTopLevelElse(body) {
+  if(performanceMode.high && !body.includes(":else"))return [body,null];
   let k = 0, n = body.length, bdepth = 0;
   while (k < n) {
     const nxt = body.indexOf("{{", k);
@@ -5260,8 +5558,28 @@ function normalizeCBSCode(body) {
     .replace(/\\u([\da-f]{4})/gi, (_, hex)=>String.fromCharCode(parseInt(hex,16)))
     .replace(/\\(.)/g, (_, ch)=>escapes[ch] ?? ch);
 }
+// Cache syntax offsets only, never evaluated branches or generated values.
+// Text identity includes the entire template; one bounded cache per room.
+const promptSyntax=(()=>{
+  const entries=new Map();
+  let size=0;
+  function clear(){entries.clear();size=0;}
+  function read(text){
+    if(text.length<128 || text.length>98304)return null;
+    const cached=entries.get(text);
+    if(cached)return cached;
+    if(entries.size>=256 || size+text.length>262144)clear();
+    const offsets=new Map();
+    size+=text.length;
+    entries.set(text,offsets);
+    return offsets;
+  }
+  return {read,clear};
+})();
 function evalCBS(text, ctx) {
   if (!text) return "";
+  if(ctx.promptSyntax && typeof text==="string" && !text.includes("{{"))return text;
+  const offsets=ctx.promptSyntax?.read(text);
   // Definitions belong to one parse, including nested branches and calls.
   // The caller may reuse the same context for separate rows or lore entries.
   if (!ctx.cbsFns && text.includes("{{#func")) ctx={...ctx,cbsFns:{defs:new Map(),calls:0}};
@@ -5270,7 +5588,8 @@ function evalCBS(text, ctx) {
     const idx = text.indexOf("{{", i);
     if (idx === -1) { out += text.slice(i); break; }
     out += text.slice(i, idx);
-    let j = idx + 2, depth = 1;
+    const bounds=offsets?.get(idx);
+    let j = bounds?.end ?? idx + 2, depth = bounds?0:1;
     while (j < n && depth > 0) {
       if (text[j]==="{"&&text[j+1]==="{") { depth++; j+=2; }
       else if (text[j]==="}"&&text[j+1]==="}") { depth--; j+=2; }
@@ -5281,7 +5600,7 @@ function evalCBS(text, ctx) {
     const bm = inner.match(cbsBlockStart);
     if (bm) {
       const btype = bm[1], barg = bm[2] || "";
-      let k = j, bdepth = 1, bodyEnd = -1, closeEnd = -1;
+      let k = j, bdepth = bounds?0:1, bodyEnd = bounds?.body ?? -1, closeEnd = bounds?.close ?? -1;
       while (k < n && bdepth > 0) {
         const nxt = text.indexOf("{{", k);
         if (nxt === -1) break;
@@ -5300,6 +5619,7 @@ function evalCBS(text, ctx) {
         k = m2;
       }
       if (bodyEnd === -1) { i = j; continue; }
+      if(offsets && !bounds && offsets.size<256)offsets.set(idx,{end:j,body:bodyEnd,close:closeEnd});
       const body = text.slice(j, bodyEnd);
       i = closeEnd;
       if (btype === "escape") out += ctx.displaying ? escapeCBSBlock(/::keep\b/.test(barg)?body:body.trim()) : body;
@@ -5642,6 +5962,10 @@ function evalMacro(inner, ctx) {
       return source==="char" ? RUNTIME_ASSETS.portraitUrl||"" : source==="user" ? personaImageUrl() : "";
     }
     case "raw":
+      // Some display filters match the literal asset request in a card's
+      // markup. Let only those filters see it before choosing the URL.
+      if(ctx.deferRaw)return "{{"+inner+"}}";
+      // falls through
     case "path": {
       const k = args[0] ? evalCBS(args[0], ctx).trim() : "";
       return resolveAssetUrl(k,ctx.chatIndex) || resolveAssetUrlFuzzy([k],ctx.chatIndex);
@@ -5865,6 +6189,7 @@ let lastCompiledLoreSnap = {};
 
 function compileForAIS(liveTurn=false) {
   const ctx = buildContext(20261210,{stablePrompt:true});
+  if(performanceMode.high)ctx.promptSyntax=promptSyntax;
   const opts = STATE.aisOpts;
   const sc = STATE.scenario;
   const cc = STATE.charCard;
@@ -6135,7 +6460,7 @@ function copyMidChatCleanSwitch() {
   copyText(cmd, "💬 진행 중 채팅 순수텍스트 전환 명령 복사됨! AIS에 붙여넣으세요.");
 }
 
-function setStartMode(mode, persist=true) {
+function setStartMode(mode, persist=true, activeOnly=false) {
   STATE.startMode = mode;
   document.getElementById("modeBtnSys").classList.toggle("active", mode === "system");
   document.getElementById("modeBtnBoot").classList.toggle("active", mode === "boot");
@@ -6143,7 +6468,7 @@ function setStartMode(mode, persist=true) {
   document.getElementById("modePanelBoot").style.display = mode === "boot" ? "block" : "none";
   document.getElementById("topCopyBtn").textContent = mode === "boot" ? "⚡ 부팅복사" : "📋 복사";
   if(persist)saveState();
-  compileForAIS();
+  compileForAIS(activeOnly);
 }
 
 function quickCopyCurrentMode() {
@@ -7516,6 +7841,10 @@ function setLuaBadgeState(state, detail = "") {
 }
 
 function resetLuaEngines() {
+  promptSyntax.clear();
+  // A module reload can reuse the same mounted messages. Retain their
+  // observers and drop only nodes actually removed by the room change.
+  if(performanceMode.high)requestAnimationFrame(historyMotion.prune);
   historyWork.clear();
   partialEdit.reset();
   displayViewport={};
@@ -7757,7 +8086,47 @@ async function ensureWasmoonFactory() {
   }
 }
 
-function wrapRisuLuaCode(code) {
+// A callback defined before "local f" binds an earlier f(arg) to the
+// global environment. Some cards then assign their intended helper to the
+// later local. Resolve just that unbound call, retaining the global if one
+// exists. Never replay a failed callback (it may already have edited data).
+function linkLateLuaCallback(code){
+  if(!/^local [A-Za-z_]\w*[ \t]*(?:--[^\n]*)?\r?$/m.test(code) ||
+     !/^function on(?:Start|Input|Output)\(\w+\)/m.test(code))return code;
+  // Preserve offsets and ignore example scripts in comments and strings.
+  const masked=code.replace(/--\[(=*)\[[\s\S]*?\]\1\]|--[^\n]*|\[(=*)\[[\s\S]*?\]\2\]|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/g,
+    literal=>literal.replace(/[^\n]/g," "));
+  // Reject impossible candidates in one pass instead of searching an
+  // entire large module separately for every unrelated local declaration.
+  const calls=performanceMode.high && code.length>=32768
+    ? new Set(Array.from(masked.matchAll(/^[ \t]+([A-Za-z_]\w*)\([A-Za-z_]\w*\)[ \t]*\r?$/gm),m=>m[1])) : null;
+  const edits=[];
+  for(const decl of masked.matchAll(/^local ([A-Za-z_]\w*)[ \t]*\r?$/gm)){
+    if(calls && !calls.has(decl[1]))continue;
+    const name=decl[1], before=masked.slice(0,decl.index);
+    if(!new RegExp("^"+name+"[ \\t]*=[ \\t]*function\\([A-Za-z_]\\w*\\)","m").test(masked.slice(decl.index)))continue;
+    // Only one prior reference, a stand-alone call with the event's key.
+    const refs=before.match(new RegExp("\\b"+name+"\\b","g"));
+    if(refs?.length!==1)continue;
+    const call=new RegExp("^[ \\t]+("+name+"\\(([A-Za-z_]\\w*)\\))[ \\t]*\\r?$","m").exec(before);
+    if(!call)continue;
+    const event=[...before.slice(0,call.index).matchAll(/^function on(?:Start|Input|Output)\(([A-Za-z_]\w*)\)/gm)].at(-1);
+    if(!event || event[1]!==call[2] || /^end\b/m.test(before.slice(event.index,call.index)) ||
+       !/^end\b/m.test(before.slice(call.index)))continue;
+    const pos=call.index+call[0].indexOf(call[1]);
+    const end=decl.index+6+name.length;
+    const ref="__soakma_late_"+name,fn=ref+"_fn";
+    if(code.includes(ref) || code.slice(pos,pos+call[1].length)!==call[1])continue;
+    edits.push([event.index,0,"local "+ref+" "],
+      [pos,call[1].length,"do local "+fn+" = "+name+" if "+fn+" == nil and "+ref+" then "+fn+" = "+ref+"() end "+fn+"("+call[2]+") end"],
+      [end,0," "+ref+" = function() return "+name+" end"]);
+  }
+  for(const [pos,size,insert] of edits.sort((a,b)=>b[0]-a[0]))
+    code=code.slice(0,pos)+insert+code.slice(pos+size);
+  return code;
+}
+
+function wrapRisuLuaCode(code, allowPlainRows=false) {
   return `
 json = require 'json'
 
@@ -8072,6 +8441,7 @@ local function runListeners(eventType, id, value, meta, trackRequest)
     if trackRequest then
       local indices = {}
       for i, row in ipairs(realValue) do indices[i] = sources[row] or 0 end
+      ${allowPlainRows ? 'if trackRequest == "directRequestRows" and __cleanRequestRows then return {messages=realValue, indices=indices} end' : ''}
       return json.encode({messages=realValue, indices=indices})
     end
   elseif eventType == 'editInput' then
@@ -8093,7 +8463,7 @@ end
 callListenMain = async(runListeners)
 local originalListener = callListenMain
 local dispatchEdit = coroutineWrapper(runListeners, true)
-function __dispatchRisuEdit(eventType, id, value, meta, longDisplay, trackRequest, length, first, role)
+function __dispatchRisuEdit(eventType, id, value, meta, longDisplay, trackRequest, length, first, role, checkedEpoch)
   if length and type(meta) == "number" then meta = {index=meta, isFirstMes=first, role=role} end
   if callListenMain ~= originalListener then
     if type(value) == "table" then value = json.encode(value) end
@@ -8103,7 +8473,7 @@ function __dispatchRisuEdit(eventType, id, value, meta, longDisplay, trackReques
   reads = longDisplay and ((length and scanReader) and 2 or 0) or nil
   if length then
     if getChatLength == nativeLength then getChatLength = currentLength end
-    local epoch = __checkDisplayVars()
+    local epoch = checkedEpoch or __checkDisplayVars()
     if varEpoch ~= epoch then varEpoch, varCount, varReads = epoch, 0, {} end
     varsActive = true
     chatGetter(true)
@@ -8188,7 +8558,7 @@ async function getOrCreateLuaEntry(cacheKey, code, accessPath = []) {
     }
     return value;
   });
-  engine.global.set("__checkDisplayVars",()=>{
+  entry.checkDisplayVars=()=>{
     // Lua counts UTF-8 bytes and may decline values that fit the JS
     // length limit. Drop both sides together if the JS budget filled.
     if(displayVars.size>=160){displayVars.clear();return ++varEpoch;}
@@ -8199,7 +8569,8 @@ async function getOrCreateLuaEntry(cacheKey, code, accessPath = []) {
       break;
     }
     return varEpoch;
-  });
+  };
+  engine.global.set("__checkDisplayVars",entry.checkDisplayVars);
   engine.global.set("setGlobalVar", (_id, key, val) => {
     if (!allowLua("setGlobalVar")) return false;
     const k = String(key || "").trim().replace(/^toggle_/, "");
@@ -8229,6 +8600,16 @@ async function getOrCreateLuaEntry(cacheKey, code, accessPath = []) {
   engine.global.set("sleep", (a, b) => new Promise(r => setTimeout(() => r(true), Math.min(Number(b !== undefined ? b : a) || 0, 10000))));
   function luaCBS(text,extra){
     if(performanceMode.high && typeof text==="string" && !text.includes("{{"))return text;
+    // These complete literal commands have no dependency on chat index,
+    // memories or toggle values. Still read the current manifests each time.
+    if(performanceMode.high && entry.mode==="editDisplay" && STATE.chatMessages.length>=24){
+      if(text==="{{assetlist}}")return JSON.stringify(cardMediaNames());
+      const list=/^\{\{moduleassetlist::([A-Za-z0-9_.-]+)\}\}$/.exec(text);
+      if(list){
+        const mod=STATE.extraModules.find(m=>m.enabled && m.namespace===list[1]);
+        return mod ? JSON.stringify((MODULE_ASSETS.get(mod.id)?.list||[]).map(a=>mediaName(mod,a.name))) : "";
+      }
+    }
     return evalCBS(text,buildContext(123,extra));
   }
   engine.global.set("cbs", (a, b) => luaCBS(String((b !== undefined && b !== null) ? b : (a || "")),{triggerId:rt().refresh?.triggerId}));
@@ -8542,7 +8923,19 @@ async function getOrCreateLuaEntry(cacheKey, code, accessPath = []) {
     if(obsolete())return null;
   }
   try {
-    await engine.doString(wrapRisuLuaCode(code));
+    const split=performanceMode.high && STATE.chatMessages.length>=24 && code.length>=131072 && !document.hidden;
+    const started=split && performance.now();
+    const prepared=prepareRequestFilter(entry,code);
+    const source=prepared===code ? linkLateLuaCallback(code) : prepared;
+    const script=wrapRisuLuaCode(source,prepared!==code);
+    // Wasmoon cannot suspend a single compilation. Keep host preparation
+    // and the first display pass outside that same long browser task.
+    if(split && performance.now()-started>=8){
+      await yieldForLoad();
+      if(obsolete())return null;
+    }
+    await engine.doString(script);
+    if(split && performance.now()-started>=16)await yieldForLoad();
   } catch (err) {
     console.warn("[RisuLua] Init error:", err);
   }
@@ -8559,6 +8952,11 @@ function yieldToChatUI() {
   // another display batch. A chain of priority continuations can starve them.
   return new Promise(resolve=>setTimeout(resolve,0));
 }
+// High mode only. Yield input priority during foreground preparation
+// without charging a full timer/render cycle for each small slice.
+function yieldTurnSlice(){
+  return typeof window.scheduler?.yield==="function" ? window.scheduler.yield() : yieldForLoad();
+}
 // Use only between complete stages. A chat or bot switch cancels work for
 // the old conversation before another trigger or bridge command runs.
 function turnCheckpoint() {
@@ -8566,7 +8964,8 @@ function turnCheckpoint() {
   let start=performance.now();
   return async ()=>{
     if(!document.hidden && performance.now()-start>=8){
-      await yieldToChatUI();
+      if(performanceMode.high && STATE.chatMessages.length>=24)await yieldTurnSlice();
+      else await yieldToChatUI();
       start=performance.now();
     }
     return generation===luaCalls && char===STATE.activeCharId && owner===getActiveChatRecord();
@@ -8577,7 +8976,8 @@ function yieldDisplayBatch() {
   const now=performance.now();
   if(!displaySlice){displaySlice=now;return null;}
   if(now-displaySlice<8)return null;
-  displayPause=yieldToChatUI().then(()=>{
+  const batch=performanceMode.high && STATE.chatMessages.length>=24;
+  displayPause=(batch ? yieldForLoad() : yieldToChatUI()).then(()=>{
     displaySlice=performance.now();
     displayPause=null;
   });
@@ -8590,6 +8990,15 @@ async function runLuaScripted(cacheKey, code, opts = {}) {
   queue.set(cacheKey,turn);
   try {
     if(previous)await previous;
+    // Rows submitted while a VM was booting could not use the empty-hook
+    // check in runLuaEditDisplay. Re-check here after the queued call, so
+    // dynamic listener registration and callback ordering still work.
+    if(previous && opts.mode==="editDisplay" && performanceMode.high &&
+       STATE.chatMessages.length>=24 && queue===luaCalls){
+      const entry=luaEngineCache.get(cacheKey);
+      if(entry && entry.code===code && !entry.running && !entry.retired &&
+         !entry.editListeners.has("editDisplay"))return {res:opts.data,addedUserMsgs:[]};
+    }
     if(previous && opts.mode==="editDisplay" && STATE.chatMessages?.length>=16) {
       const pause=yieldDisplayBatch();
       if(pause)await pause;
@@ -8637,6 +9046,11 @@ async function invokeLuaScript(cacheKey, code, opts) {
           const rows=mode==="editRequest" && Array.isArray(opts.data) &&
             opts.data.every(m=>m && typeof m.content==="string" && typeof m.role==="string" && Object.keys(m).length===2);
           const val = direct ? String(opts.data ?? "") : rows ? opts.data : JSON.stringify(opts.data);
+          // The reviewed cleaner returns only plain strings on this path.
+          // Keep JSON for arbitrary listeners, metadata, NUL and short requests.
+          const directRequestRows=mode==="editRequest" && entry.selectRequestFilter?.(opts.data) &&
+            rows && opts.data.every(m=>Object.hasOwn(m,"content") && Object.hasOwn(m,"role") &&
+              !m.content.includes("\0") && !m.role.includes("\0"));
           const tracking=mode==="editRequest" && !!opts.trackRows;
           const long=(direct || rows) && STATE.chatMessages.length>=16;
           const meta=opts.meta || {};
@@ -8644,14 +9058,16 @@ async function invokeLuaScript(cacheKey, code, opts) {
           if(direct && long && performanceMode.high){
             const compact=typeof meta.index==="number" && typeof meta.isFirstMes==="boolean" &&
               typeof meta.role==="string" && Object.keys(meta).length===3;
-            out=await fn(mode,accessKey,val,compact?meta.index:meta,long,tracking,risuChatLength(),meta.isFirstMes,meta.role);
-          }else out=await fn(mode,accessKey,val,meta,long,tracking);
-          res = direct ? (typeof out === "string" ? out : opts.data) : JSON.parse(out);
-          if(tracking){
+            // Validate on every call, but avoid a second Wasm round-trip.
+            out=await fn(mode,accessKey,val,compact?meta.index:meta,long,tracking,risuChatLength(),meta.isFirstMes,meta.role,entry.checkDisplayVars());
+          }else out=await fn(mode,accessKey,val,meta,long,directRequestRows?"directRequestRows":tracking);
+          res = direct ? (typeof out === "string" ? out : opts.data) :
+            directRequestRows && Array.isArray(out?.messages) ? out : JSON.parse(out);
+          if(tracking || directRequestRows){
             // A custom callListenMain can still return a plain JSON array.
             const indices=Array.isArray(res?.indices) ? res.indices : null;
             if(indices && Array.isArray(res.messages))res=res.messages;
-            if(Array.isArray(res))opts.trackRows(opts.data,res,indices);
+            if(tracking && Array.isArray(res))opts.trackRows(opts.data,res,indices);
           }
         }
       }
@@ -9425,6 +9841,13 @@ async function runLuaEditDisplay(text, meta = {}, triggerId=null) {
     // engine for scripts using model APIs avoids blocking menus behind it.
     const key=tr._src+"_"+ti;
     const displayKey=hasLuaModelCalls(ef) ? "display:"+key : key;
+    if(performanceMode.high && STATE.chatMessages.length>=24 && !generation.has(displayKey)){
+      // Only skip a known empty listener. Never jump a queued invocation
+      // (it could register a new handler) or suppress initialization.
+      const entry=luaEngineCache.get(displayKey);
+      if(entry && entry.code===ef.code && !entry.running && !entry.retired &&
+         !entry.editListeners.has("editDisplay"))continue;
+    }
     const r = await runLuaScripted(displayKey, ef.code, { accessPath:[tr._src], mode: "editDisplay", data: cur, meta, triggerId });
     if (typeof r.res === "string") cur = r.res;
   }
@@ -9618,6 +10041,7 @@ async function handleRisuFormSubmit(formEl, submitter, buttonAction) {
 }
 
 function bindShadowInteractions(shadowRoot) {
+  if(shadowRoot && performanceMode.high)historyMotion.bind(shadowRoot);
   if (!shadowRoot || shadowRoot.__risuBound) return;
   shadowRoot.__risuBound = true;
   mobileViewer.bind(shadowRoot);
@@ -9773,7 +10197,13 @@ function applyRisuRegex(text, rx, ctx) {
       return sub;
     });
     if(moved)next=moveTop?moved+"\n"+next:next+"\n"+moved;
-    if(matched && next.includes("{{")){dynamic=true;next=evalCBS(next,ctx);}
+    if(matched && next.includes("{{")){
+      // A literal pattern can reuse its substitution, but its CBS still
+      // reads live variables and may have side effects on every display.
+      if(!dynamic && performanceMode.high && rx.type==="editdisplay" && next.length<=24576)
+        return {text:evalCBS(next,ctx),matched,dynamic:true,template:next};
+      dynamic=true;next=evalCBS(next,ctx);
+    }
     return {text:next,matched,dynamic};
   } catch {
     return { text, matched: 0, dynamic:true };
@@ -9817,8 +10247,18 @@ function renderRules(){
   }))return lastRenderRules;
   lastRuleSource=rules.map(r=>({type:r.type,in:r.in,out:r.out,flag:r.flag,ableFlag:r.ableFlag,bundled:bundled.has(r),meta:regexMeta(r)}));
   lastRenderRules=lastRuleSource.slice().sort((a,b)=>b.meta.order-a.meta.order);
+  // Flag only rules which explicitly consume escaped {{raw::...}}.
+  // Ordinary cards retain their existing pre-display CBS and Lua input.
+  for(let i=lastRenderRules.length-1;i>=0;i--){
+    const rule=lastRenderRules[i];
+    if(rule.type==="editdisplay" && /\\\{\\\{raw::/i.test(rule.in)){
+      rawConsumers.set(lastRenderRules,i);
+      break;
+    }
+  }
   return lastRenderRules;
 }
+const rawConsumers=new WeakMap();
 
 // The packaged prose filters should not see CSS, attributes, code examples
 // or controls. Keep the original input intact for card and extension rules.
@@ -9865,13 +10305,45 @@ function applyProseRules(input,rules,start,end,ctx){
   return {text:transformProse(input,run),matched:hits,dynamic};
 }
 function applyMessageRules(host,rules,type,input,ctx){
+  const until=type==="editdisplay" && ctx.deferRaw ? rawConsumers.get(rules) : undefined;
   const cached=host?.[type];
   const prose=type==="editdisplay" && !ctx.isBackgroundDom && ctx.chatRole!=="user";
   if(cached?.rules===rules && cached.prose===prose && cached.input===input)return cached;
+  // Cache contiguous pure spans of the *same* rule snapshot per mounted
+  // message. Replay CBS, conditional patterns, actions and hooks in order.
+  // If a live result differs, only spans whose exact input still matches
+  // can be used. Cap retained text even for cards that expand each match.
+  const trace=host && prose && performanceMode.high && STATE.chatMessages.length>=24;
+  const old=trace && host.spans;
+  const reuse=old && old.rules===rules && old.parts;
+  const parts=trace ? [] : null;
+  let from=0,source=input,baseHits=0,budget=24576,left=12;
+  function span(end,body,template,count){
+    if(end<=from || budget<0 || left--<=0)return;
+    budget-=source.length+(source===body?0:body.length);
+    if(budget>=0)parts[from]={source,end,body,template,count};
+  }
   let text=input,hits=0,dynamic=false;
   for(let i=0;i<rules.length;i++){
+    if(until!==undefined && i>=until && ctx.deferRaw)ctx={...ctx,deferRaw:false};
+    const prev=reuse && from===i && reuse[i];
+    if(prev && prev.source===text){
+      span(prev.end,prev.body,prev.template,prev.count);
+      hits+=prev.count;
+      text=prev.body;
+      if(prev.template){
+        dynamic=true;
+        // As in applyRisuRegex, a failed substitution keeps the input
+        // of this rule. Never re-run earlier effects.
+        try{text=evalCBS(text,ctx);}catch{text=prev.source;hits-=prev.count;}
+      }
+      i=prev.end-1;
+      from=prev.end;source=text;baseHits=hits;
+      continue;
+    }
     const rule=rules[i];
     if(rule.type!==type)continue;
+    const startRule=i,before=text;
     let r;
     if(rule.bundled){
       const start=i;
@@ -9879,9 +10351,21 @@ function applyMessageRules(host,rules,type,input,ctx){
       if(type==="editdisplay" && !prose)continue;
       r=applyProseRules(text,rules,start,i+1,ctx);
     }else r=applyRisuRegex(text,rule,ctx);
+    if(trace && r.dynamic){
+      span(startRule,before,false,hits-baseHits);
+      if(r.template!==undefined){
+        from=startRule;source=before;
+        span(i+1,r.template,true,r.matched);
+      }
+      from=i+1;source=r.text;baseHits=hits+r.matched;
+    }
     text=r.text;
     hits+=r.matched;
     dynamic ||= r.dynamic;
+  }
+  if(trace){
+    if(dynamic)span(rules.length,text,false,hits-baseHits);
+    host.spans=dynamic && parts.length?{rules,parts}:null;
   }
   const result={rules,input,text,hits,prose};
   if(host)host[type]=!dynamic && input.length+text.length<65536 ? result : null;
@@ -10155,6 +10639,8 @@ function forgetHistoryImage(img){
   if(pendingHistoryImages.delete(img))historyImageObserver.unobserve(img);
 }
 function pruneHistoryImages(){
+  historyWork.prunePreviews();
+  if(performanceMode.high)historyMotion.prune();
   for(const img of pendingHistoryImages){
     if(!img.isConnected)forgetHistoryImage(img);
   }
@@ -10552,6 +11038,7 @@ function restoreToggles(root,saved) {
 // across plain messages. Keep normal style elements where a plugin may inspect
 // them, local styles participate in the cascade, or the browser lacks support.
 let sharedMessageCSS=null, styleTemplate=null;
+const nativeFontImports=new WeakMap();
 function cloneStyleBlocks(html){
   if(!styleTemplate || styleTemplate.html!==html){
     const template=document.createElement("template");
@@ -10564,18 +11051,37 @@ function shareableStyleSheets(html) {
   if(!html || html.length<32768 || plugins.running.size ||
      typeof CSSStyleSheet==="undefined" || !CSSStyleSheet.prototype.replaceSync ||
      !("adoptedStyleSheets" in ShadowRoot.prototype))return null;
-  if(sharedMessageCSS?.html===html)return sharedMessageCSS.sheets;
-  sharedMessageCSS={html,sheets:null};
-  if(html.includes("risu-lazy://") || /@import\b/i.test(html))return null;
+  const splitFonts=performanceMode.high && STATE.chatMessages.length>=24;
+  if(sharedMessageCSS?.html===html && sharedMessageCSS.splitFonts===splitFonts)return sharedMessageCSS.sheets;
+  sharedMessageCSS={html,splitFonts,sheets:null};
+  if(html.includes("risu-lazy://"))return null;
+  // replaceSync discards imports. Only move a leading, unconditional
+  // font service rule to a native style node. Keep arbitrary imported
+  // selectors, layers, conditional rules and local font conflicts in
+  // their original order via the ordinary DOM path.
+  let importRule="";
+  if(/@import\b/i.test(html)){
+    if(!splitFonts)return null;
+    const rule=/<style\s*>\s*(@import\s+url\(\s*(['"])https:\/\/fonts\.googleapis\.com\/css2?\?family=([A-Za-z0-9+:;,&=.@_-]+)\2\s*\)\s*;)/i.exec(html);
+    if(!rule || /@import\b/i.test(html.replace(rule[1],"")))return null;
+    const families=rule[3].split("&").filter(s=>!s.includes("=")||s.startsWith("family="))
+      .map(s=>s.replace(/^family=/,"").split(":")[0].replace(/\+/g," ").toLowerCase());
+    const definitions=html.match(/@font-face\s*\{[^}]*\}/gi)||[];
+    if(definitions.some(s=>families.some(name=>s.toLowerCase().includes(name))))return null;
+    importRule=rule[1];
+  }
   const sheets=[];
   try{
     const rest=html.replace(/<style\s*>([\s\S]*?)<\/style>/gi,(_,css)=>{
       const sheet=new CSSStyleSheet();
-      sheet.replaceSync(css);
+      sheet.replaceSync(importRule ? css.replace(importRule,"") : css);
       sheets.push(sheet);
       return "";
     });
-    if(!rest.trim() && sheets.length)sharedMessageCSS.sheets=sheets;
+    if(!rest.trim() && sheets.length){
+      if(importRule)nativeFontImports.set(sheets,"<style>"+importRule+"</style>");
+      sharedMessageCSS.sheets=sheets;
+    }
   }catch{}
   return sharedMessageCSS.sheets;
 }
@@ -10584,6 +11090,9 @@ function shareableStyleSheets(html) {
 // has its own shadow tree, so project the ordered message sheets into those
 // trees only. Keep the source nodes for asset hydration and plugin access.
 let activeMessageSheets=new Map(), chatFontStyle=null, chatStylePending=false;
+// Only our own immutable constructable sheets may use this cache. Inline
+// styles, external sheets and live plugins still go through the CSSOM.
+let historyFonts=new WeakMap(), currentFontSheets=null, lastBackgroundFonts=null;
 function queueChatStyles(){
   if(chatStylePending)return;
   chatStylePending=true;
@@ -10591,8 +11100,21 @@ function queueChatStyles(){
 }
 function rememberCardStyles(host,includeBackground=false){
   const root=host.shadowRoot;
+  const firstPaint=!host.__cardStyles;
   host.__cardStyles=Array.from(root.querySelectorAll(".chattext style")).filter(n=>!n.closest("svg"));
   host.__backgroundFonts=includeBackground ? [...root.children].filter(n=>n.localName==="style" && n.textContent.includes("@font-face")) : [];
+  // A new plain history row can only consume existing global styles. It
+  // cannot change CSS on its siblings. Real stylesheet insertions/removals,
+  // pending font hydration and plugin mutations still trigger a full sync.
+  if(firstPaint && performanceMode.high && !plugins.running.size &&
+     STATE.chatMessages.length>=24 && host.classList.contains("risu-msg-body") &&
+     !host.__cardStyles.length && !chatStylePending &&
+     (!includeBackground || (host.__sheets?.length && host.__sheets.every(s=>currentFontSheets?.has(s))) ||
+      (lastBackgroundFonts && host.__backgroundFonts.length===lastBackgroundFonts.length &&
+       host.__backgroundFonts.every((node,i)=>lastBackgroundFonts[i]===node.textContent)))){
+    if(activeMessageSheets.size)projectChatSheets(host,[...activeMessageSheets.values()]);
+    return;
+  }
   queueChatStyles();
 }
 function syncChatStyles(){
@@ -10601,32 +11123,53 @@ function syncChatStyles(){
   const bg=document.getElementById("risuBackgroundDomHost");
   if(bg?.shadowRoot?.firstChild)hosts.unshift(bg);
   const ordered=new Map(),fonts=new Set(),local=new Map();
-  function collectFonts(rules){
+  function collectFonts(rules,target=fonts){
     for(const rule of rules||[]){
-      if(rule.type===CSSRule.FONT_FACE_RULE)fonts.add(rule.cssText);
-      else if(rule.cssRules)collectFonts(rule.cssRules);
+      if(rule.type===CSSRule.FONT_FACE_RULE)target.add(rule.cssText);
+      else if(rule.cssRules)collectFonts(rule.cssRules,target);
     }
+  }
+  const reuseFonts=performanceMode.high && !plugins.running.size && hosts.length>=24;
+  currentFontSheets=reuseFonts ? new WeakSet() : null;
+  lastBackgroundFonts=null;
+  if(plugins.running.size)historyFonts=new WeakMap();
+  function sharedFonts(sheet){
+    if(!reuseFonts)return collectFonts(sheet.cssRules);
+    currentFontSheets.add(sheet);
+    let parsed=historyFonts.get(sheet);
+    if(!parsed){
+      parsed=new Set();
+      collectFonts(sheet.cssRules,parsed);
+      historyFonts.set(sheet,parsed);
+    }
+    for(const font of parsed)fonts.add(font);
   }
   const seenFonts=new Set();
   // A style-only BackgroundDom hook has no interactive surface. Share its
   // resulting sheets with the chat roots without creating a phantom HUD.
   for(const entry of bg?.__hookSheets||[]){
     ordered.set(entry.media+"\u0000"+entry.css,entry);
-    if(entry.sheet)collectFonts(entry.sheet.cssRules);
+    if(entry.sheet)sharedFonts(entry.sheet);
   }
-  function collect(nodes){
+  function collect(nodes,background=false){
     for(const n of nodes||[]){
       if(!n.isConnected || !n.textContent.includes("@font-face") || seenFonts.has(n.textContent))continue;
       seenFonts.add(n.textContent);
-      collectFonts(n.sheet?.cssRules);
+      // The cloned background sheet is recreated by the browser when
+      // deferred URLs are filled. Its new identity invalidates the cache.
+      if(background && reuseFonts && n.sheet)sharedFonts(n.sheet);
+      else collectFonts(n.sheet?.cssRules);
     }
   }
   for(const host of hosts){
-    collect(host.__backgroundFonts);
+    collect(host.__backgroundFonts,true);
+    if(reuseFonts && host.__backgroundFonts?.length && host.__backgroundFonts.every(n=>n.sheet && n.isConnected)){
+      lastBackgroundFonts=host.__backgroundFonts.map(n=>n.textContent);
+    }
     collect(host.__cardStyles);
     for(const sheet of host.__sheets||[])if(!seenFonts.has(sheet)){
       seenFonts.add(sheet);
-      collectFonts(sheet.cssRules);
+      sharedFonts(sheet);
     }
     for(const node of host.__cardStyles||[]){
       if(!node.isConnected || !node.sheet || node.sheet.disabled || !node.textContent.trim())continue;
@@ -10650,14 +11193,25 @@ function syncChatStyles(){
   activeMessageSheets=ordered;
   const all=[...ordered.values()];
   for(const host of hosts){
-    const root=host.shadowRoot,prev=host.__projected;
     // An ordered prefix is already applied by the source nodes. In
     // particular, don't duplicate the whole sheet (including @imports)
     // in the common single-provider case. Preserve the global cascade
     // when a host's own styles appear later in the sequence.
     const own=local.get(host);
     const list=own && own.every((e,i)=>all[i]===e) ? all.slice(own.length) : all;
-    if(prev?.parent===root.firstChild && prev.list.length===list.length && list.every((e,i)=>prev.list[i]===e))continue;
+    projectChatSheets(host,list);
+  }
+  // Shadow-root @font-face is not available in all engines. Publish only
+  // parsed font-face rules, never arbitrary selectors or HTML, to the page.
+  const text=Array.from(fonts).join("\n");
+  if(text){
+    if(!chatFontStyle)chatFontStyle=document.head.appendChild(document.createElement("style"));
+    if(chatFontStyle.textContent!==text)chatFontStyle.textContent=text;
+  }else if(chatFontStyle){chatFontStyle.remove();chatFontStyle=null;}
+}
+function projectChatSheets(host,list){
+    const root=host.shadowRoot,prev=host.__projected;
+    if(prev?.parent===root.firstChild && prev.list.length===list.length && list.every((e,i)=>prev.list[i]===e))return;
     const adopt=list.every(e=>e.sheet);
     if(prev?.adopt && prev.list.length){
       root.adoptedStyleSheets=root.adoptedStyleSheets.filter(s=>!prev.list.some(e=>e.sheet===s));
@@ -10676,14 +11230,6 @@ function syncChatStyles(){
       }
     }
     host.__projected={list,parent:root.firstChild,adopt,nodes};
-  }
-  // Shadow-root @font-face is not available in all engines. Publish only
-  // parsed font-face rules, never arbitrary selectors or HTML, to the page.
-  const text=Array.from(fonts).join("\n");
-  if(text){
-    if(!chatFontStyle)chatFontStyle=document.head.appendChild(document.createElement("style"));
-    if(chatFontStyle.textContent!==text)chatFontStyle.textContent=text;
-  }else if(chatFontStyle){chatFontStyle.remove();chatFontStyle=null;}
 }
 
 function takeThoughtBlocks(input,accept){
@@ -10750,12 +11296,11 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
   if(washer)text=unwrapUi(cleanEnvelope(text));
 
   // 2B. Live CBS pass #1 (evaluates {{#if {{getvar::...}}}}, {{#when}}, {{button::...}}, {{raw::...}}, {{user}}, {{char}} LIVE!)
-  if (!opts.user && text.includes("{{")) {
-    text = evalCBS(text, ctx);
-  }
-
-  // Gather active scripts from Character Card + Enabled Extra Modules
   const activeScripts = opts.rules || renderRules();
+  const displayCtx=!washer && rawConsumers.has(activeScripts) ? {...ctx,deferRaw:true} : ctx;
+  if (!opts.user && text.includes("{{")) {
+    text = evalCBS(text, displayCtx);
+  }
   const memo = opts.retain && !isFirstMes ? (outEl.__regex ||= {}) : null;
 
   // Only the standalone washer needs to simulate a fresh response. Reapplying
@@ -10812,7 +11357,7 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
   // 5. Run RisuAI editdisplay Pipeline Helper
   // NOTE: Real RisuAI runs Lua listenEdit('editDisplay') BEFORE editdisplay regexes!
   // (e.g., Exit 8 Lua replaces "■" with the full EXIT 8 ARCHIVE floating UI before regex "■"->"" strips fallback!)
-  const runEditDisplayRegexes = input=>applyMessageRules(memo,activeScripts,"editdisplay",input,ctx);
+  const runEditDisplayRegexes = input=>applyMessageRules(memo,activeScripts,"editdisplay",input,displayCtx);
   const preRegexText = opts.user ? String(raw||"") : text;
   const generation=luaCalls;
   const hasHook=!opts.skipLuaDisplay && streamStatus!=="sending" && streamStatus!=="thinking" &&
@@ -10822,8 +11367,9 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
   const staged=hasHook && msgIdx>=0 && (isFirstMes || opts.user) &&
     (plugins.has("script:display") || (STATE.aisOpts.enableLuaEngine && getAllActiveTriggers().some(
       t=>t._src!=="base_mod" && t.effect?.some(e=>e?.type==="triggerlua" && e.code))));
-  const displayPass=input=>runEditDisplayRegexes(input.includes("{{")?evalCBS(input,ctx):input);
-  const syncRx = staged ? null : opts.user ? displayPass(preRegexText) : runEditDisplayRegexes(preRegexText);
+  const displayPass=input=>runEditDisplayRegexes(input.includes("{{")?evalCBS(input,displayCtx):input);
+  const recheck=opts.recheck && !staged && !outEl.__changedByHook;
+  const syncRx = staged || recheck ? null : opts.user ? displayPass(preRegexText) : runEditDisplayRegexes(preRegexText);
   cardRxFixes += syncRx?.hits||0;
   const postRegexSnapshot = syncRx?.text;
 
@@ -10919,8 +11465,19 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
     const plain=opts.user && displayStr===preRegexText;
     ctx.requestPanels=!opts.user && displayStr!==preRegexText && /\[Request[ \t]+/i.test(preRegexText);
     const saved=opts.retain && outEl.__markup,quotes=STATE.uiOpts?.quoteColor;
-    const hit=saved && saved.revision===assetRevision && saved.input===input &&
-      saved.plain===plain && saved.quotes===quotes && saved.assets===renderAssets && saved.panels===ctx.requestPanels;
+    const compatible=saved && saved.revision===assetRevision && saved.plain===plain &&
+      saved.quotes===quotes && saved.assets===renderAssets && saved.panels===ctx.requestPanels;
+    // The lazy loader already replaced these markers in the live shadow.
+    // Require exact equality after URL resolution, never a hash or row ID.
+    if(compatible && performanceMode.high && saved.input!==input &&
+       saved.input.includes("risu-lazy://") && ASSET_INDEX?.resolved.size){
+      const resolved=str=>str.replace(/risu-lazy:\/\/[^'")\s<>]+/g,url=>currentAssetUrl(ASSET_INDEX,url));
+      if(resolved(saved.input)===input){
+        saved.input=input;
+        saved.content=resolved(saved.content);
+      }
+    }
+    const hit=compatible && saved.input===input;
     function formatted(){
       if(hit)return saved.content;
       const content=formatMarkup(input,plain);
@@ -10928,7 +11485,7 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
         ? {revision:assetRevision,input,plain,quotes,assets:renderAssets,panels:ctx.requestPanels,content} : null;
       return content;
     }
-    const batch=opts.batchMount && !outEl.__paint && !plugins.running.size;
+    const batch=opts.batchMount && !outEl.__paint && !plugins.running.size && performanceMode.high;
     // Run dynamic CBS, CSS and control markup in message order. Plain prose
     // and generated images can wait for their own DOM batch for Markdown.
     const later=batch && !hit && !/\{\{|<(?!img\b)/i.test(input);
@@ -10947,6 +11504,9 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
       });
       return content;
     }
+    // A mode change or plugin activation can turn a queued provisional
+    // mount into an immediate final one without changing the row revision.
+    if(opts.batchMount)historyWork.cancelPaint(outEl);
     return mount(content,styles);
   };
 
@@ -11049,8 +11609,13 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
       .risu-bg { display: block; width: 100%; max-height: 220px; object-fit: cover; margin: 8px 0; opacity: 0.9; }
     `;
 
+    // Consecutive user/model rows can alternate between two different
+    // stylesheets. Prefer the already-adopted set on an exact CSS match.
     const sheets=opts.retain && !isFirstMes && !/<(?:style|link)\b/i.test(content)
-      ? shareableStyleSheets(bgHtmlEval) : null;
+      ? performanceMode.high && !plugins.running.size && outEl.__sheets && outEl.__paint?.shared &&
+        outEl.__paint.revision===assetRevision && outEl.__paint.styles===bgHtmlEval
+        ? outEl.__sheets : shareableStyleSheets(bgHtmlEval)
+      : null;
     if(opts.retain) {
       const prev=outEl.__paint;
       // Hydration already updated the actual DOM. A marker changing to its
@@ -11089,7 +11654,8 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
     const message=`<div class="chattext markld">${thoughtsHtml}${content}</div>`;
     const chatId=risuIdx<0 ? "" : String(STATE.chatMessages[msgIdx]?.id ?? "");
     const row=msgIdx<0 ? message : `<div class="risu-chat" data-chat-index="${risuIdx}" data-chat-id="${escAttr(chatId)}">${message}</div>`;
-    const markup=`<style>${shadowCss}</style>${sheets||cloneCSS?"":bgHtmlEval}${row}`;
+    const background=sheets ? nativeFontImports.get(sheets)||"" : cloneCSS ? "" : bgHtmlEval;
+    const markup=`<style>${shadowCss}</style>${background}${row}`;
     assetHits+=mountCardMarkup(root,markup,renderAssets,cloneCSS ? bgHtmlEval : "");
     restoreToggles(outEl.shadowRoot,prevMsgInputs);
     mirrorXRisuClasses(outEl.shadowRoot);
@@ -11103,6 +11669,13 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
   // row. Never cache the hook itself: it may read another message or a variable.
   const deferPreview=opts.retain && hasHook && outEl.__changedByHook && outEl.__paint &&
     outEl.__paint.revision===assetRevision && outEl.__source===raw;
+  // Never postpone the first/last rows, user controls, dynamic CBS or
+  // active edits. Submit every Lua hook in the original order, even if a
+  // row is never scrolled into view. Always mount its final result.
+  const waitForHook=opts.restoring && hasHook && opts.batchMount && !staged && !outEl.__paint &&
+    streamStatus==="done" && !/\{\{|<(?!img\b)/i.test(postRegexSnapshot) &&
+    typeof IntersectionObserver==="function";
+  if(outEl.__luaRenderRev)historyWork.cancelPreview(outEl);
   const rev=outEl.__luaRenderRev=(outEl.__luaRenderRev||0)+1;
   outEl.__source=opts.retain ? raw : null;
   if(!deferPreview)outEl.__changedByHook=false;
@@ -11110,26 +11683,46 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
     const root=outEl.attachShadow({mode:"open"});
     root.textContent="카드 준비 중…";
   }
-  const finalHtml = staged ? "" : deferPreview ? postRegexSnapshot : finalizeAndMount(postRegexSnapshot);
+  const finalHtml = staged || recheck ? "" : deferPreview || waitForHook ? postRegexSnapshot : finalizeAndMount(postRegexSnapshot);
   const blobImgCount = (finalHtml.match(/blob:/g) || []).length;
   const totalAssetsRendered = Math.max(assetHits, blobImgCount);
 
   // Async Lua listenEdit('editDisplay') pass (EXACT RisuAI order: Lua editDisplay on PRE-REGEX text -> editdisplay regexes -> CBS -> mount!)
+  // Old, complete rows keep their current contents while the display pass
+  // revalidates them. Submit all hooks in source order, never queue actions.
+  function refreshPrevious(source){
+    const message=opts.recheck;
+    historyWork.enqueue(outEl,()=>{
+      if(generation!==luaCalls || rev!==outEl.__luaRenderRev ||
+         STATE.chatMessages[msgIdx]!==message || message?.raw!==raw || message.showRaw)return;
+      const changed=source!==preRegexText;
+      outEl.__changedByHook=changed;
+      finalizeAndMount((changed?displayPass(source):runEditDisplayRegexes(source)).text);
+    });
+  }
+  if(recheck && !hasHook)refreshPrevious(preRegexText);
   if (hasHook) {
     const current=()=>generation===luaCalls && outEl.__luaRenderRev===rev && (msgIdx<0 || outEl.isConnected);
+    if(waitForHook)historyWork.preview(outEl,()=>{
+      if(current() && STATE.chatMessages[msgIdx]?.raw===raw)finalizeAndMount(postRegexSnapshot);
+    });
     runLuaEditDisplay(preRegexText, { index: risuIdx, isFirstMes,role:opts.user?"user":"char" },ctx.triggerId).then(s=>current()?plugins.pipe("script:display",s):s).then(luaOut => {
       if(!current())return;
+      if(waitForHook)historyWork.cancelPreview(outEl);
       if(staged && luaBootFailure)return showLuaFailure(outEl);
       const source=typeof luaOut==="string"?luaOut:preRegexText;
+      if(recheck)return refreshPrevious(source);
       const afterLuaRx=source!==preRegexText || (staged && opts.user) ? displayPass(source).text :
         staged ? runEditDisplayRegexes(preRegexText).text : postRegexSnapshot;
       outEl.__changedByHook=afterLuaRx!==postRegexSnapshot;
-      if (staged || deferPreview || outEl.__changedByHook) finalizeAndMount(afterLuaRx);
+      if (staged || deferPreview || waitForHook || outEl.__changedByHook) finalizeAndMount(afterLuaRx);
     }).catch(error => {
       if(!current())return;
+      if(waitForHook)historyWork.cancelPreview(outEl);
       console.warn("[RisuDisplay] display hook",error);
-      if(staged)showLuaFailure(outEl);
-      else if(deferPreview)finalizeAndMount(postRegexSnapshot);
+      if(recheck)refreshPrevious(preRegexText);
+      else if(staged)showLuaFailure(outEl);
+      else if(deferPreview || waitForHook)finalizeAndMount(postRegexSnapshot);
     });
   }
 
@@ -11447,7 +12040,13 @@ let bridgeHb = null;
 let activeStreamReqId = null;
 let bridgeViaEvent = false;
 let bridgeViaParent = false;
+let viewerPerformanceToken="";
+function reportViewerPerformance(){
+  if(bridgeViaParent && viewerPerformanceToken)
+    sendBridgeMsg("viewer_performance",{token:viewerPerformanceToken,high:performanceMode.high});
+}
 let ackWatchTimer = null;
+let bridgeDeadline = null, pendingSystemPush = null, pendingPull = null;
 
 function getBridgeApi() {
   return window.__SOAKMA_GM_BRIDGE__ || null;
@@ -11491,17 +12090,23 @@ function initBridgeClient() {
           sendCommand: (c) => sendBridgeMsg("cmd", c),
         };
       }
+      if(msg.type==="performance_query"){
+        viewerPerformanceToken=typeof msg.payload?.token==="string" ? msg.payload.token.slice(0,64) : "";
+        reportViewerPerformance();
+        return;
+      }
       if (msg.type === "aux_state") {receiveTaskTab(msg.payload);return;}
       if (msg.type === "ready") {
         configureTaskTabs(msg.payload?.capabilities);
         if (msg.payload && msg.payload.capabilities && msg.payload.capabilities.httpRequest) bridgeSupportsHttpRequest = true;
         if (msg.payload && msg.payload.hb) bridgeHb = msg.payload.hb;
+        if (msg.payload?.reconnected && (activeStreamReqId || pendingPull || pendingSystemPush)) sendBridgeMsg("sync_latest",{});
       } else if (msg.type === "hb") bridgeHb = msg.payload;
       else if (msg.type === "stream") handleIncomingBridgeStream(msg.payload);
       else if (msg.type === "http_result") handleIncomingBridgeHttpResult(msg.payload);
       updateBridgeStatusUI();
     });
-    try { window.parent.postMessage({ __soakmaBridge: true, dir: "to-ais", type: "hello", payload:{viewerVersion:"1.13.1"} }, "*"); } catch {}
+    try { window.parent.postMessage({ __soakmaBridge: true, dir: "to-ais", type: "hello", payload:{viewerVersion:"1.14.2"} }, "*"); } catch {}
   }
 
   // 1. CustomEvent transport (100% MV3 / Mobile Edge / Firefox safe!)
@@ -11577,7 +12182,6 @@ function initBridgeClient() {
 // Fresh heartbeat (<25s) vs Warm background-throttled tab (<10 min, STILL SENDABLE via GM IPC!)
 function isBridgeAlive() {
   if (!BRIDGE) return false;
-  if (bridgeViaParent) return true;
   if (!bridgeHb || !bridgeHb.ts) return false;
   return (Date.now() - bridgeHb.ts) < 25000;
 }
@@ -11594,22 +12198,33 @@ function isBridgeWarm() {
 }
 
 function startAckWatchdog(reqId) {
-  clearTimeout(ackWatchTimer);
+  clearAckWatchdog();
+  // Allow the bridge's full queue window before it acknowledges a command.
+  // A response from a different task must not disarm this request's timer.
+  armBridgeDeadline(reqId, 505000);
   const bar = document.getElementById("ackWaitBar");
   if (bar) bar.style.display = "none";
-  if (bridgeViaParent) return;
   ackWatchTimer = setTimeout(() => {
     if (activeStreamReqId !== reqId) return;
     const b = document.getElementById("ackWaitBar");
     const t = document.getElementById("ackWaitText");
     if (b && t) {
-      t.textContent = "💤 안드로이드가 탭1을 일시정지했습니다 — 탭1(AIS)을 잠깐 열었다 돌아오면 대기 메시지가 자동 전송됩니다!";
+      t.textContent = "⚠️ [연결 · ack_timeout] 브릿지 수신 확인이 늦습니다. AIS를 열고 ▾ → 진단에서 재연결하세요. 실행 여부를 확인하기 전에는 다시 보내지 마세요.";
       b.style.display = "flex";
     }
   }, 4500);
 }
 
+function armBridgeDeadline(reqId,ms) {
+  clearTimeout(bridgeDeadline);
+  bridgeDeadline=setTimeout(()=>{
+    if(activeStreamReqId!==reqId)return;
+    handleIncomingBridgeStream({reqId,status:"error",error:"[연결 · response_timeout] 브릿지 응답이 없습니다. AIS에서 생성 상태를 확인한 뒤 최신 답변을 가져오세요."});
+  },ms);
+}
 function clearAckWatchdog() {
+  clearTimeout(bridgeDeadline);
+  bridgeDeadline=null;
   clearTimeout(ackWatchTimer);
   ackWatchTimer = null;
   const bar = document.getElementById("ackWaitBar");
@@ -11621,7 +12236,11 @@ function pullLatestFromAIS() {
     showToast("🔴 브릿지가 감지되지 않았습니다. 탭1에서 답변을 복사해 뷰어에 붙여넣을 수 있습니다.");
     return;
   }
-  const reqId = activeStreamReqId || ("pull_" + Date.now());
+  const reqId = "pull_" + Date.now();
+  pendingPull={reqId,stream:activeStreamReqId,messages:STATE.chatMessages};
+  setTimeout(()=>{
+    if(pendingPull?.reqId===reqId)showToast("⚠️ [최신 답변 · timeout] AIS 탭을 열고 ▾ → 진단에서 연결을 확인하세요.");
+  },10000);
   BRIDGE.sendCommand({ action: "pull_latest", reqId });
   showToast("📥 탭1(AIS)의 최신 완성 답변을 가져오는 중...");
 }
@@ -11668,7 +12287,7 @@ function updateBridgeStatusUI() {
 
   if (alive) {
     statusClass(dot, "bridge-dot " + (busy ? "busy" : "on"));
-    const modeTag = bridgeViaParent ? "1탭 무중단" : `${bridgeHb?.turns || 0}턴`;
+    const modeTag = bridgeViaParent ? "1탭" : `${bridgeHb?.turns || 0}턴`;
     label(txt, busy ? "🟡 AIS 응답 생성 중..." : "🟢 AIS 연결됨");
     label(sub, `${bridgeHb?.model || "Google AI Studio"} · ${modeTag}`);
     label(compact, busy ? "생성중..." : (bridgeViaParent ? "1탭 ON" : `AIS · ${bridgeHb?.turns || 0}턴`));
@@ -11677,10 +12296,10 @@ function updateBridgeStatusUI() {
     label(guideBadge, "🟢 연결됨", "badge badge-ais");
   } else if (hasExt && warm) {
     statusClass(dot, "bridge-dot busy");
-    label(txt, "🟡 AIS 절전대기 (전송 시 자동깨움)");
-    label(sub, "모바일 절전 중에도 전송 버튼을 누르면 자동 배달됩니다");
+    label(txt, "🟡 AIS 연결 확인 대기");
+    label(sub, "AIS 탭을 열고 ▾ → 진단에서 재연결하세요.");
     label(compact, "AIS 대기");
-    label(qmSum, "🟡 AIS 절전대기 (전송 시 자동깨움)");
+    label(qmSum, "🟡 AIS 연결 확인 대기 · ▾ → 진단");
     if (banner) banner.style.display = "none";
     label(guideBadge, "🟡 절전대기", "badge badge-warn");
   } else if (hasExt) {
@@ -11802,11 +12421,15 @@ function pushSystemToAIS() {
   compileForAIS();
   if (!canSendToBridge()) {
     copySystemPrompt();
-    markSystemPushedNow();
     showToast("🔴 브릿지 미감지 — System Instructions를 클립보드에 복사했습니다!");
     return;
   }
-  BRIDGE.sendCommand({ action: "apply_system", reqId: "sys_" + Date.now(), text: lastCompiledSystem });
+  const reqId="sys_"+Date.now();
+  pendingSystemPush={reqId,text:lastCompiledSystem,messages:STATE.chatMessages};
+  setTimeout(()=>{
+    if(pendingSystemPush?.reqId===reqId)showToast("⚠️ [시스템 지침 · timeout] 적용을 확인하지 못했습니다. AIS에서 지침 창과 연결을 확인하세요.");
+  },22000);
+  BRIDGE.sendCommand({ action: "apply_system", reqId, text: lastCompiledSystem });
   showToast("📤 탭1(AIS) System Instructions에 자동 주입 요청됨!");
 }
 
@@ -12675,6 +13298,10 @@ function closeStudioDrawer() {
   updateFirstMesSyncUI();
 }
 function switchStudioTab(tabId) {
+  if(tabId==="tab-char"){
+    const list=document.getElementById("lorebookList");
+    if(list.__deferred)fillLoreList(list,STATE.charCard);
+  }
   document.querySelectorAll("#risuStudioDrawer .tab-panel").forEach(p => p.classList.toggle("active", p.id === tabId));
   document.querySelectorAll("#risuStudioDrawer .risu-dtab").forEach(b => b.classList.toggle("active", b.dataset.stab === tabId));
   const sc = document.getElementById("risuStudioScroll");
@@ -12689,6 +13316,7 @@ function scrollChatTo(top) {
   pendingChatJump?.abort();
   pendingChatJump=null;
   if(typeof top==="function"){
+    historyWork.flushPreviews();
     if(historyWork.pending){
       // A placeholder is shorter than its final card. Recalculate only
       // explicit jumps, and never override a newer gesture or room change.
@@ -13217,6 +13845,10 @@ function renderChatStream(plan) {
   if(!onlyRows)wrap.__headerContext=headerContext;
   const defaults=contextDefaults(), rules=renderRules();
   const batch=performanceMode.high && msgs.length>=24 && !plugins.running.size && !onlyRows;
+  // An inject/emotion action can change the model or avatar during the
+  // synchronous pass. Leave such cards, live plugins and manual edits alone.
+  const verifyHistory=batch && plan?.turn && sameContext && !hasStateTrigger("display") &&
+    !rules.some(r=>r.type==="editdisplay" && (r.meta.actions.has("inject") || /^@@(?:emo |inject)/.test(r.out)));
   msgs.forEach((m,idx)=>{
     if(onlyRows && (editingMsgIdx===idx || !onlyRows.has(toRisuChatIndex(idx,m.isFirstMes))))return;
     const isLastAi = m.role === "model" && !m.isFirstMes && idx === msgs.length - 1;
@@ -13272,12 +13904,17 @@ function renderChatStream(plan) {
       const raw=String(m.raw||"");
       const visible=raw.replace(/\n*\[(?:ANOMALY|ENTITY_ADD|ANOMALY_ADD|SUCCESS):[^\]]+\]/g,"").trim()||raw;
       renderRisuIntoShadow(body,raw,{
+        batchMount:batch && idx>1 && idx<msgs.length-2 && !body.__paint && !m.isFirstMes,
         retain,defaults,rules,triggerId,user:true,plainUser:visible,msgIdx:idx,
         savedToggles:savedToggles.get(String(m.id)),stripThoughts:false,fixCliche:false,renderAssets:true
       });
     } else {
       renderRisuIntoShadow(body, m.raw || "", {
         triggerId,
+        restoring:plan?.restoring && idx>3 && idx<msgs.length-4,
+        recheck:verifyHistory && reuse && idx>1 && idx<msgs.length-4 && !m.isFirstMes &&
+          (!m.status || m.status==="done") && body.__paint?.revision===assetRevision && body.__source===m.raw &&
+          !body.shadowRoot?.activeElement && m,
         batchMount:batch && idx>1 && idx<msgs.length-2 && !body.__paint && !m.isFirstMes,
         retain,
         defaults,
@@ -13861,7 +14498,7 @@ async function prepareUserTurn(userText, opts, checkpoint) {
   if(!(await checkpoint()) || !STATE.chatMessages.includes(aiMsg))return;
   // A fast response may already have mounted both new rows.
   const tail=document.getElementById("chatStream")?.lastElementChild;
-  if(tail?.dataset.msgId!==aiMsg.id)renderChatStream();
+  if(tail?.dataset.msgId!==aiMsg.id)renderChatStream(performanceMode.high?{turn:true}:undefined);
   risuScrollNav("bottom");
 }
 
@@ -13894,6 +14531,7 @@ function onChatSendOrStop() {
 // while onOutput runs, and finish state writes before preparing the next turn.
 let outputInFlight=null;
 let lastReceivedAnswer=null;
+const receivedManualPushes=new Set();
 function finishModelReply(msg){
   const submitted=msg.raw;
   lastReceivedAnswer={msg,submitted};
@@ -13933,7 +14571,7 @@ function finishModelReply(msg){
       if(out.mutated){
         saveState();
         compileForAIS(true);
-        if(await checkpoint() && current())renderChatStream();
+        if(await checkpoint() && current())renderChatStream(performanceMode.high?{turn:true}:undefined);
       }
     }catch(e){
       if(current()){
@@ -13960,21 +14598,38 @@ function finishModelReply(msg){
 
 function handleIncomingBridgeStream(data) {
   if (!data) return;
-  // Any response from Tab 1 proves Tab 1 woke up and received our command!
-  clearAckWatchdog();
   if (bridgeHb) bridgeHb.ts = Date.now();
-
-  if (data.status === "system_applied") {
+  if(data.status==="stop_error"){showToast("⚠️ "+(data.error||"AIS의 중지 상태를 확인하세요."));return;}
+  if(data.status==="system_applied" || data.status==="system_need_open"){
+    if(!pendingSystemPush || data.reqId!==pendingSystemPush.reqId)return;
+    const pending=pendingSystemPush;
+    pendingSystemPush=null;
+    if(pending.messages!==STATE.chatMessages || pending.text!==lastCompiledSystem){
+      showToast("⚠️ 지침 요청 후 채팅이나 설정이 바뀌었습니다. 현재 지침을 확인하세요.");return;
+    }
+    if(data.status==="system_need_open"){
+      copyText(pending.text,"📋 지침 복사 · "+(data.error||"AIS에서 시스템 지침을 열고 붙여넣으세요."));
+      return;
+    }
     markSystemPushedNow();
     showToast("✅ 탭1(AIS) System Instructions 자동 적용 완료!");
     return;
   }
-  if (data.status === "system_need_open") {
-    copyText(lastCompiledSystem, "📋 탭1의 System 창이 접혀있어 클립보드에 자동 복사했습니다! 탭1 상단 System Instructions를 열어 붙여넣어 주세요.");
-    return;
-  }
   // Manual Pull-Latest Answer from Tab 1!
   if (data.status === "pull_result") {
+    if(pendingPull && data.reqId===pendingPull.reqId){
+      const pending=pendingPull;
+      pendingPull=null;
+      if(pending.messages!==STATE.chatMessages || pending.stream!==activeStreamReqId){
+        showToast("⚠️ 채팅 상태가 바뀌었습니다. 원래 채팅에서 답변을 다시 가져오세요.");return;
+      }
+    }else{
+      if(!String(data.reqId||"").startsWith("push_") || receivedManualPushes.has(data.reqId))return;
+      receivedManualPushes.add(data.reqId);
+      if(receivedManualPushes.size>32)receivedManualPushes.delete(receivedManualPushes.values().next().value);
+      if(activeStreamReqId || data.error)return;
+    }
+    if(data.error){showToast("⚠️ "+data.error);return;}
     const ans = String(data.answer || "").trim();
     if (!ans) { showToast("ℹ️ 탭1(AIS)에 아직 완성된 답변이 없습니다."); return; }
     let target = (STATE.chatMessages || []).find(m => m.reqId && m.reqId === activeStreamReqId);
@@ -13996,6 +14651,7 @@ function handleIncomingBridgeStream(data) {
       target={id:"pull_"+Date.now(),role:"model",raw:ans,thought:data.thought||"",status:"done",ts:Date.now()};
       STATE.chatMessages.push(target);
     }
+    clearAckWatchdog();
     activeStreamReqId = null;
     saveState();
     renderChatStream();
@@ -14005,6 +14661,11 @@ function handleIncomingBridgeStream(data) {
     return;
   }
 
+  if(activeStreamReqId && data.reqId===activeStreamReqId){
+    const waiting=ackWatchTimer!==null;
+    if(["done","error","attention","rerun_fallback"].includes(data.status))clearAckWatchdog();
+    else if(waiting){clearAckWatchdog();armBridgeDeadline(data.reqId,320000);}
+  }
   // Handle Impersonate (User draft) streaming right into chatInput!
   if (activeImpersonateReqId && data.reqId === activeImpersonateReqId) {
     if (data.answer) {
@@ -14016,11 +14677,13 @@ function handleIncomingBridgeStream(data) {
       if (activeStreamReqId === data.reqId) activeStreamReqId = null;
       updateBridgeStatusUI();
       if (data.status === "done") showToast("🎭 유저 대사 대필이 입력창에 채워졌습니다!");
+      else showToast("⚠️ "+(data.error||"대필 요청을 확인하세요."));
     }
     return;
   }
-  if (data.status === "rerun_fallback") {
-    showToast("⚠️ AIS 모바일에서 Rerun 버튼을 찾지 못해 이전 버전으로 복구합니다. (탭1에서 직접 다시 실행 가능)");
+  if (data.status === "rerun_fallback" || (["error","attention"].includes(data.status) && String(data.reqId||"").startsWith("rr_"))) {
+    if(data.reqId!==activeStreamReqId)return;
+    showToast("⚠️ "+(data.error||"재생성 확인 실패")+" · 이전 답변으로 복구합니다.");
     const msg = (STATE.chatMessages || []).find(m => m.reqId && m.reqId === data.reqId);
     if (msg && Array.isArray(msg.swipes) && msg.swipes.length > 1) {
       msg.swipes.pop();
@@ -16284,6 +16947,10 @@ function initPcDesktopHelpers() {
     dropOv.classList.remove("show");
     const dropped = Array.from(e.dataTransfer.files || []);
     if (!dropped.length) return;
+    if(document.body.inert){
+      await viewerReady;
+      if(document.body.inert || storageMode!=="ready")return;
+    }
     const modFiles = dropped.filter(f => /\.(risum|module\.charx)$/i.test(f.name));
     const cardFiles = dropped.filter(f => !/\.(risum|module\.charx)$/i.test(f.name));
     if (cardFiles.length) await handleCharCardUpload([cardFiles[0]]);
@@ -16352,7 +17019,12 @@ const mobileViewer=(()=>{
   function requestRefresh(){
     if(!frame && (narrow.matches || layout || focus || edge || lastSize))frame=requestAnimationFrame(refresh);
   }
+  let historyTimer=0, firstMount=0;
   function schedule(){
+    if(historyTimer){
+      clearTimeout(historyTimer);
+      historyTimer=firstMount=0;
+    }
     panelDirty=true;
     requestRefresh();
   }
@@ -16360,6 +17032,31 @@ const mobileViewer=(()=>{
     if(narrow.matches && markup.includes("aria-expanded")){
       for(const el of tree.querySelectorAll('button[aria-expanded="false"],[role=button][aria-expanded="false"]'))
         launchers.add(el);
+    }
+    // A restore can insert several hundred message roots in different
+    // animation frames. A hit test after each forces style and layout for
+    // the whole page. Coalesce only background message paints, never taps,
+    // the global HUD, an open overlay, or a change to the visible controls.
+    const host=tree.host;
+    const index=host?.parentElement?.__index;
+    const interior=index>2 && index<STATE.chatMessages.length-3;
+    if(narrow.matches && performanceMode.high && STATE.chatMessages.length>=24 &&
+       !layout && !focus && shield.hidden && host?.classList.contains("risu-msg-body") &&
+       !plugins.running.size && (historyWork.pending || luaCalls.size || interior) &&
+       !tree.querySelector((interior?'':controls+',')+'dialog,[popover],[role=dialog],[aria-modal=true],details[open],[aria-expanded]')){
+      const now=performance.now();
+      if(!historyTimer)firstMount=now;
+      else clearTimeout(historyTimer);
+      // A slow background tab can take several frames between two rows.
+      // Wait through that pause without reading layout. A real control or
+      // HUD edit calls schedule() immediately and cancels this timer.
+      function flush(){
+        if((historyWork.pending || luaCalls.size) && performance.now()-firstMount<480){
+          historyTimer=setTimeout(flush,72);
+        }else schedule();
+      }
+      historyTimer=setTimeout(flush,Math.max(0,Math.min(72,firstMount+480-now)));
+      return;
     }
     schedule();
   }
@@ -21218,7 +21915,10 @@ const viewerReady = (async function init(allowEmpty=false) {
     // Resolve the manifests before the first render. Plugin startup below will
     // refresh the chat itself if it installs display hooks.
     if(!storageBridgeReady){initBridgeClient();storageBridgeReady=true;}
-    await loadAssetsFromIDB();
+    const longRestore=fast && STATE.chatMessages.length>=24;
+    // Let the first real hook load Wasmoon. Eager startup competes with
+    // asset indexing and stalls the initial layout on mobile.
+    await loadAssetsFromIDB(longRestore);
     if(fast)await yieldForLoad();
     if(fast && STATE.chatMessages.length>=24)await prepareAssetIndex();
     renderCharCardUI();
@@ -21228,12 +21928,13 @@ const viewerReady = (async function init(allowEmpty=false) {
     renderToggles();
     renderSavedProfiles();
     if(fast)await yieldForLoad();
-    setStartMode(STATE.startMode || "system",false);
+    setStartMode(STATE.startMode || "system",false,longRestore);
     if(!fast || document.getElementById("tab-output").classList.contains("active"))updateTurnMatches();
     if(fast)await yieldForLoad();
-    renderChatStream();
+    renderChatStream(longRestore ? {restoring:true} : undefined);
     updateTopbarCharUI();
-    updateChatComposerPills();
+    // toggleQuickMenu computes the live lore status again when opened.
+    if(!longRestore || document.getElementById("risuQuickMenu")?.classList.contains("open"))updateChatComposerPills();
     updateFirstMesSyncUI();
     syncSystemDirtyUI();
     renderLeftDrawer();
