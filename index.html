@@ -212,6 +212,11 @@ html, body {
 .group-card.open .group-body { display: block; }
 .group-chev { transition: transform 0.2s; font-size: 12px; color: var(--text3); }
 .group-card.open .group-chev { transform: rotate(180deg); }
+.toggle-shortcuts { display:flex; flex-wrap:wrap; gap:6px; }
+.toggle-shortcuts .chip, #cardToggleJump { max-width:100%; min-height:40px; overflow-wrap:anywhere; text-align:left; }
+#cardToggleJump { margin-bottom:10px; }
+.group-header > span:first-child { min-width:0; overflow-wrap:anywhere; }
+.t-row .sw:focus-within .sw-track { outline:2px solid var(--accent); outline-offset:2px; }
 
 .t-divider { font-size: 11.5px; font-weight: 700; color: var(--text3); padding: 10px 2px 5px 2px; border-bottom: 1px dashed var(--card-border); margin-top: 4px; }
 .t-caption { font-size: 11.5px; color: var(--text2); padding: 2px 2px 6px 2px; }
@@ -1099,7 +1104,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       <div class="risu-quick-menu" id="risuQuickMenu">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;padding:0 2px;">
           <strong style="font-size:12.5px;color:var(--text);" id="qmBridgeSummary">🔴 AIS 대기중</strong>
-          <small id="qmViewerVersion" style="color:var(--text2);margin-left:auto;font-size:11px;white-space:nowrap">뷰어 v1.14.3</small>
+          <small id="qmViewerVersion" style="color:var(--text2);margin-left:auto;font-size:11px;white-space:nowrap">뷰어 v1.14.4</small>
           <button class="chip" aria-label="빠른 메뉴 닫기" style="padding:2px 8px;font-size:11px;" onclick="closeQuickMenu()">✕</button>
         </div>
         <div class="mobile-shortcuts">
@@ -1222,6 +1227,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
 
   <!-- ==================== TAB 1: 캐릭터 (.charx / .png / .json) ==================== -->
   <section id="tab-char" class="tab-panel active">
+    <button type="button" id="cardToggleJump" class="chip accent" hidden onclick="openToggleSource('char')"></button>
     <div class="card">
       <div class="card-title">
         <span>📥 리스AI 캐릭터 카드 불러오기</span>
@@ -1367,6 +1373,10 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
 
   <!-- ==================== TAB 2: 소악마 토글 ==================== -->
   <section id="tab-toggles" class="tab-panel">
+    <div id="toggleLinks" class="card" hidden>
+      <div class="card-title">현재 캐릭터 · 모듈 전용 토글</div>
+      <div class="toggle-shortcuts"></div>
+    </div>
     <div class="card">
       <div class="card-title">
         <span>⚡ 원클릭 AIS 추천 세팅</span>
@@ -1423,7 +1433,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
     </div>
 
     <div class="search-bar">
-      <input type="search" class="search-input" id="toggleSearch" placeholder="🔍 토글 검색 (문체, 사칭, 장르, 길이, 추론...)" oninput="renderToggles()">
+      <input type="search" class="search-input" id="toggleSearch" placeholder="🔍 토글 · 그룹 · 캐릭터 · 모듈 검색" oninput="renderToggles()">
       <button class="filter-btn" id="activeOnlyBtn" onclick="toggleActiveFilter()">켜진것만</button>
     </div>
 
@@ -1544,7 +1554,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       </select>
 
       <div id="auxTabPanel" hidden>
-        <div class="card-desc">브릿지 v1.14.3 이상을 권장합니다. 보조 지침은 전용 탭의 System Instructions에 넣고 매번 빈 대화에서 실행합니다. 메인과 사용 한도를 공유할 수 있습니다.</div>
+        <div class="card-desc">브릿지 v1.14.4 이상을 권장합니다. 보조 지침은 전용 탭의 System Instructions에 넣고 매번 빈 대화에서 실행합니다. 메인과 사용 한도를 공유할 수 있습니다.</div>
         <div class="btn-row">
           <button type="button" class="btn btn-primary" id="auxTabOpen" onclick="auxTab.open()">보조 탭 열기</button>
           <button type="button" class="chip" id="auxWindowOpen" onclick="auxTab.open(true)">별도 창으로 열기</button>
@@ -3350,6 +3360,14 @@ async function loadAssetsFromIDB(cooperative=false) {
 // Share reads across overlapping requests from chat, plugins and galleries.
 // A fresh manifest has new metadata objects even when it reuses a storage key.
 const LAZY_INFLIGHT = new Map();
+function lazyAssetMarker(key){
+  // encodeURIComponent leaves apostrophes and parentheses intact. They
+  // terminate quoted HTML attributes or CSS url() before the IDB read.
+  // Encode the transient reference only. The stored key remains verbatim.
+  const token=encodeURIComponent(key);
+  return "risu-lazy://"+(/['()]/.test(token)
+    ? token.replace(/['()]/g,c=>"%"+c.charCodeAt(0).toString(16)) : token);
+}
 async function hydrateLazyIdbKeys(idbKeys) {
   const requested=new Map(), pending=new Set(), batch=[];
   const loaded=meta=>meta.scope==="char" ? RUNTIME_ASSETS.map.get(meta.name)
@@ -3400,7 +3418,7 @@ async function readLazyAssetBatch(batch) {
       meta.item.url=url;
       // Keep alias priority stable without rebuilding all packs on each read.
       if (ASSET_INDEX) {
-        const marker="risu-lazy://"+encodeURIComponent(key);
+        const marker=lazyAssetMarker(key);
         ASSET_INDEX.resolved.set(marker,url);
         if(ASSET_INDEX.videos.has(marker))ASSET_INDEX.videos.add(url);
       }
@@ -3499,7 +3517,7 @@ function* buildAssetIndex(cooperative){
       choices.push(url);
     };
     if(lazy)for(const [k,key] of lazy){
-      add(k,loaded?.get(k)||"risu-lazy://"+encodeURIComponent(key));
+      add(k,loaded?.get(k)||lazyAssetMarker(key));
       if(cooperative && ++count%1024===0)yield;
     }
     if(loaded)for(const [k,url] of loaded)if(!lazy?.has(k)){
@@ -5356,14 +5374,15 @@ function rebuildToggleGroups() {
   for (const mod of (STATE.extraModules || [])) {
     if (!mod.enabled || !mod.customModuleToggle || !mod.customModuleToggle.trim()) continue;
     const modGroups = parseToggleDefinitionsAppend(mod.customModuleToggle, `🧩 [모듈] ${mod.name}`);
-    for(const group of modGroups)group.sourceId="mod:"+mod.id;
+    for(const group of modGroups){group.sourceId="mod:"+mod.id;group.sourceName=mod.name;}
     parsedGroups.push(...modGroups);
   }
   if(lastCardToggleSource) {
     const groups=parseToggleDefinitionsAppend(lastCardToggleSource, "🎭 [캐릭터] "+STATE.charCard.name);
-    for(const group of groups)group.sourceId="char";
+    for(const group of groups){group.sourceId="char";group.sourceName=STATE.charCard.name;}
     parsedGroups.push(...groups);
   }
+  renderToggleShortcuts();
 }
 
 function parseToggleDefinitionsAppend(raw, defaultTitle) {
@@ -5412,14 +5431,15 @@ function parseToggleDefinitions(raw) {
 }
 function textToggle(def) { return def.type==="text" || def.type==="textarea"; }
 function readToggleValue(key) {
-  const def=toggleSchema[key], value=STATE.toggles[key];
+  const def=toggleSchema[key];
+  // Old exports may carry the Risu global name. An explicit local "0" wins.
+  let value=STATE.toggles[key];
+  if(value===undefined && !toggleSchema["toggle_"+key])value=STATE.toggles["toggle_"+key];
   if(def)return value==null || (value==="" && !textToggle(def)) ? (textToggle(def)?"":"0") : String(value);
-  if(value!==undefined)return String(value);
-  const prefixed=STATE.toggles["toggle_"+key];
-  return prefixed===undefined ? undefined : String(prefixed);
+  return value===undefined ? undefined : String(value);
 }
 function toggleIsActive(def) {
-  const value=String(STATE.toggles[def.key] ?? "");
+  const value=readToggleValue(def.key) ?? "";
   return textToggle(def) ? !!value.trim() : !!value && value!=="0";
 }
 
@@ -5431,7 +5451,7 @@ function isTruthy(val) {
   return !Number.isNaN(n) ? n !== 0 : true;
 }
 
-function evalCalc(expr) {
+function evalCalc(expr,ctx) {
   let s = String(expr || "").trim();
   s = s.replace(/([^\s()+*]+)\s*(>=|<=|=>|=<|==|!=|=|>|<)\s*([^\s()+*]+)\s*\+\s*([^\s()+*]+)\s*(>=|<=|=>|=<|==|!=|=|>|<)\s*([^\s()+*]+)/g, "($1 $2 $3)+($4 $5 $6)");
   s = s.replace(/!\s*([^\s()!]+)\s*(>=|<=|=>|=<|==|!=|=|>|<)\s*([^\s()!+*/|&]+)/g, "!($1 $2 $3)");
@@ -5498,7 +5518,18 @@ function evalCalc(expr) {
     const t = peek();
     if (t===null) return 0;
     if (t==="(") { take(); const v=parseOr(); if (peek()===")") take(); return v; }
-    take(); return toNum(t);
+    take();
+    // RisuAI's calculator reads $chat and @global in numeric expressions.
+    // Resolve against this evaluation (including local setvar), never splice
+    // a variable's text back into the expression as executable operators.
+    if(ctx && (t[0]==="$" || t[0]==="@") && /^[$@][a-zA-Z0-9_]+$/.test(t)){
+      const key=t.slice(1);
+      const raw=t[0]==="$" ? getChatVarValue(key,ctx) :
+        ctx.gvars?.[key] ?? ctx.defaultGvar?.(key);
+      const num=Number.parseFloat(raw);
+      return Number.isNaN(num) ? 0 : num;
+    }
+    return toNum(t);
   };
   const res = parseOr();
   return Number.isInteger(res) ? String(res) : String(res);
@@ -5797,7 +5828,7 @@ function evalMacro(inner, ctx) {
   // RisuAI normalizes the matcher name, not its arguments. The last
   // argument can be a delimiter with a meaningful trailing space.
   const s = inner.trimStart();
-  if (s.startsWith("?")) return evalCalc(evalCBS(s.slice(1), ctx));
+  if (s.startsWith("?")) return evalCalc(evalCBS(s.slice(1), ctx),ctx);
   const parts = splitTopColons(s);
   const cmd = parts[0].toLowerCase().replace(/[\s_-]/g, ""), args = parts.slice(1);
   if(displayEscapes.has(cmd)){
@@ -5844,7 +5875,7 @@ function evalMacro(inner, ctx) {
       return evalCBS(body,{...ctx,fnArgs,callDepth:(ctx.callDepth||0)+1});
     }
     case "arg": return ctx.fnArgs?.[Number(args[0])] ?? "";
-    case "calc": return evalCalc(args[0] ? evalCBS(args[0], ctx) : "0");
+    case "calc": return evalCalc(args[0] ? evalCBS(args[0], ctx) : "0",ctx);
     case "button": {
       const label = args[0] ? evalCBS(args[0], ctx) : "";
       const trig = args[1] ? evalCBS(args[1], ctx).trim() : "";
@@ -6268,10 +6299,7 @@ function appendRisuMessage(msg) {
 // still gets fresh variables, slots, positions, random sequence and metadata.
 function contextDefaults() {
   const gvars = {};
-  for (const [k, def] of Object.entries(toggleSchema)) {
-    const val = STATE.toggles[k];
-    gvars["toggle_" + k] = textToggle(def) ? (val != null ? String(val) : "") : (val != null && val !== "" ? String(val) : "0");
-  }
+  for (const k of Object.keys(toggleSchema)) gvars["toggle_" + k] = readToggleValue(k);
   for (const [k, val] of Object.entries(STATE.toggles || {})) {
     if (val === undefined) continue;
     const bare = k.startsWith("toggle_") ? k.slice(7) : k;
@@ -10536,6 +10564,23 @@ function renderRisuMarkdown(input, renderAssets = true) {
   if(!cardMarkdown){
     const md=window.markdownit({html:true,breaks:true,linkify:false,typographer:true});
     enableChatMath(md);
+    // RisuAI disables Markdown's indented-code rule. Treat an indented
+    // HTML block as HTML even after a blank line, without adding Markdown
+    // paragraphs/breaks between controls. Keep plain code, fences, and the
+    // separate user-input parser intact. All HTML still goes through DOMPurify.
+    md.block.ruler.before("code","card_indented_html",(state,start,end,silent)=>{
+      if(!state.md.options.html || state.sCount[start]-state.blkIndent<4)return false;
+      const pos=state.bMarks[start]+state.tShift[start];
+      if(state.src[pos]!=="<" || !/^(?:<!--|<\/?[a-z][\w-]*(?:\s|\/?>))/i.test(state.src.slice(pos,state.eMarks[start])))return false;
+      if(silent)return true;
+      let next=start+1;
+      while(next<end && !state.isEmpty(next) && state.sCount[next]-state.blkIndent>=4)next++;
+      const token=state.push("html_block","",0);
+      token.map=[start,next];
+      token.content=state.getLines(start,next,state.blkIndent,true);
+      state.line=next;
+      return true;
+    });
     // #when trims the space in e.g. class="menu"{{#when::...}} open{{/when}}.
     // Browsers accept the joined attributes in HTML blocks. Inline markdown
     // escapes the opener and leaves the summary and panel as orphan siblings.
@@ -12072,17 +12117,18 @@ function renderBackgroundDom(triggerId=null) {
   const ctx = buildContext(777, { triggerId, isFirstMsg: false, isBackgroundDom: true, chatIndex: -1, chatRole: "char" });
   ctx.renderAudio = true;
   ctx.renderMedia = true;
-  let text = evalCBS(combinedRaw, ctx);
+  const text = evalCBS(combinedRaw, ctx);
+  // An outer CBS branch looks like a body until it resolves. Classify the
+  // expanded input once for both passes. A plugin may merely trim whitespace
+  // or echo the same sheets alongside a new control.
+  const hasExpandedBody=hasBody && (text===combinedRaw || backgroundParts(text).hasBody);
 
   const rules=renderRules();
   const transform=source=>applyMessageRules(null,rules,"editdisplay",source.includes("{{")?evalCBS(source,ctx):source,ctx).text;
   const mountBgDom = (srcHtml) => {
-    if(!hasBody || (srcHtml===text && text!==combinedRaw)){
-      // An outer CBS conditional can look like body text before expansion.
-      // The message pass already owns those styles. Only mount the HUD if
-      // there is UI or the script actually supplied a different stylesheet.
-      const output=(hasBody || srcHtml!==text) && backgroundParts(srcHtml);
-      if(!output || (!output.hasBody && (srcHtml===text || !output.nodes.length))){
+    if(!hasExpandedBody){
+      const output=srcHtml!==text && backgroundParts(srcHtml);
+      if(!output || (!output.hasBody && !output.nodes.length)){
         if(host.shadowRoot?.firstChild){
           host.shadowRoot.replaceChildren();
           queueChatStyles();
@@ -12116,7 +12162,7 @@ function renderBackgroundDom(triggerId=null) {
 
     if (!host.shadowRoot) host.attachShadow({ mode: "open" });
     bindShadowInteractions(host.shadowRoot);
-    const markerStyles=hasBody ? "" : messageStyles(ctx,rules);
+    const markerStyles=hasExpandedBody ? "" : messageStyles(ctx,rules);
     mountCardMarkup(host.shadowRoot,`<style>${bgBaseCss}</style>${markerStyles}<div class="chattext markld risu-bgdom-root">${html}</div>`,true);
     mirrorXRisuClasses(host.shadowRoot);
     rememberCardStyles(host,markerStyles.includes("@font-face"));
@@ -12155,8 +12201,8 @@ function renderBackgroundDom(triggerId=null) {
     runLuaEditDisplay(hookInput, { index: -1, isBackgroundDom: true },ctx.triggerId).then(s=>current()?plugins.pipe("script:display",s):s).then(luaOut => {
       if (!current()) return;
       if(typeof luaOut!=="string" || luaOut===hookInput)return;
-      const transformed=transform(hasBody?luaOut:withoutEchoedStyles(hookInput,luaOut));
-      if(!hasBody){
+      const transformed=transform(hasExpandedBody?luaOut:withoutEchoedStyles(hookInput,luaOut));
+      if(!hasExpandedBody){
         const parts=backgroundParts(transformed);
         if(!parts.hasBody && parts.nodes.length){
           const fragment=document.createElement("template");
@@ -12255,7 +12301,7 @@ function initBridgeClient() {
       else if (msg.type === "http_result") handleIncomingBridgeHttpResult(msg.payload);
       updateBridgeStatusUI();
     });
-    try { window.parent.postMessage({ __soakmaBridge: true, dir: "to-ais", type: "hello", payload:{viewerVersion:"1.14.3"} }, "*"); } catch {}
+    try { window.parent.postMessage({ __soakmaBridge: true, dir: "to-ais", type: "hello", payload:{viewerVersion:"1.14.4"} }, "*"); } catch {}
   }
 
   // 1. CustomEvent transport (100% MV3 / Mobile Edge / Firefox safe!)
@@ -14933,6 +14979,54 @@ function copyDicePrompt() {
 // ============================================================
 // 9. TOGGLE RENDERING & PRESET PROFILES
 // ============================================================
+// Link directly to the existing fields. A shortcut must remain available
+// even when the selected group is filtered out or all of its switches are off.
+function openToggleSource(sourceId,groupIndex=null) {
+  const search=document.getElementById("toggleSearch");
+  if(activeOnlyFilter || search.value){
+    activeOnlyFilter=false;
+    document.getElementById("activeOnlyBtn").classList.remove("on");
+    search.value="";
+    renderToggles();
+  }
+  openStudioDrawer("tab-toggles");
+  const groups=[...document.querySelectorAll("#toggleGroupsContainer .group-card")].filter(el=>
+    el.dataset.sourceId===sourceId && (groupIndex===null || el.dataset.groupIndex===String(groupIndex)));
+  for(const el of groups)el.classList.add("open");
+  const target=groups[0];
+  if(!target)return;
+  // Keep scrolling inside the drawer, including when embedded in AIS.
+  const sc=document.getElementById("risuStudioScroll");
+  sc.scrollTop+=target.getBoundingClientRect().top-sc.getBoundingClientRect().top-8;
+  target.querySelector(".group-header").focus({preventScroll:true});
+}
+function renderToggleShortcuts(){
+  const panel=document.getElementById("toggleLinks"), links=panel.querySelector(".toggle-shortcuts");
+  const jump=document.getElementById("cardToggleJump");
+  links.replaceChildren();
+  let total=0;
+  // Preserve the parser's declaration order and shared key precedence.
+  const entries=parsedGroups.map((group,index)=>({group,index})).filter(({group})=>
+    group.sourceId==="char" || group.sourceId?.startsWith("mod:"));
+  entries.sort((a,b)=>Number(b.group.sourceId==="char")-Number(a.group.sourceId==="char"));
+  for(const {group,index} of entries) {
+    const count=group.items.filter(i=>i.kind==="toggle").length;
+    if(!count)continue;
+    const card=group.sourceId==="char";
+    if(card)total+=count;
+    const b=document.createElement("button");
+    b.type="button";
+    b.className=card?"chip accent":"chip";
+    b.dataset.toggleSource=group.sourceId;
+    b.title=group.sourceName||group.title;
+    b.textContent=(card?"캐릭터 · ":"모듈 · ")+group.title+" ("+count+")";
+    b.onclick=()=>openToggleSource(group.sourceId,index);
+    links.appendChild(b);
+  }
+  jump.hidden=!total;
+  jump.textContent=total?"🎛️ 캐릭터 전용 토글 "+total+"개 열기":"";
+  panel.hidden=!links.childElementCount;
+}
 function renderToggles() {
   const container = document.getElementById("toggleGroupsContainer");
   const groups=[], fields=[];
@@ -14956,16 +15050,18 @@ function renderToggles() {
   parsedGroups.forEach((grp, gIdx) => {
     let activeInGroup = 0;
     const matched = [];
+    const matchGroup=q && [grp.title,grp.sourceName].some(s=>String(s||"").toLowerCase().includes(q));
     for (const item of grp.items) {
       if (item.kind !== "toggle") { if (!q && !activeOnlyFilter) matched.push(item); continue; }
       const isAct = toggleIsActive(item);
       if (isAct) activeInGroup++;
       if (activeOnlyFilter && !isAct) continue;
-      if (q && !(item.label + " " + item.key + " " + (item.options||[]).join(" ")).toLowerCase().includes(q)) continue;
+      if (q && !matchGroup && !(item.label + " " + item.key + " " + (item.options||[]).join(" ")).toLowerCase().includes(q)) continue;
       matched.push(item);
     }
     if (!matched.length) return;
     const card = document.createElement("div");
+    card.dataset.groupIndex=String(gIdx);
     if(grp.sourceId)card.dataset.sourceId=grp.sourceId;
     card.className = "group-card" + (gIdx === 0 || q || activeOnlyFilter ? " open" : "");
     const hdr = document.createElement("button");
@@ -14989,20 +15085,20 @@ function renderToggles() {
       row.appendChild(lbl);
       if (item.type === "bool") {
         const sw = document.createElement("label"); sw.className = "sw";
-        const inp = document.createElement("input"); inp.type = "checkbox"; inp.checked = String(STATE.toggles[item.key]||"0")==="1";
+        const inp = document.createElement("input"); inp.type = "checkbox"; inp.checked = readToggleValue(item.key)==="1";
         inp.onchange = () => change(item.key,inp.checked ? "1" : "0");
         const tr = document.createElement("span"); tr.className = "sw-track";
         sw.appendChild(inp); sw.appendChild(tr); row.appendChild(sw);
       } else if (item.type === "select") {
         const sel = document.createElement("select"); sel.className = "ctrl";
-        const cur = String(STATE.toggles[item.key] || "0");
+        const cur = readToggleValue(item.key) ?? "0";
         item.options.forEach((o, i) => { const op=document.createElement("option"); op.value=String(i); op.textContent=o; if (String(i)===cur) op.selected=true; sel.appendChild(op); });
         sel.onchange = () => change(item.key,sel.value);
         row.appendChild(sel);
       } else {
         const inp = document.createElement(item.type==="textarea"?"textarea":"input");
         if(item.type==="textarea")inp.rows=4;
-        inp.className = "ctrl"; inp.placeholder = "비워두면 미적용"; inp.value = STATE.toggles[item.key] || "";
+        inp.className = "ctrl"; inp.placeholder = "비워두면 미적용"; inp.value = readToggleValue(item.key) ?? "";
         inp.oninput = () => change(item.key,inp.value);
         row.appendChild(inp);
       }
@@ -17136,6 +17232,8 @@ const mobileViewer=(()=>{
   const canLift=typeof bar.showPopover==="function" && CSS.supports("zoom","1.25");
   const shells=new WeakSet();
   const launchers=new Set();
+  const openingFit=edits();
+  let openingDirty=true, openingWidth=0;
   const controls="summary,button,a[href],label,[role=button],[risu-btn],[risu-trigger],[data-risu-btn],input";
   let frame=0, layout=null, edge=null, focus=null, message=null, lastSize="", reveal=false;
   let panelDirty=true, viewportTimer=0, lastWidth=0, metrics=null;
@@ -17188,6 +17286,7 @@ const mobileViewer=(()=>{
     // the global HUD, an open overlay, or a change to the visible controls.
     const host=tree.host;
     const index=host?.parentElement?.__index;
+    if(index===0)openingDirty=true;
     const interior=index>2 && index<STATE.chatMessages.length-3;
     if(narrow.matches && performanceMode.high && STATE.chatMessages.length>=24 &&
        !layout && !focus && shield.hidden && host?.classList.contains("risu-msg-body") &&
@@ -17208,6 +17307,36 @@ const mobileViewer=(()=>{
       return;
     }
     schedule();
+  }
+  // Some opening forms unfold a fixed-width sheet inside a smaller flex
+  // wrapper. A wide absolute child can enlarge Android's layout viewport,
+  // pushing unrelated fixed launchers off screen. Only touch a clipped,
+  // interactive sheet that demonstrably overflows its in-flow parent.
+  function fitOpening(){
+    const width=root.clientWidth;
+    if(!openingDirty && openingWidth===width)return;
+    openingDirty=false;
+    openingWidth=width;
+    openingFit.reset();
+    const row=document.querySelector("#chatStream .risu-msg-body");
+    if(row?.parentElement?.__index!==0 || !STATE.chatMessages[0]?.isFirstMes)return;
+    const chat=row.shadowRoot?.querySelector(".chattext");
+    if(!chat || chat.scrollWidth<=chat.clientWidth+1)return;
+    const seen=new Set();
+    for(const control of chat.querySelectorAll('input[type="checkbox"],input[type="radio"],form,[risu-trigger],[risu-btn]')){
+      for(let el=control;el && el!==chat && !seen.has(el);el=el.parentElement){
+        seen.add(el);
+        if(el.offsetWidth<=chat.clientWidth)continue;
+        const s=getComputedStyle(el);
+        if(s.position!=="absolute" || !/^(hidden|clip)$/.test(s.overflowY) || s.transform!=="none" && el.getBoundingClientRect().width<el.offsetWidth-1)continue;
+        const parent=el.offsetParent, inset=el.offsetLeft;
+        if(!parent || !chat.contains(parent) || parent.clientWidth>chat.clientWidth+1 ||
+           inset<0 || inset>parent.clientWidth*.15 || el.getBoundingClientRect().right<=width+1)continue;
+        if(!el.querySelector('form,button,[risu-trigger],[risu-btn]'))continue;
+        openingFit.set(el,{"box-sizing":"border-box","max-width":"calc(100% - "+(2*inset)+"px)",
+          "overflow-y":"auto","scrollbar-width":"thin"});
+      }
+    }
   }
   function bind(shadow){
     if(shells.has(shadow))return;
@@ -17747,6 +17876,7 @@ const mobileViewer=(()=>{
   function refresh(){
     frame=0;
     if(!narrow.matches){
+      openingFit.reset();openingWidth=0;
       if(focus || !shield.hidden)finish();
       message?.dismiss();
       layout?.release?.();layout?.patch.reset();clearEdge();
@@ -17761,6 +17891,7 @@ const mobileViewer=(()=>{
     }
     if(focus && (!focus.el.isConnected || !focus.el.matches(":popover-open") ||
        !focus.el.getClientRects().length))finish();
+    fitOpening();
     const vv=window.visualViewport;
     if(vv && Math.abs(vv.scale-1)>.02)return; // browser pinch zoom owns panning
     viewTop=Math.round(vv?.offsetTop||0);
