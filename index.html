@@ -1104,7 +1104,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       <div class="risu-quick-menu" id="risuQuickMenu">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;padding:0 2px;">
           <strong style="font-size:12.5px;color:var(--text);" id="qmBridgeSummary">🔴 AIS 대기중</strong>
-          <small id="qmViewerVersion" style="color:var(--text2);margin-left:auto;font-size:11px;white-space:nowrap">뷰어 v1.14.4</small>
+          <small id="qmViewerVersion" style="color:var(--text2);margin-left:auto;font-size:11px;white-space:nowrap">뷰어 v1.14.5</small>
           <button class="chip" aria-label="빠른 메뉴 닫기" style="padding:2px 8px;font-size:11px;" onclick="closeQuickMenu()">✕</button>
         </div>
         <div class="mobile-shortcuts">
@@ -1376,6 +1376,11 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
     <div id="toggleLinks" class="card" hidden>
       <div class="card-title">현재 캐릭터 · 모듈 전용 토글</div>
       <div class="toggle-shortcuts"></div>
+      <div id="restoreCardSwitches" hidden>
+        <p class="card-desc">저장본에 전용 토글 정의가 빠져 일부 항목의 이름을 확인할 수 없습니다. 같은 버전의 원본 .charx에서 토글만 읽을 수 있습니다.</p>
+        <button type="button" class="chip" onclick="document.getElementById('toggleSourceFile').click()">원본에서 전용 토글만 복원</button>
+        <input type="file" id="toggleSourceFile" accept=".charx" hidden onchange="restoreCardToggleSource(this.files[0]);this.value=''">
+      </div>
     </div>
     <div class="card">
       <div class="card-title">
@@ -1554,7 +1559,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       </select>
 
       <div id="auxTabPanel" hidden>
-        <div class="card-desc">브릿지 v1.14.4 이상을 권장합니다. 보조 지침은 전용 탭의 System Instructions에 넣고 매번 빈 대화에서 실행합니다. 메인과 사용 한도를 공유할 수 있습니다.</div>
+        <div class="card-desc">브릿지 v1.14.5 이상을 권장합니다. 보조 지침은 전용 탭의 System Instructions에 넣고 매번 빈 대화에서 실행합니다. 메인과 사용 한도를 공유할 수 있습니다.</div>
         <div class="btn-row">
           <button type="button" class="btn btn-primary" id="auxTabOpen" onclick="auxTab.open()">보조 탭 열기</button>
           <button type="button" class="chip" id="auxWindowOpen" onclick="auxTab.open(true)">별도 창으로 열기</button>
@@ -4719,7 +4724,7 @@ function fillLoreList(lbWrap,cc){
 }
 function renderCharCardUI() {
   const cc = STATE.charCard;
-  if (lastToggleCard !== cc || lastCardToggleSource !== cc.customModuleToggle) {
+  if (lastToggleCard !== cc || lastCardToggleSource !== cardToggleSource(cc)) {
     rebuildToggleGroups();
     renderToggles();
   }
@@ -5359,12 +5364,115 @@ function selectKeywordLoreForAIS(scanText, ctx, commit = false) {
 // 4. TOGGLE SCHEMA & FAITHFUL RISUAI CBS EVALUATOR
 // ============================================================
 let lastToggleCard, lastCardToggleSource;
+// Early importers kept the card's scripts and lore but discarded its switch
+// declarations. Use a read-only fallback. Don't run Lua, import another card,
+// invent defaults in the save, or search a module's scripts for card keys.
+const legacySwitchCache=new WeakMap();
+function legacyCardSwitches(card) {
+  const {triggers,lorebook}=card;
+  if(!Array.isArray(triggers) || !Array.isArray(lorebook) || !lorebook.length)return [];
+  const cached=legacySwitchCache.get(lorebook);
+  if(cached?.triggers===triggers)return cached.entries;
+  const entries=[];
+  legacySwitchCache.set(lorebook,{triggers,entries});
+  // Require a literal comparison to 1 in the card's own CBS. An arbitrary
+  // getglobalvar (e.g. a text field or a model selector) isn't a checkbox.
+  const keys=new Set();
+  const condition=/\{\{getglobalvar::toggle_([a-z][\w]{0,127})\}\}\s*(?:==?\s*1|::1)\s*\}\}/gi;
+  for(const entry of lorebook){
+    const text=entry?.content;
+    if(typeof text!=="string" || !text.includes("toggle_"))continue;
+    for(const [,key] of text.matchAll(condition)){
+      keys.add(key);
+      if(keys.size>512)return entries;
+    }
+  }
+  if(!keys.size)return entries;
+  // Join getGlobalVar(..., "toggle_<prefix>_" .. row.key) to literal
+  // key/title records in that same script. An ambiguous label stays unresolved.
+  const lookup=/\bgetGlobalVar\s*\(\s*[\w.]+\s*,\s*(["'])toggle_([A-Za-z]\w{0,62}_)\1\s*\.\.\s*\w+\s*\.\s*(key|id)\s*\)/g;
+  const row=/\{\s*(key|id)\s*=\s*(["'])(\w{1,64})\2\s*,[^{}\r\n]{0,128}?\b(?:title|label|name)\s*=\s*(["'])([^"'\r\n\\]{1,96})\4/g;
+  const matches=new Map();
+  for(const tr of triggers){
+    if(!Array.isArray(tr?.effect))continue;
+    for(const ef of tr.effect){
+      const code=ef?.code;
+      if(ef?.type!=="triggerlua" || typeof code!=="string" || !code.includes("getGlobalVar"))continue;
+      const prefixes=new Map();
+      for(const [,,prefix,field] of code.matchAll(lookup)){
+        prefixes.set(prefix,field);
+        if(prefixes.size>16)break;
+      }
+      if(!prefixes.size || prefixes.size>16)continue;
+      for(const [,field,,suffix,,title] of code.matchAll(row)){
+        for(const [prefix,prop] of prefixes){
+          if(prop!==field)continue;
+          const key=prefix+suffix;
+          if(!keys.has(key) || !title.trim())continue;
+          const label=title.trim();
+          if(!matches.has(key))matches.set(key,{prefix,label});
+          else if(matches.get(key)?.label!==label)matches.set(key,null);
+        }
+      }
+    }
+  }
+  for(const [key,match] of matches)if(match)entries.push({key,...match});
+  for(const key of keys)if(!matches.get(key))entries.push({key});
+  return entries;
+}
+
+function recoverCardSwitches(card) {
+  const byPrefix=new Map();
+  let unresolved=false;
+  for(const {key,label,prefix} of legacyCardSwitches(card)){
+    if(toggleSchema[key] || toggleSchema["toggle_"+key])continue;
+    if(!label){unresolved=true;continue;}
+    if(!byPrefix.has(prefix)){
+      const name=prefix.slice(0,-1).split("_").pop() || prefix;
+      byPrefix.set(prefix,{title:name+" · 자동 복원",sourceId:"char",sourceName:card.name,items:[]});
+    }
+    const item={kind:"toggle",type:"bool",key,label,recovered:true};
+    byPrefix.get(prefix).items.push(item);
+    toggleSchema[key]=item;
+  }
+  parsedGroups.push(...byPrefix.values());
+  return unresolved;
+}
+
+// If a legacy card no longer has a matching label table, read just its own
+// original declarations on explicit request. Never invoke the card importer.
+async function restoreCardToggleSource(file) {
+  if(!file)return;
+  const card=STATE.charCard, owner=getActiveCharRecord();
+  try{
+    if(!owner || !card?.loaded || cardToggleSource(card))throw Error("토글 정의가 없는 캐릭터에서 사용하세요.");
+    const dir=await parseZipDirectoryFromFile(file);
+    const bytes=await readZipEntryBytes(file,findZipEntry(dir,"card.json"));
+    if(!bytes)throw Error("원본 .charx 카드 정보를 찾을 수 없습니다.");
+    const raw=JSON.parse(new TextDecoder().decode(bytes)), data=raw.data||raw;
+    const source=cardToggleSource(data.extensions?.risuai);
+    if(!source)throw Error("카드에 전용 토글 정의가 없습니다.");
+    if(data.name!==card.name || !data.first_mes || data.first_mes!==owner.greetings?.[0] ||
+       (card.characterVersion && card.characterVersion!==String(data.character_version??data.characterVersion??"")))
+      throw Error("현재 캐릭터와 같은 판본의 원본 카드를 선택하세요.");
+    if(storageMode!=="ready" || owner!==getActiveCharRecord() || card!==STATE.charCard || cardToggleSource(card))
+      throw Error("캐릭터나 저장소 상태가 바뀌었습니다. 다시 확인하세요.");
+    if(!confirm(card.name+"의 전용 토글 정의만 원본에서 복원할까요? 대화, 선택값, 에셋과 모듈은 유지합니다."))return;
+    card.customModuleToggle=owner.customModuleToggle=source;
+    rebuildToggleGroups();
+    renderToggles();
+    saveState();
+    openToggleSource("char");
+    showToast("원본에서 전용 토글을 복원했습니다.");
+  }catch(e){showToast("전용 토글 복원 실패 · "+e.message);}
+}
+
 function cardToggleSource(obj) {
   return [obj?.toggles, obj?.customModuleToggle].find(s=>typeof s==="string" && s.trim()) || "";
 }
 function rebuildToggleGroups() {
   lastToggleCard=STATE.charCard;
-  lastCardToggleSource=STATE.charCard?.customModuleToggle;
+  lastCardToggleSource=cardToggleSource(STATE.charCard);
   parsedGroups = parseToggleDefinitions(PRESET.customPromptTemplateToggle || "");
   if(MODULE.customModuleToggle){
     const baseGroups=parseToggleDefinitionsAppend(MODULE.customModuleToggle,"🧩 [기본 모듈] "+MODULE.name);
@@ -5377,11 +5485,15 @@ function rebuildToggleGroups() {
     for(const group of modGroups){group.sourceId="mod:"+mod.id;group.sourceName=mod.name;}
     parsedGroups.push(...modGroups);
   }
+  let unresolved=false;
   if(lastCardToggleSource) {
     const groups=parseToggleDefinitionsAppend(lastCardToggleSource, "🎭 [캐릭터] "+STATE.charCard.name);
     for(const group of groups){group.sourceId="char";group.sourceName=STATE.charCard.name;}
     parsedGroups.push(...groups);
+  }else if(STATE.charCard?.loaded){
+    unresolved=recoverCardSwitches(STATE.charCard);
   }
+  document.getElementById("restoreCardSwitches").hidden=!unresolved;
   renderToggleShortcuts();
 }
 
@@ -5435,6 +5547,8 @@ function readToggleValue(key) {
   // Old exports may carry the Risu global name. An explicit local "0" wins.
   let value=STATE.toggles[key];
   if(value===undefined && !toggleSchema["toggle_"+key])value=STATE.toggles["toggle_"+key];
+  // Reconstructed switches are UI only until the user explicitly sets them.
+  if(value===undefined && def?.recovered)return undefined;
   if(def)return value==null || (value==="" && !textToggle(def)) ? (textToggle(def)?"":"0") : String(value);
   return value===undefined ? undefined : String(value);
 }
@@ -6299,7 +6413,10 @@ function appendRisuMessage(msg) {
 // still gets fresh variables, slots, positions, random sequence and metadata.
 function contextDefaults() {
   const gvars = {};
-  for (const k of Object.keys(toggleSchema)) gvars["toggle_" + k] = readToggleValue(k);
+  for (const k of Object.keys(toggleSchema)) {
+    const value=readToggleValue(k);
+    if(value!==undefined)gvars["toggle_" + k]=value;
+  }
   for (const [k, val] of Object.entries(STATE.toggles || {})) {
     if (val === undefined) continue;
     const bare = k.startsWith("toggle_") ? k.slice(7) : k;
@@ -6315,7 +6432,7 @@ function buildContext(seed = 20261210, extra = {}, defaults = contextDefaults())
     gvars,
     defaultGvar: k => {
       const def = toggleSchema[k.startsWith("toggle_") ? k.slice(7) : k];
-      return !def ? "null" : (textToggle(def) ? "" : "0");
+      return !def || def.recovered ? "null" : (textToggle(def) ? "" : "0");
     },
     tvars: {},
     persistVars: Boolean(extra.persistVars),
@@ -12301,7 +12418,7 @@ function initBridgeClient() {
       else if (msg.type === "http_result") handleIncomingBridgeHttpResult(msg.payload);
       updateBridgeStatusUI();
     });
-    try { window.parent.postMessage({ __soakmaBridge: true, dir: "to-ais", type: "hello", payload:{viewerVersion:"1.14.4"} }, "*"); } catch {}
+    try { window.parent.postMessage({ __soakmaBridge: true, dir: "to-ais", type: "hello", payload:{viewerVersion:"1.14.5"} }, "*"); } catch {}
   }
 
   // 1. CustomEvent transport (100% MV3 / Mobile Edge / Firefox safe!)
@@ -15025,7 +15142,7 @@ function renderToggleShortcuts(){
   }
   jump.hidden=!total;
   jump.textContent=total?"🎛️ 캐릭터 전용 토글 "+total+"개 열기":"";
-  panel.hidden=!links.childElementCount;
+  panel.hidden=!links.childElementCount && document.getElementById("restoreCardSwitches").hidden;
 }
 function renderToggles() {
   const container = document.getElementById("toggleGroupsContainer");
@@ -16914,6 +17031,12 @@ function applyLoadedStateJson(raw, parsed) {
     STATE.chatMessages = Array.isArray(p.chatMessages) ? p.chatMessages : [];
     STATE.characters = Array.isArray(p.characters) ? p.characters : [];
     STATE.activeCharId = p.activeCharId || null;
+    // Old exports can keep the declarations only on the roster record, or
+    // only on its active copy. Never carry them in from a previous library.
+    const active=getActiveCharRecord();
+    if(!Object.hasOwn(p.charCard||{},"toggles"))delete STATE.charCard.toggles;
+    STATE.charCard.customModuleToggle=cardToggleSource(p.charCard) ||
+      (p.charCard?.loaded && active?.name===p.charCard.name ? cardToggleSource(active) : "");
     STATE.personas = Array.isArray(p.personas) && p.personas.length ? p.personas : [{ id: "p_default", name: STATE.scenario.user || "유저", icon: "👤", desc: STATE.scenario.persona || "" }];
     STATE.activePersonaId = p.activePersonaId || STATE.personas[0].id;
     STATE.enabledModules=scopeIds(p.enabledModules);
