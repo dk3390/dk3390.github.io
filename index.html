@@ -1099,7 +1099,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       <div class="risu-quick-menu" id="risuQuickMenu">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;padding:0 2px;">
           <strong style="font-size:12.5px;color:var(--text);" id="qmBridgeSummary">🔴 AIS 대기중</strong>
-          <small id="qmViewerVersion" style="color:var(--text2);margin-left:auto;font-size:11px;white-space:nowrap">뷰어 v1.14.2</small>
+          <small id="qmViewerVersion" style="color:var(--text2);margin-left:auto;font-size:11px;white-space:nowrap">뷰어 v1.14.3</small>
           <button class="chip" aria-label="빠른 메뉴 닫기" style="padding:2px 8px;font-size:11px;" onclick="closeQuickMenu()">✕</button>
         </div>
         <div class="mobile-shortcuts">
@@ -1544,7 +1544,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       </select>
 
       <div id="auxTabPanel" hidden>
-        <div class="card-desc">브릿지 v1.14.2 이상을 권장합니다. 보조 지침은 전용 탭의 System Instructions에 넣고 매번 빈 대화에서 실행합니다. 메인과 사용 한도를 공유할 수 있습니다.</div>
+        <div class="card-desc">브릿지 v1.14.3 이상을 권장합니다. 보조 지침은 전용 탭의 System Instructions에 넣고 매번 빈 대화에서 실행합니다. 메인과 사용 한도를 공유할 수 있습니다.</div>
         <div class="btn-row">
           <button type="button" class="btn btn-primary" id="auxTabOpen" onclick="auxTab.open()">보조 탭 열기</button>
           <button type="button" class="chip" id="auxWindowOpen" onclick="auxTab.open(true)">별도 창으로 열기</button>
@@ -2150,6 +2150,130 @@ const historyMotion=(()=>{
     }
   }
   return {bind,prune,modeChanged};
+})();
+
+// Explicit display refreshes inside a waiting action are intermediate frames.
+// Lua and CBS must see them immediately. A save must still be usable without
+// the coroutine, which disappears on navigation or a room switch.
+const timedDisplay=(()=>{
+  const active=new Set();
+  function begin(mode,key){
+    if(mode!=="onButtonClick" && mode!=="onFormSubmit")return;
+    return {mode,key,vars:STATE.chatVars,writes:new Map()};
+  }
+  function write(action,key,value){
+    if(!action || !action.vars || action.vars!==STATE.chatVars)return setChatVarValue(key,value);
+    const k=String(key||"").trim(),vars=action.vars;
+    const before=vars[k],present=Object.hasOwn(vars,k);
+    if(!setChatVarValue(key,value))return false;
+    const prev=action.writes.get(k);
+    // Do not undo a later edit from another owner.
+    if(prev && prev.value===before)prev.value=vars[k];
+    else action.writes.set(k,{before,present,value:vars[k]});
+    return true;
+  }
+  function restore(a,dest){
+    for(const [k,change] of a.writes){
+      if(!Object.hasOwn(dest,k) || dest[k]!==change.value)continue;
+      if(change.present)dest[k]=change.before;
+      else delete dest[k];
+    }
+  }
+  function finish(a,failed){
+    if(a && active.delete(a) && failed && !a.editedRows)restore(a,a.vars);
+  }
+  function cancel(){
+    for(const a of [...active].reverse())finish(a,true);
+  }
+  function snapshot(vars){
+    let result=vars;
+    for(const a of [...active].reverse()){
+      if(a.vars!==vars || !a.writes.size || a.editedRows)continue;
+      if(result===vars)result={...vars};
+      restore(a,result);
+    }
+    return result;
+  }
+  // Project only the pending variables. Message edits, other rooms, modules
+  // and unrelated settings must continue to save, including on pagehide.
+  function forSave(state){
+    if(!active.size)return state;
+    const owners=new Set([...active].map(a=>a.vars));
+    const clean={...state,chatVars:snapshot(state.chatVars)};
+    clean.characters=state.characters.map(card=>{
+      if(!card.chats?.some(r=>owners.has(r.chatVars)))return card;
+      return {...card,chats:card.chats.map(room=>{
+        const chatVars=snapshot(room.chatVars);
+        return chatVars===room.chatVars ? room : {...room,chatVars};
+      })};
+    });
+    return clean;
+  }
+  function sleep(runtime,ms){
+    const a=runtime.action, plan=runtime.refresh;
+    if(!a || !runtime.reloadDisplay || !(ms>0))return new Promise(r=>setTimeout(()=>r(true),ms));
+    active.add(a);
+    // The normal refresh timer coalesces bursts of changes. For a timed
+    // scene, start rendering now so the first frame gets its full duration.
+    if(scheduledRefreshes.has(plan))queueMicrotask(()=>{
+      if(active.has(a) && scheduledRefreshes.has(plan))renderChatStream(plan);
+    });
+    return new Promise(resolve=>setTimeout(()=>resolve(true),ms));
+  }
+  function busy(mode,key){
+    for(const a of active)if(a.vars===STATE.chatVars && a.mode===mode && a.key===key)return true;
+    return false;
+  }
+  // A previous build could persist the very last frame of an intro.
+  // There is no continuation to resume after a reload. Never replay a
+  // button, call a model, or rewrite such a room automatically.
+  function onAnimationEnd(event){
+    const root=event.currentTarget, body=root.host, room=getActiveChatRecord();
+    const first=STATE.chatMessages[0];
+    if(!room || STATE.chatMessages.length!==1 || !first?.isFirstMes ||
+       !body.isConnected || body.parentElement?.__index!==0 || active.size ||
+       event.elapsedTime<=0 || !root.getAnimations || body.__introRetry?.isConnected)return;
+    const control="button,a[href],summary,input,select,textarea,form,[role=button],[tabindex],[risu-btn],[risu-trigger],[risu-change-var-name]";
+    const eligible=()=>body.isConnected && getActiveChatRecord()===room &&
+      STATE.chatMessages.length===1 && STATE.chatMessages[0]===first &&
+      !active.size && !chatTransferBusy() && !root.querySelector(control) &&
+      storageMode==="ready" && STATE.aisOpts.enableLuaEngine;
+    if(!eligible() || !getAllActiveTriggers().some(t=>t.effect?.some(e=>
+      e.type==="triggerlua" && /\bsleep\b/.test(e.code) && /\breload(?:Display|Chat)\b/.test(e.code))))return;
+    const animations=root.getAnimations();
+    if(animations.some(a=>a.playState==="running" && Number.isFinite(a.effect?.getTiming().iterations)))return;
+    if(!animations.some(a=>a.effect?.target===event.target &&
+       a.animationName===event.animationName && a.playState==="finished" &&
+       ["forwards","both"].includes(a.effect.getTiming().fill)))return;
+    const retry=document.createElement("button");
+    retry.type="button";
+    retry.className="chip intro-recovery";
+    retry.textContent="시작 화면 복구";
+    retry.onclick=async()=>{
+      if(!eligible() || !retry.isConnected)return;
+      const ok=await risuAlertConfirm("시작 연출이 멈췄나요? 현재 방은 그대로 두고 사본에서 카드 변수를 기본값으로 되돌려 시작 화면을 엽니다. 메시지와 로어북은 유지합니다.");
+      if(!ok || !retry.isConnected || !eligible())return;
+      commitStateToActiveChar();
+      const ch=getActiveCharRecord(), now=Date.now();
+      const copy=structuredClone(room);
+      copy.id="chat_"+crypto.randomUUID();
+      copy.title=room.title+" (시작 복구)";
+      copy.createdAt=copy.updatedAt=now;
+      copy.chatVars={...STATE.charCard.defaultVariables};
+      copy.aisSyncedFirstMes=false;
+      copy.injectedLoreLog={};
+      copy.injectedEditReqHashes={};
+      ch.chats.unshift(copy);
+      activateChatSession(ch,copy);
+      showToast("시작 화면을 사본에서 열었습니다. 원래 방은 유지됩니다.");
+    };
+    body.__introRetry=retry;
+    body.before(retry);
+  }
+  function bind(root){
+    root.addEventListener("animationend",onAnimationEnd);
+  }
+  return {begin,write,sleep,busy,cancel,finish,snapshot,forSave,bind,waiting:a=>active.has(a)};
 })();
 
 
@@ -7841,6 +7965,7 @@ function setLuaBadgeState(state, detail = "") {
 }
 
 function resetLuaEngines() {
+  timedDisplay.cancel();
   promptSyntax.clear();
   // A module reload can reuse the same mounted messages. Retain their
   // observers and drop only nodes actually removed by the room change.
@@ -8535,10 +8660,10 @@ async function getOrCreateLuaEntry(cacheKey, code, accessPath = []) {
   }
   engine.global.set("getChatVar",readChatVar);
   engine.global.set("setChatVar", (_id, key, val) => {
-    if (setChatVarValue(key, val)) rt().mutated = true;
+    if (timedDisplay.write(rt().action,key,val)) rt().mutated = true;
   });
   engine.global.set("setChatVarChanged", (_id, key, val) => {
-    const ch = setChatVarValue(key, val);
+    const ch = timedDisplay.write(rt().action,key,val);
     if (ch) rt().mutated = true;
     // Lua reserves an explicit false from an entry point for stopSending.
     return ch ? true : undefined;
@@ -8597,7 +8722,7 @@ async function getOrCreateLuaEntry(cacheKey, code, accessPath = []) {
     return risuAlertSelect(opts, msg || "");
   });
   engine.global.set("alertConfirm", (_id, val) => risuAlertConfirm(val));
-  engine.global.set("sleep", (a, b) => new Promise(r => setTimeout(() => r(true), Math.min(Number(b !== undefined ? b : a) || 0, 10000))));
+  engine.global.set("sleep", (a,b)=>timedDisplay.sleep(rt(),Math.min(Number(b!==undefined ? b : a)||0,10000)));
   function luaCBS(text,extra){
     if(performanceMode.high && typeof text==="string" && !text.includes("{{"))return text;
     // These complete literal commands have no dependency on chat index,
@@ -8661,7 +8786,11 @@ async function getOrCreateLuaEntry(cacheKey, code, accessPath = []) {
   // editDisplay may set variables, but rendering must never edit the history
   // it is reading, nor schedule a recursive display pass.
   const historyAPI=(name,fn)=>engine.global.set(name,(...args)=>{
-    if(entry.running && entry.mode!=="editDisplay" && generation===luaCalls)return fn(...args);
+    if(!entry.running || entry.mode==="editDisplay" || generation!==luaCalls)return;
+    // A script changing the conversation itself needs its accompanying
+    // variables saved together, even if it also requests a visual delay.
+    if(rt().action && name!=="reloadDisplay" && name!=="reloadChat")rt().action.editedRows=true;
+    return fn(...args);
   });
   historyAPI("setChat", (_id, index, value) => {
     const arr = getRisuChatArray();
@@ -9018,6 +9147,8 @@ async function invokeLuaScript(cacheKey, code, opts) {
   entry.runtime = { mutated: false, reloadDisplay: false, stopSending: false, triggerAiPrompt: false, addedUserMsgs: [],
     refresh:opts.refresh || newRefreshPlan(opts.triggerId), chatIndex:opts.meta?.index };
   const mode = entry.mode = opts.mode || "manual";
+  const action=entry.runtime.action=timedDisplay.begin(mode,opts.data);
+  let failed=false;
   entry.running=true;
   const accessKey = "tk_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
   let res = opts.data;
@@ -9076,8 +9207,11 @@ async function invokeLuaScript(cacheKey, code, opts) {
     }
     if (res === false) entry.runtime.stopSending = true;
   } catch (err) {
+    failed=true;
     if(generation===luaCalls)console.warn(`[RisuLua] Error in ${mode}:`, err);
   } finally {
+    timedDisplay.finish(action,failed);
+    entry.runtime.action=null;
     entry.running=false;
     if(entry.retired)try{entry.engine.global.close();}catch{}
   }
@@ -9801,6 +9935,7 @@ async function runLuaButtonOrForm(kind, eventKey, meta = {}) {
   const generation=luaCalls;
   const triggers = getAllActiveTriggers();
   const mode = kind === "form" ? "onFormSubmit" : "onButtonClick";
+  if(timedDisplay.busy(mode,eventKey))return {mutated:false,addedUserMsgs:[]};
   const refresh=newRefreshPlan();
   let mutated = false, triggerAiPrompt = false;
   const addedUserMsgs = [];
@@ -9818,10 +9953,14 @@ async function runLuaButtonOrForm(kind, eventKey, meta = {}) {
 }
 
 const luaModelFlags=new WeakMap();
-function hasLuaModelCalls(effect){
+function needsDisplayEngine(effect){
   const cached=luaModelFlags.get(effect);
   if(cached?.code===effect.code)return cached.uses;
-  const uses=/\b(?:axLLM|simpleLLM|LLM)(?:Main)?\b/.test(effect.code);
+  // Like RisuAI's separate execution modes, a live display listener must
+  // be callable while a timed button handler is awaiting its next frame.
+  const uses=/\b(?:axLLM|simpleLLM|LLM)(?:Main)?\b/.test(effect.code) ||
+    (/\bsleep\b/.test(effect.code) && /\breload(?:Display|Chat)\b/.test(effect.code) &&
+      /\blistenEdit\b/.test(effect.code) && effect.code.includes("editDisplay"));
   luaModelFlags.set(effect,{code:effect.code,uses});
   return uses;
 }
@@ -9840,7 +9979,12 @@ async function runLuaEditDisplay(text, meta = {}, triggerId=null) {
     // An output hook can await a model for seconds. A separate display
     // engine for scripts using model APIs avoids blocking menus behind it.
     const key=tr._src+"_"+ti;
-    const displayKey=hasLuaModelCalls(ef) ? "display:"+key : key;
+    const displayKey=needsDisplayEngine(ef) ? "display:"+key : key;
+    const waiting=luaEngineCache.get(displayKey);
+    // A CSS/regex/CBS-only frame needs no call into a suspended VM.
+    // Re-check registered listeners on every paint, including the last.
+    if(waiting?.running && waiting.code===ef.code && timedDisplay.waiting(waiting.runtime.action) &&
+       !waiting.editListeners.has("editDisplay"))continue;
     if(performanceMode.high && STATE.chatMessages.length>=24 && !generation.has(displayKey)){
       // Only skip a known empty listener. Never jump a queued invocation
       // (it could register a new handler) or suppress initialization.
@@ -11638,6 +11782,11 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
     outEl.removeAttribute("data-plugin-controls");
     bindShadowInteractions(outEl.shadowRoot);
     const root=outEl.shadowRoot;
+    if(isFirstMes && msgIdx===0 && STATE.chatMessages.length===1)timedDisplay.bind(root);
+    if(outEl.__introRetry){
+      outEl.__introRetry.remove();
+      outEl.__introRetry=null;
+    }
     if(sheets || outEl.__sheets){
       const other=root.adoptedStyleSheets.filter(s=>!outEl.__sheets?.includes(s));
       root.adoptedStyleSheets=[...(sheets||[]),...other];
@@ -12106,7 +12255,7 @@ function initBridgeClient() {
       else if (msg.type === "http_result") handleIncomingBridgeHttpResult(msg.payload);
       updateBridgeStatusUI();
     });
-    try { window.parent.postMessage({ __soakmaBridge: true, dir: "to-ais", type: "hello", payload:{viewerVersion:"1.14.2"} }, "*"); } catch {}
+    try { window.parent.postMessage({ __soakmaBridge: true, dir: "to-ais", type: "hello", payload:{viewerVersion:"1.14.3"} }, "*"); } catch {}
   }
 
   // 1. CustomEvent transport (100% MV3 / Mobile Edge / Firefox safe!)
@@ -13052,7 +13201,7 @@ function branchChatAt(msgIdx) {
   dismissPendingLuaUserMsg();
   const ch = getActiveCharRecord();
   const sliced = JSON.parse(JSON.stringify((STATE.chatMessages || []).slice(0, msgIdx + 1)));
-  const clonedVars = JSON.parse(JSON.stringify(STATE.chatVars || {}));
+  const clonedVars = JSON.parse(JSON.stringify(timedDisplay.snapshot(STATE.chatVars) || {}));
   const clonedLore = JSON.parse(JSON.stringify(STATE.localLore || []));
   const newChat = {
     id: "chat_br_" + Date.now(),
@@ -15271,7 +15420,7 @@ function saveLocalJson(doc,stem){
   setTimeout(()=>URL.revokeObjectURL(url),60000);
 }
 function stateBackup(s){
-  const {__storageRevision,...state}=s;
+  const {__storageRevision,...state}=s===STATE ? timedDisplay.forSave(s) : s;
   if(state.aux)state.aux={...state.aux,geminiKey:"",openaiKey:"",imgGenKey:""};
   return {state,profiles:getSavedProfiles()};
 }
@@ -16558,7 +16707,7 @@ function writeStateInBackground(plan) {
     worker.onmessage=e=>finish(e.data);
     worker.onerror=e=>{e.preventDefault();workerUnavailable=true;stopStateWorker();};
     worker.onmessageerror=()=>stopStateWorker();
-    try { worker.postMessage({state:STATE,plan:{known:plan.known,next:plan.next}}); }
+    try { worker.postMessage({state:timedDisplay.forSave(STATE),plan:{known:plan.known,next:plan.next}}); }
     catch(e){stopStateWorker();}
   });
 }
@@ -16590,7 +16739,7 @@ async function drainStateWriter() {
           if(!document.hidden)storageEvent("worker","Fallback");
           continue;
         }
-      }else packet=await packStateParts(STATE,plan);
+      }else packet=await packStateParts(timedDisplay.forSave(STATE),plan);
       if(resettingState)return;
       let result;
       for(let i=0;i<2;i++){
