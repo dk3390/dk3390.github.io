@@ -783,6 +783,10 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
 }
 .roster-ava img { width: 100%; height: 100%; object-fit: cover; }
 .roster-info { min-width: 0; flex: 1; }
+.bookmark-item { padding: 6px 8px; gap: 6px; }
+.bookmark-item .bookmark-jump { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; min-height: 44px; padding: 0; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }
+.bookmark-item .roster-name, .bookmark-item .roster-meta { display: block; }
+.bookmark-item .risu-tool-btn { flex: 0 0 42px; height: 44px; }
 .chat-json-actions { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 7px; }
 .chat-json-actions .btn { font-size: 12px; min-height: 40px; padding: 8px 3px; }
 .chat-json-note { color: var(--text2); font-size: 11.5px; margin: 7px 2px 13px; line-height: 1.5; }
@@ -1133,7 +1137,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       <div class="risu-quick-menu" id="risuQuickMenu">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;padding:0 2px;">
           <strong style="font-size:12.5px;color:var(--text);" id="qmBridgeSummary">🔴 AIS 대기중</strong>
-          <small id="qmViewerVersion" style="color:var(--text2);margin-left:auto;font-size:11px;white-space:nowrap">뷰어 v1.14.10</small>
+          <small id="qmViewerVersion" style="color:var(--text2);margin-left:auto;font-size:11px;white-space:nowrap">뷰어 v1.14.12</small>
           <button class="chip" aria-label="빠른 메뉴 닫기" style="padding:2px 8px;font-size:11px;" onclick="closeQuickMenu()">✕</button>
         </div>
         <div class="mobile-shortcuts">
@@ -1604,11 +1608,11 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
         <span class="badge badge-ais" id="auxStatusBadge">미설정</span>
       </div>
       <p class="card-desc" style="margin-bottom:8px;">
-        메인 대화는 기존 AIS 탭에서 계속합니다. 아래 선택은 Lua·하이파와 플러그인의 보조 모델에 적용됩니다.
+        메인 대화는 기존 AIS 탭에서 계속합니다. AIS 탭 모드에서는 카드·모듈의 메인 모델과 보조 모델을 각각 연결합니다.
       </p>
       <details class="card" id="pluginMainPanel">
-        <summary>플러그인 · 메인 모델 <span id="pluginMainBadge" class="badge badge-risu">미연결</span></summary>
-        <p class="card-desc">메인 모델의 별도 생성 요청은 RP 기록과 섞이지 않도록 같은 모델을 선택한 새 AIS 탭에서 처리합니다. 보조 모델은 아래 설정을 따릅니다.</p>
+        <summary>카드·모듈·플러그인 · 메인 모델 <span id="pluginMainBadge" class="badge badge-risu">미연결</span></summary>
+        <p class="card-desc">메인 대화와 같은 모델을 새 AIS 작업 탭에서 선택하세요. 플러그인의 메인 요청과 AIS 탭 모드의 LLM·simpleLLM은 이 탭에서 처리합니다. axLLM은 보조 설정을 따릅니다.</p>
         <div class="btn-row">
           <button type="button" class="btn btn-primary" id="pluginMainOpen" onclick="pluginMainTab.open()">메인 작업 탭 열기</button>
           <button type="button" class="chip" id="pluginMainLeave" onclick="pluginMainTab.leave()">연결 해제</button>
@@ -1625,7 +1629,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       </select>
 
       <div id="auxTabPanel" hidden>
-        <div class="card-desc">브릿지 v1.14.10 이상을 권장합니다. 보조 지침은 전용 탭의 System Instructions에 넣고 매번 빈 대화에서 실행합니다. 메인과 사용 한도를 공유할 수 있습니다.</div>
+        <div class="card-desc">브릿지 v1.14.12 이상을 권장합니다. 보조 지침은 전용 탭의 System Instructions에 넣고 매번 빈 대화에서 실행합니다. 메인과 사용 한도를 공유할 수 있습니다.</div>
         <div class="btn-row">
           <button type="button" class="btn btn-primary" id="auxTabOpen" onclick="auxTab.open()">보조 탭 열기</button>
           <button type="button" class="chip" id="auxWindowOpen" onclick="auxTab.open(true)">별도 창으로 열기</button>
@@ -4963,6 +4967,10 @@ function toggleLoreConstant(idx) {
 }
 function onGreetingChange() {
   const idx = Number(document.getElementById("greetingSelect").value || 0);
+  if (editingMsgIdx===0 && STATE.chatMessages[0]?.isFirstMes) {
+    document.getElementById("greetingSelect").value=String(STATE.scenario.selectedGreeting||0);
+    return showToast("첫 메시지 편집을 마친 뒤 전환하세요.");
+  }
   STATE.scenario.selectedGreeting = idx;
   STATE.scenario.firstMes = (STATE.scenario.greetings || [""])[idx] || "";
   document.getElementById("scFirstMes").value = STATE.scenario.firstMes;
@@ -7147,7 +7155,7 @@ function createTaskTab(main=false) {
       return;
     }
     if (!current && queue.length){
-      // Pairing is user-confirmed. Keep the initiating plugin call pending
+      // Pairing is user-confirmed. Keep the initiating call pending
       // while the new tab starts and until the matching worker is approved.
       if(queue[0].pairing && (!hb || hb.status==="confirm" ||
          (!hb.ready && /입력창을 기다리는/.test(hb.reason||"")))){draw();return;}
@@ -7190,7 +7198,8 @@ function createTaskTab(main=false) {
   async function request(system,turns,opts={}){
     if(main && !supported)return failed(upgrade);
     if(opts.signal?.aborted)return failed("요청 취소");
-    if(opts.plugin && supported && splitSystem && !current && !queue.length &&
+    const canPair=main || !!opts.plugin;
+    if(canPair && supported && splitSystem && !current && !queue.length &&
        (!channel || (lastSync && !connected()))){
       if(!pairing)pairing=showRisuModal({mode:"confirm",title:name+" 연결",
         message:(main?"RP 대화를 보호하기 위해 메인 모델("+opts.expectedModel+")을 별도 작업 탭에서 사용합니다.":"플러그인의 보조 모델 요청을 처리할 탭이 필요합니다.")+
@@ -7217,7 +7226,7 @@ function createTaskTab(main=false) {
         if(i>=0){queue.splice(i,1);task.resolve(failed("요청 취소"));draw();}
       };
       const task={reqId:id(),queued:Date.now(),text,system,expectedModel:opts.expectedModel||"",
-        pairing:!!opts.plugin && (!hb || hb.status==="confirm"),
+        pairing:canPair && (!hb || hb.status==="confirm"),
         resolve:r=>{signal?.removeEventListener("abort",abort);resolve(r);}};
       queue.push(task);
       signal?.addEventListener("abort",abort,{once:true});
@@ -7554,15 +7563,13 @@ async function callAuxLLM(input, opts={}){
     return auxFailure("이 턴의 보조 요청이 취소되었습니다.");
   const aux=ensureAuxState();
   const mode=auxPurposes.includes(opts.mode)?opts.mode:"otherAx";
-  // Only an explicit plugin model call uses this route. Lua LLM and
-  // simpleLLM also use the mode name "model" but are auxiliary by design.
-  const main=!!opts.plugin && mode==="model";
+  // Risu's "model" is the primary model, including Lua and trigger jobs.
+  // Keep explicit API routes, manual input and disabled mode for scripts.
+  const main=mode==="model" && (opts.plugin || aux.mode==="ais_tab");
   const transport=main?"ais_main":aux.mode||"gemini";
   const fixed=typeof opts.staticModel==="string"?opts.staticModel.trim():"";
   const provider=!main && !fixed && !opts.skipProvider && !["off","ais_tab"].includes(transport) && plugins.provider();
   const expectedModel=fixed || (main?bridgeHb?.model:"");
-  if(main && (!expectedModel || expectedModel==="Google AI Studio"))
-    return auxFailure("메인 AIS 모델을 확인할 수 없습니다. 메인 탭에서 Run settings를 열어 모델을 표시한 뒤 다시 시도하세요.");
   const backend=provider?"plugin":transport;
   const sourceId=opts.sourceId;
   const stages=["input","output","start","onButtonClick","onFormSubmit","editInput","editOutput","editRequest","request"];
@@ -7598,6 +7605,10 @@ async function callAuxLLM(input, opts={}){
   auxJobs.set(key,job);
   const perform=async()=>{
     if(signal.aborted)return auxFailure(signal.reason);
+    // Use the normal job history and error notification even for cards
+    // that silently discard an unsuccessful Lua result.
+    if(main && (!expectedModel || expectedModel==="Google AI Studio"))
+      return auxFailure("메인 AIS 모델을 확인할 수 없습니다. 메인 탭에서 Run settings를 열어 모델을 표시한 뒤 다시 시도하세요.");
     if(provider)return provider([...(systemText?[{role:"system",content:systemText}]:[]),...turns],params);
     if(main || transport==="ais_tab")return (main?pluginMainTab:auxTab).request(systemText,turns,{plugin:opts.plugin,expectedModel,signal});
     if(transport==="manual")return showAuxManualModal(systemText,turns,signal);
@@ -8417,6 +8428,17 @@ function showRisuModal(cfg) {
       summary.textContent="메시지 원문 보기 · "+cfg.preview.length.toLocaleString()+"자";
       text.className="risu-modal-body";text.textContent=cfg.preview;
       details.append(summary,text);box.appendChild(details);
+    }
+    if(cfg.copyValue){
+      // Prompts can contain private notes. Reveal only on explicit demand.
+      const details=document.createElement("details"),summary=document.createElement("summary");
+      summary.textContent="복사할 내용 보기 · "+cfg.copyValue.length.toLocaleString()+"자";
+      const text=document.createElement("textarea"),select=document.createElement("button");
+      text.className="ctrl";text.rows=4;text.readOnly=true;text.value=cfg.copyValue;
+      text.setAttribute("aria-label","직접 복사할 내용");
+      select.type="button";select.className="chip";select.textContent="전체 선택";
+      select.onclick=()=>{text.focus({preventScroll:true});text.select();};
+      details.append(summary,text,select);box.appendChild(details);
     }
 
     const closeWith = val => {
@@ -9434,8 +9456,13 @@ function turnCheckpoint() {
   const generation=luaCalls, owner=getActiveChatRecord(), char=STATE.activeCharId;
   let start=performance.now();
   return async ()=>{
-    if(!document.hidden && performance.now()-start>=8){
-      if(performanceMode.high && STATE.chatMessages.length>=24)await yieldTurnSlice();
+    const elapsed=document.hidden ? 0 : performance.now()-start;
+    if(elapsed>=8){
+      // Prioritized continuations are useful for small slices, but several
+      // long hooks in sequence can starve timers and painting. After about
+      // two frames, resume via the regular channel between complete hooks.
+      if(performanceMode.high && STATE.chatMessages.length>=24)
+        await (elapsed>=32 ? yieldForLoad() : yieldTurnSlice());
       else await yieldToChatUI();
       start=performance.now();
     }
@@ -10912,14 +10939,16 @@ function applyMessageRules(host,rules,type,input,ctx){
 }
 
 function highlightRisuQuotes(s) {
-  if (!s || (STATE.uiOpts && STATE.uiOpts.quoteColor === false)) return s;
+  if (!s || STATE.uiOpts?.quoteColor === false || !/["“'‘&]/.test(s)) return s;
   // 1. Double quotes ("..." and “...”) -> bright orange (.risu-dq)
   // Never cross HTML tag/block sentinels (\uE001-\uE006), angle brackets, or newlines!
-  s = s.replace(/"([^"\n<>\uE001-\uE006]+)"/g, '<mark risu-mark="quote2" class="risu-dq">"$1"</mark>');
+  // markdown-it can leave straight quotes before a Korean particle.
+  // At this point only the escaped text token is available.
+  s = s.replace(/&quot;((?:(?!&quot;)[^\n<>\uE001-\uE006])+)&quot;/g, '<mark risu-mark="quote2" class="risu-dq">&quot;$1&quot;</mark>');
   s = s.replace(/“([^”\n<>\uE001-\uE006]+)”/g, '<mark risu-mark="quote2" class="risu-dq">“$1”</mark>');
   // 2. Single quotes ('...' and ‘...’) -> bright blue (.risu-sq), ignoring English apostrophes (don't, it's)!
   s = s.replace(/(?<![A-Za-z0-9_])'([^\s'\n<>\uE001-\uE006](?:[^'\n<>\uE001-\uE006]*[^\s'\n<>\uE001-\uE006])?)'(?![A-Za-z])/g, '<mark risu-mark="quote1" class="risu-sq">\'$1\'</mark>');
-  s = s.replace(/‘([^’\n<>\uE001-\uE006]+)’/g, '<mark risu-mark="quote1" class="risu-sq">‘$1’</mark>');
+  s = s.replace(/‘((?:[^‘’\n<>\uE001-\uE006]|(?<=\w)’(?=[A-Za-z]))+)’(?![A-Za-z])/g, '<mark risu-mark="quote1" class="risu-sq">‘$1’</mark>');
   return s;
 }
 
@@ -10990,7 +11019,7 @@ function renderRisuMarkdown(input, renderAssets = true) {
     }
     md.renderer.rules.softbreak=(tokens,i)=>tokens[i-1]?.type==="html_inline" && /^<br\s*\/?>$/i.test(tokens[i-1].content)
       ? "\n" : "<br>\n";
-    md.renderer.rules.text=(tokens,i)=>highlightRisuQuotes(md.utils.escapeHtml(tokens[i].content));
+    enableChatQuotes(md);
     cardMarkdown=md;
   }
   return cardMarkdown.render(String(input),{renderAssets});
@@ -11276,7 +11305,7 @@ function observeHistoryImage(img) {
 // Prepare pending media in an inert fragment before styles start fetching.
 function mountCardMarkup(root,markup,assetMode,extraStyles="") {
   const lazy=assetMode && (markup.includes("risu-lazy://") || extraStyles.includes("risu-lazy://") ||
-    (hasAnyKnownAssets() && /<(?:img|video|source)\b/i.test(markup)));
+    (hasAnyKnownAssets() && /<(?:img|video|audio|source)\b/i.test(markup)));
   const template=lazy ? document.createElement("template") : null;
   (template||root).innerHTML=markup;
   const target=template?.content||root;
@@ -11295,49 +11324,49 @@ function resolveShadowAssetNodes(shadowRoot) {
   for(const image of shadowRoot.querySelectorAll("img[data-risu-inlay]"))mountImageInlay(image);
   if (!hasAnyKnownAssets()) return 0;
   let hits = 0;
-  const lazyImgNodes = [];   // { el, key }
+  const lazyMedia = [];   // { el, attr, key }
   const lazyStyles = [];
 
-  // 1. Resolve <img src="..."> (both bare asset names AND risu-lazy:// on-demand IDB markers!)
-  const imgs = shadowRoot.querySelectorAll("img[src],video[src],source[src]");
-  for (const img of imgs) {
-    if(img.localName==="img" && !img.hasAttribute("decoding"))img.decoding="async";
-    const rawSrc = (img.getAttribute("src") || "").trim();
-    if (!rawSrc) continue;
-    if(rawSrc.startsWith("blob:"))observeHistoryImage(img);
-    if (rawSrc.startsWith("risu-lazy://")) {
+  // A video can have two independently hydrated assets. Resolve each
+  // attribute while the fragment is inert, before it can start fetching.
+  function resolveMedia(el,attr) {
+    const raw = (el.getAttribute(attr) || "").trim();
+    if (!raw) return;
+    if(raw.startsWith("blob:") && el.localName==="img")observeHistoryImage(el);
+    const marker=raw.startsWith("risu-lazy://");
+    if (!marker && (/^(https?:|data:|blob:|file:)/i.test(raw) || raw.length>200))return;
+    const url=marker ? raw : resolveAssetUrl(raw) || resolveAssetUrlFuzzy([raw]);
+    if(!url)return;
+    if(!marker && el.localName==="img"){
+      const style=STATE.charCard.prebuiltAssetStyle;
+      if(STATE.charCard.prebuiltAssetCommand || style){
+        el.classList.add("root-loaded-image");
+        if(/^[a-zA-Z0-9_-]+$/.test(style))el.classList.add("root-loaded-image-"+style);
+      }
+    }
+    if (url.startsWith("risu-lazy://")) {
       // Preserve the natural-size probe on unsized images. Only native-lazy
       // load a stable slot, never a HUD, button, animation or the greeting.
-      if(performanceMode.high && STATE.chatMessages.length>=24 && !plugins.running.size &&
-         img.matches("img.risu-img[width][height]:not([loading]):not([fetchpriority])") &&
-         img.closest(".risu-chat[data-chat-index]")?.dataset.chatIndex>1 &&
-         !img.closest("button,a,label,[risu-btn],[role=button]") &&
-         ["width","height"].every(k=>/^[1-9]\d*$/.test(img.getAttribute(k)))){
-        managedLoading.add(img);
-        img.loading="lazy";
+      if(marker && el.localName==="img" && performanceMode.high && STATE.chatMessages.length>=24 && !plugins.running.size &&
+         el.matches("img.risu-img[width][height]:not([loading]):not([fetchpriority])") &&
+         el.closest(".risu-chat[data-chat-index]")?.dataset.chatIndex>1 &&
+         !el.closest("button,a,label,[risu-btn],[role=button]") &&
+         ["width","height"].every(k=>/^[1-9]\d*$/.test(el.getAttribute(k)))){
+        managedLoading.add(el);
+        el.loading="lazy";
       }
-      lazyImgNodes.push({ el: img, key: lazyAssetKey(rawSrc.slice(12)) });
-      img.removeAttribute("src");
-      hits++;
-      continue;
+      lazyMedia.push({el,attr,key:lazyAssetKey(url.slice(12))});
+      el.removeAttribute(attr);
+    } else {
+      el.setAttribute(attr,url);
+      if(el.localName==="img")observeHistoryImage(el);
     }
-    if (/^(https?:|data:|blob:|file:)/i.test(rawSrc) || rawSrc.length > 200) continue;
-    const resolved = resolveAssetUrl(rawSrc) || resolveAssetUrlFuzzy([rawSrc]);
-    if (resolved) {
-      const style=STATE.charCard.prebuiltAssetStyle;
-      if(img.localName==="img" && (STATE.charCard.prebuiltAssetCommand || style)){
-        img.classList.add("root-loaded-image");
-        if(/^[a-zA-Z0-9_-]+$/.test(style))img.classList.add("root-loaded-image-"+style);
-      }
-      if (resolved.startsWith("risu-lazy://")) {
-        lazyImgNodes.push({ el: img, key: lazyAssetKey(resolved.slice(12)) });
-        img.removeAttribute("src");
-      } else {
-        img.setAttribute("src", resolved);
-        observeHistoryImage(img);
-      }
-      hits++;
-    }
+    hits++;
+  }
+  for(const el of shadowRoot.querySelectorAll("img[src],video[src],video[poster],audio[src],source[src]")){
+    if(el.localName==="img" && !el.hasAttribute("decoding"))el.decoding="async";
+    if(el.localName==="video")resolveMedia(el,"poster");
+    resolveMedia(el,"src");
   }
 
   // Use non-fetching CSS values while IDB is pending. Update individual
@@ -11346,9 +11375,7 @@ function resolveShadowAssetNodes(shadowRoot) {
     const css=inline ? el.getAttribute("style")||"" : el.textContent;
     if(!inline && !css.includes("risu-lazy://"))return;
     const keys=[];
-    const pending=css.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi,(full,q,target)=>{
-      const t = target.trim();
-      if(!t || /^(https?:|data:|blob:|file:|#)/i.test(t))return full;
+    const pending=mapCardCssUrls(css,(t,full)=>{
       const resolved=t.startsWith("risu-lazy://") ? t : inline && (resolveAssetUrl(t)||resolveAssetUrlFuzzy([t]));
       if(!resolved)return full;
       hits++;
@@ -11365,19 +11392,19 @@ function resolveShadowAssetNodes(shadowRoot) {
   for(const el of shadowRoot.querySelectorAll("[style*='url(' i]"))deferCss(el,true);
   for(const el of shadowRoot.querySelectorAll("style"))deferCss(el,false);
 
-  // 4. Hydrate ONLY the few visible lazy images from IndexedDB in parallel (<15ms!)
+  // Share a single IDB batch with the CSS URLs from the same fragment.
   const allKeys = [
-    ...lazyImgNodes.map(x => x.key),
+    ...lazyMedia.map(x => x.key),
     ...lazyStyles.flatMap(x => x.keys)
   ];
   if (allKeys.length > 0) {
     hydrateLazyIdbKeys(allKeys).then(urlMap => {
-      for (const item of lazyImgNodes) {
-        const u = urlMap.get(item.key);
-        if (u && item.el.isConnected && !item.el.hasAttribute("src")) {
-          item.el.setAttribute("src", u);
-          observeHistoryImage(item.el);
-          if(item.el.localName==="source")item.el.parentElement?.load?.();
+      for (const {el,attr,key} of lazyMedia) {
+        const u = urlMap.get(key);
+        if (u && el.isConnected && !el.hasAttribute(attr)) {
+          el.setAttribute(attr, u);
+          if(el.localName==="img")observeHistoryImage(el);
+          if(el.localName==="source" && !el.parentElement?.hasAttribute("src"))el.parentElement?.load?.();
         }
       }
       for(const {el,keys,inline} of lazyStyles){
@@ -11396,11 +11423,20 @@ function resolveShadowAssetNodes(shadowRoot) {
   return hits;
 }
 
-function resolveCssStyleAssets(cssHtml) {
-  if (!cssHtml || !hasAnyKnownAssets()) return cssHtml;
-  return String(cssHtml).replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (full, q, target) => {
-    const t = target.trim();
-    if (!t || /^(https?:|data:|blob:|file:|#|risu-lazy:)/i.test(t)) return full;
+// Work on CSS values only. Consume quoted strings and comments as whole
+// tokens so e.g. content:"url(room)" is literal, including on IDB hydration.
+function mapCardCssUrls(css,replace) {
+  return css.replace(/\/\*[\s\S]*?(?:\*\/|$)|"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|(?<![\w-])url\(\s*(?:"([^"]*)"\s*|'([^']*)'\s*|([^'"()\s][^'"()]*))\)/gi,
+    (full,double,single,bare)=>{
+      const t=(double??single??bare)?.trim();
+      if(!t || /^(https?:|data:|blob:|file:|#)/i.test(t))return full;
+      return replace(t,full);
+    });
+}
+function resolveCssStyleAssets(css) {
+  if (!/url\(/i.test(css) || !hasAnyKnownAssets()) return css;
+  return mapCardCssUrls(css,(t,full)=>{
+    if (/^risu-lazy:/i.test(t)) return full;
     const resolved = resolveAssetUrl(t) || resolveAssetUrlFuzzy([t]);
     return resolved ? `url('${resolved}')` : full;
   });
@@ -11538,8 +11574,11 @@ function sanitizeCardHtml(htmlStr,ctx,prose=false,held=null) {
     style.textContent=css;
     node.replaceWith(style);
   }
-  for(const style of frag.querySelectorAll("style"))style.textContent=cardCSS(sheets?.get(style)??style.textContent);
+  for(const style of frag.querySelectorAll("style"))style.textContent=cardCSS(resolveCssStyleAssets(sheets?.get(style)??style.textContent));
   for(const node of frag.querySelectorAll("[style]")){
+    const literal=node.getAttribute("style");
+    const css=resolveCssStyleAssets(literal);
+    if(css!==literal)node.setAttribute("style",css);
     if(node.style?.zIndex>=190000)node.style.setProperty("z-index",cardLayer(node.style.zIndex),node.style.getPropertyPriority("z-index"));
   }
   for(const link of frag.querySelectorAll('a[target="_blank"]'))link.rel="noopener noreferrer";
@@ -11699,14 +11738,20 @@ let activeMessageSheets=new Map(), chatFontStyle=null, chatStylePending=false;
 // Only our own immutable constructable sheets may use this cache. Inline
 // styles, external sheets and live plugins still go through the CSSOM.
 let historyFonts=new WeakMap(), currentFontSheets=null, lastBackgroundFonts=null;
-function queueChatStyles(){
+function queueChatStyles(handoff=false){
   if(chatStylePending)return;
   chatStylePending=true;
-  queueMicrotask(()=>{if(chatStylePending)syncChatStyles();});
+  const flush=()=>{if(chatStylePending)syncChatStyles();};
+  // During a turn, adjacent display hooks can transfer the same stylesheet
+  // from the previous message to the newly appended one. Reconcile that
+  // removal once before paint instead of tearing down every shadow root.
+  if(handoff && !document.hidden)requestAnimationFrame(flush);
+  else queueMicrotask(flush);
 }
 function rememberCardStyles(host,includeBackground=false){
   const root=host.shadowRoot;
   const firstPaint=!host.__cardStyles;
+  const owned=host.__cardStyles?.length;
   host.__cardStyles=Array.from(root.querySelectorAll(".chattext style")).filter(n=>!n.closest("svg"));
   host.__backgroundFonts=includeBackground ? [...root.children].filter(n=>n.localName==="style" && n.textContent.includes("@font-face")) : [];
   // A new plain history row can only consume existing global styles. It
@@ -11721,7 +11766,9 @@ function rememberCardStyles(host,includeBackground=false){
     if(activeMessageSheets.size)projectChatSheets(host,[...activeMessageSheets.values()]);
     return;
   }
-  queueChatStyles();
+  queueChatStyles(!!(owned && !host.__cardStyles.length && activeStreamReqId &&
+    performanceMode.high && !plugins.running.size && STATE.chatMessages.length>=24 &&
+    host.classList.contains("risu-msg-body")));
 }
 function syncChatStyles(){
   chatStylePending=false;
@@ -11860,6 +11907,30 @@ function takeThoughtBlocks(input,accept){
 }
 
 let lastBubbleCSS;
+// Only the renderer's plain typography can replace a streaming suffix.
+// Controls, media, custom attributes, styles and plugins use the full mount.
+const richStreamMarkup=/<(?!\/?(?:p|br|strong|em|s|del)>|mark risu-mark="quote[12]" class="risu-[ds]q">|\/mark>)/;
+function updateStreamProse(host,prev,content,index) {
+  if (plugins.running.size || richStreamMarkup.test(prev.content) || richStreamMarkup.test(content)) return false;
+  const root=host.shadowRoot, text=root?.querySelector(".risu-chat > .chattext");
+  if (!text || text.parentElement.dataset.chatIndex!==String(index)) return false;
+  if (prev.thoughts) {
+    // The thought disclosure is outside the mutable answer. Retain its
+    // exact node, scroll position and open state across arriving chunks.
+    const last=text.querySelector(":scope > details.risu-thoughts:last-of-type");
+    if (!last) return false;
+    const range=document.createRange();
+    range.selectNodeContents(text);
+    range.setStartAfter(last);
+    range.deleteContents();
+    text.insertAdjacentHTML("beforeend","\n"+content);
+  } else text.innerHTML=content;
+  for(const mark of text.querySelectorAll("mark[risu-mark]"))mirrorCardClasses(mark);
+  prev.content=content;
+  // A card stylesheet can turn even a normal paragraph into a fixed HUD.
+  if(prev.styles || activeMessageSheets.size)mobileViewer.schedule();
+  return true;
+}
 function renderRisuIntoShadow(outEl, raw, opts = {}) {
   const stripThoughts = opts.stripThoughts !== false;
   const washer=opts.msgIdx==null || opts.msgIdx<0;
@@ -12062,7 +12133,7 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
       html = `<div class="stream-wait">${escHtml(waitMsg)}</div>`;
     }
 
-    return resolveCssStyleAssets(sanitizeCardHtml(html,ctx,true,held));
+    return sanitizeCardHtml(html,ctx,true,held);
   };
 
   const finalizeAndMount = (displayStr) => {
@@ -12237,9 +12308,10 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
         prev.content=prev.content.replace(/risu-lazy:\/\/[^'")\s<>]+/g,url=>currentAssetUrl(ASSET_INDEX,url));
       }
       if(prev && prev.revision===assetRevision && prev.css===shadowCss && prev.styles===bgHtmlEval &&
-         prev.shared===!!sheets && prev.thoughts===thoughtsHtml && prev.content===content &&
-         outEl.shadowRoot?.querySelector(".chattext")) {
-        return content;
+         prev.shared===!!sheets && prev.thoughts===thoughtsHtml) {
+        if(prev.content===content && outEl.shadowRoot?.querySelector(".chattext"))return content;
+        if(streamStatus==="streaming" && performanceMode.high && msgIdx>=0 && !isFirstMes &&
+           updateStreamProse(outEl,prev,content,risuIdx))return content;
       }
       outEl.__paint={revision:assetRevision,css:shadowCss,styles:bgHtmlEval,shared:!!sheets,thoughts:thoughtsHtml,content};
     } else outEl.__paint=null;
@@ -12422,7 +12494,7 @@ function messageStylePart(owner,src,ctx,rules) {
   // may still contain variables invisible to this comparison.
   if(reusable && t.evaluated===source && !t.pending)return t.css;
   const {nodes}=backgroundParts(source);
-  const css=resolveCssStyleAssets(sanitizeCardHtml(nodes.map(n=>n.outerHTML).join("\n"),ctx));
+  const css=sanitizeCardHtml(nodes.map(n=>n.outerHTML).join("\n"),ctx);
   t.staticCSS=cache && (source===t.styles || !/<risu-style\b/i.test(source));
   t.evaluated=!t.staticCSS && !/<risu-style\b/i.test(source) ? source : null;
   t.revision=assetRevision;t.rules=rules;t.css=css;t.pending=css.includes("risu-lazy://");t.hydrations=-1;
@@ -12507,7 +12579,8 @@ function renderBackgroundDom(triggerId=null) {
   if (!host) return;
   queueChatStyles();
   const rev = (host.__luaBgRev = (host.__luaBgRev || 0) + 1);
-  host.__hookSheets=null;
+  const previous=host.__hookSource;
+  host.__hookSource=host.__hookSheets=null;
 
   const rawParts = [],markers=[];
   let hasBody=false;
@@ -12564,7 +12637,7 @@ function renderBackgroundDom(triggerId=null) {
     host.__toggleScope=scope;
     let html = String(srcHtml || "");
     if (html.includes("{{")) html = evalCBS(html, ctx);
-    html = resolveCssStyleAssets(sanitizeCardHtml(html,ctx));
+    html = sanitizeCardHtml(html,ctx);
 
     const isLight = STATE.theme === "light";
     const bgBaseCss = `
@@ -12622,15 +12695,31 @@ function renderBackgroundDom(triggerId=null) {
     // kilobytes of CSS through every Lua string/pattern operation.
     const markerLayout=!hasBody && markers.length && rawParts.some(s=>s.length>32768);
     const hookInput=hasBody||markerLayout ? text : evalCBS(rawParts.join("\n").trim(),ctx);
+    // A pending hook is not an empty stylesheet. Hold only the previous
+    // CSS for this exact input, room and VM, never a HUD or a hook result.
+    // A second render may supersede this one before either promise settles.
+    const source=performanceMode.high && STATE.chatMessages.length>=24 &&
+      !hasExpandedBody && !plugins.running.size ? {generation,scope,base:MODULE,rawParts,hookInput,assetRevision} : null;
+    if(source && previous && previous.generation===generation && previous.scope===scope &&
+       previous.base===MODULE && previous.hookInput===hookInput && previous.assetRevision===assetRevision &&
+       previous.rawParts.length===rawParts.length && rawParts.every((s,i)=>s===previous.rawParts[i])){
+      host.__hookSource=previous;
+      host.__hookSheets=previous.sheets;
+    }
+    const clearPrevious=()=>{
+      if(!host.__hookSource)return;
+      host.__hookSource=host.__hookSheets=null;
+      queueChatStyles();
+    };
     runLuaEditDisplay(hookInput, { index: -1, isBackgroundDom: true },ctx.triggerId).then(s=>current()?plugins.pipe("script:display",s):s).then(luaOut => {
       if (!current()) return;
-      if(typeof luaOut!=="string" || luaOut===hookInput)return;
+      if(typeof luaOut!=="string" || luaOut===hookInput)return clearPrevious();
       const transformed=transform(hasExpandedBody?luaOut:withoutEchoedStyles(hookInput,luaOut));
       if(!hasExpandedBody){
         const parts=backgroundParts(transformed);
         if(!parts.hasBody && parts.nodes.length){
           const fragment=document.createElement("template");
-          fragment.innerHTML=resolveCssStyleAssets(sanitizeCardHtml(parts.nodes.map(n=>n.outerHTML).join("\n"),ctx));
+          fragment.innerHTML=sanitizeCardHtml(parts.nodes.map(n=>n.outerHTML).join("\n"),ctx);
           host.__hookSheets=Array.from(fragment.content.querySelectorAll("style"),node=>{
             const css=node.textContent,media=node.media;
             const key=media+"\u0000"+css;
@@ -12642,12 +12731,18 @@ function renderBackgroundDom(triggerId=null) {
             }
             return {css,media,sheet};
           });
+          host.__hookSource=source && {...source,sheets:host.__hookSheets};
           queueChatStyles();
           return;
         }
       }
+      clearPrevious();
       mountBgDom(transformed);
-    }).catch(error=>{if(current())console.warn("[RisuDisplay] background",error);});
+    }).catch(error=>{
+      if(!current())return;
+      clearPrevious();
+      console.warn("[RisuDisplay] background",error);
+    });
   }
 }
 
@@ -12725,7 +12820,7 @@ function initBridgeClient() {
       else if (msg.type === "http_result") handleIncomingBridgeHttpResult(msg.payload);
       updateBridgeStatusUI();
     });
-    try { window.parent.postMessage({ __soakmaBridge: true, dir: "to-ais", type: "hello", payload:{viewerVersion:"1.14.10"} }, "*"); } catch {}
+    try { window.parent.postMessage({ __soakmaBridge: true, dir: "to-ais", type: "hello", payload:{viewerVersion:"1.14.12"} }, "*"); } catch {}
   }
 
   // 1. CustomEvent transport (100% MV3 / Mobile Edge / Firefox safe!)
@@ -12850,7 +12945,30 @@ function clearAckWatchdog() {
   if (bar) bar.style.display = "none";
 }
 
+function detachBridgeTurn() {
+  // A reroll reserves an empty swipe on the live message. Never leave
+  // the original room pointing at a response that no longer has an owner.
+  if (activeStreamReqId?.startsWith("rr_")) {
+    const msg=STATE.chatMessages.find(m=>m.reqId===activeStreamReqId);
+    if (msg && rerollOrigins.has(msg)) {
+      if (!msg.raw?.trim()) restoreRerollSource(msg);
+      else {
+        rerollOrigins.delete(msg);
+        msg.status="done";
+        msg.waitHint="";
+      }
+      delete msg.reqId;
+    }
+  }
+  clearAckWatchdog();
+  activeStreamReqId = null;
+}
+
 function pullLatestFromAIS() {
+  if (activeStreamReqId?.startsWith("imp_")) {
+    showToast("대필 요청이 끝난 뒤 최신 답변을 가져오세요.");
+    return;
+  }
   if (!canSendToBridge()) {
     showToast("🔴 브릿지가 감지되지 않았습니다. 탭1에서 답변을 복사해 뷰어에 붙여넣을 수 있습니다.");
     return;
@@ -13046,8 +13164,7 @@ function markSystemPushedNow() {
 function pushSystemToAIS() {
   compileForAIS();
   if (!canSendToBridge()) {
-    copySystemPrompt();
-    showToast("🔴 브릿지 미감지 — System Instructions를 클립보드에 복사했습니다!");
+    copyText(lastCompiledSystem,"🔴 브릿지 미감지 — System Instructions를 클립보드에 복사했습니다!");
     return;
   }
   const reqId="sys_"+Date.now();
@@ -13093,6 +13210,8 @@ function ensureInitialChatMessage() {
 }
 
 function swipeFirstMessage(delta) {
+  if (editingMsgIdx===0 && STATE.chatMessages[0]?.isFirstMes)
+    return showToast("첫 메시지 편집을 마친 뒤 전환하세요.");
   const gs = STATE.scenario.greetings || [""];
   if (gs.length <= 1) return;
   const cur = Number(STATE.scenario.selectedGreeting || 0);
@@ -13119,8 +13238,6 @@ function swipeFirstMessage(delta) {
 // ============================================================
 let editingMsgIdx = -1;
 let currentLeftTab = "chars";
-let activeImpersonateReqId = null;
-
 function getActiveCharRecord() {
   if (!STATE.activeCharId || !Array.isArray(STATE.characters)) return null;
   return STATE.characters.find(c => c.id === STATE.activeCharId) || null;
@@ -13184,7 +13301,7 @@ function detachCardView(){
   // Preserve authored controls, not the preset's global writing preferences.
   const ch=getActiveCharRecord();
   if(ch)ch.controlValues=takeControlValues(source=>source==="char" || source?.startsWith("mod:"));
-  activeStreamReqId=null;
+  detachBridgeTurn();
   editingMsgIdx=-1;
   dismissPendingLuaUserMsg();
   const wrap=document.getElementById("chatStream");
@@ -13193,6 +13310,7 @@ function detachCardView(){
   wrap.__owner=null;
   const bg=document.getElementById("risuBackgroundDomHost");
   bg.__luaBgRev=(bg.__luaBgRev||0)+1;
+  bg.__hookSource=bg.__hookSheets=null;
   bg.shadowRoot?.replaceChildren();
   mobileViewer.schedule();
   syncChatStyles();
@@ -13413,7 +13531,7 @@ async function deleteSavedCharacter(charId, ev) {
 function createNewChatSession(title = "") {
   commitStateToActiveChar();
   const ch = getActiveCharRecord();
-  activeStreamReqId = null;
+  detachBridgeTurn();
   editingMsgIdx = -1;
   dismissPendingLuaUserMsg();
   STATE.chatMessages = [];
@@ -13466,7 +13584,7 @@ function switchChatSession(chatId) {
 
 function activateChatSession(ch, target) {
   ch.activeChatId = target.id;
-  activeStreamReqId = null;
+  detachBridgeTurn();
   editingMsgIdx = -1;
   dismissPendingLuaUserMsg();
   resetLuaEngines();
@@ -13563,7 +13681,7 @@ function portableChat(room) {
 }
 
 function chatTransferBusy() {
-  return !!(activeStreamReqId || preparingTurn || pendingOutputs || activeImpersonateReqId || luaCalls.size);
+  return !!(activeStreamReqId || preparingTurn || pendingOutputs || luaCalls.size);
 }
 
 function exportChatJson(chatId,format="viewer") {
@@ -13659,25 +13777,38 @@ function deleteChatSession(chatId, ev) {
   permitRemoval("room",ch.id,chatId);
   ch.chats = ch.chats.filter(c => c.id !== chatId);
   if (ch.activeChatId === chatId) {
+    detachBridgeTurn();
+    editingMsgIdx=-1;
+    dismissPendingLuaUserMsg();
     ch.activeChatId = ch.chats[0].id;
     hydrateStateFromActiveChar();
     refreshRoomScope();
     resetLuaEngines();
     renderChatStream();
     updateTopbarCharUI();
+    updateBridgeStatusUI();
   }
   saveState();
   renderLeftDrawer();
 }
 
 function branchChatAt(msgIdx) {
+  const last=STATE.chatMessages[msgIdx];
+  if (!last) return;
+  const receiving=m=>m.reqId && ["sending","ack","thinking","generating","streaming"].includes(m.status);
+  if (receiving(last) && !last.raw?.trim() && !rerollOrigins.has(last))
+    return showToast("아직 답변이 없습니다. 앞 메시지에서 분기하거나 응답을 기다려 주세요.");
   commitStateToActiveChar();
-  clearAckWatchdog();
-  activeStreamReqId=null;
+  detachBridgeTurn();
   editingMsgIdx=-1;
   dismissPendingLuaUserMsg();
   const ch = getActiveCharRecord();
   const sliced = JSON.parse(JSON.stringify((STATE.chatMessages || []).slice(0, msgIdx + 1)));
+  // Copy the text available at the fork, never the transport subscription.
+  for (const m of sliced) if (m.reqId) {
+    if (receiving(m)) { m.status="done"; m.waitHint=""; }
+    delete m.reqId;
+  }
   const clonedVars = JSON.parse(JSON.stringify(timedDisplay.snapshot(STATE.chatVars) || {}));
   const clonedLore = JSON.parse(JSON.stringify(STATE.localLore || []));
   const newChat = {
@@ -13712,6 +13843,7 @@ function branchChatAt(msgIdx) {
   renderChatStream();
   updateTopbarCharUI();
   updateFirstMesSyncUI();
+  updateBridgeStatusUI();
   renderLeftDrawer();
   showToast(`🌿 ${msgIdx + 1}번째 메시지에서 새 채팅방으로 분기했습니다!`);
 }
@@ -13816,6 +13948,16 @@ function switchLeftTab(tab, btn) {
   renderLeftDrawer();
 }
 
+async function renameBookmark(idx) {
+  const msg=STATE.chatMessages[idx];
+  if (!msg?.bookmarked) return;
+  const name=await risuAlertInput("북마크 이름을 입력하세요.", msg.bookmarkName || "");
+  if (!name?.trim() || STATE.chatMessages[idx]!==msg || !msg.bookmarked) return;
+  msg.bookmarkName=name.trim();
+  saveState();
+  renderLeftDrawer();
+}
+
 function renderLeftDrawer() {
   const body = document.getElementById("leftDrawerBody");
   if (!body) return;
@@ -13900,12 +14042,16 @@ function renderLeftDrawer() {
     } else {
       body.innerHTML = bms.map(({ m, i }) => {
         const sn = (m.raw || "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").slice(0, 48);
-        return `<div class="roster-item" onclick="closeLeftDrawer(); scrollToChatMsg(${i})">
-          <div class="roster-ava" style="width:34px;height:34px;font-size:15px;">🔖</div>
-          <div class="roster-info">
-            <div class="roster-name">#${i + 1} ${m.role === "user" ? escHtml(STATE.scenario.user || "유저") : escHtml(STATE.scenario.char || "캐릭터")}</div>
-            <div class="roster-meta">${escHtml(sn || "(내용)")}</div>
-          </div>
+        const sender=m.role === "user" ? STATE.scenario.user || "유저" : STATE.scenario.char || "캐릭터";
+        return `<div class="roster-item bookmark-item">
+          <button type="button" class="bookmark-jump" onclick="closeLeftDrawer(); scrollToChatMsg(${i})">
+            <span class="roster-ava" aria-hidden="true" style="width:34px;height:34px;font-size:15px;">🔖</span>
+            <span class="roster-info">
+              <span class="roster-name">#${i + 1} ${escHtml(m.bookmarkName || sender)}</span>
+              <span class="roster-meta">${escHtml(sn || "(내용)")}</span>
+            </span>
+          </button>
+          <button type="button" class="risu-tool-btn" onclick="renameBookmark(${i})" title="북마크 이름 변경" aria-label="북마크 이름 변경">✏️</button>
         </div>`;
       }).join("");
     }
@@ -14020,14 +14166,10 @@ function onChatInputResize() {
 }
 function onChatInputKeydown(ev) {
   if (ev.isComposing || ev.keyCode === 229) return;
-  if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) {
+  if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey || (STATE.uiOpts?.sendOnEnter && !ev.shiftKey))) {
     ev.preventDefault();
-    onChatPrimaryAction();
-    return;
-  }
-  if (STATE.uiOpts && STATE.uiOpts.sendOnEnter && ev.key === "Enter" && !ev.shiftKey) {
-    ev.preventDefault();
-    onChatPrimaryAction();
+    // Only an explicit press on the stop control may cancel a running turn.
+    if (!activeStreamReqId) onChatPrimaryAction();
   }
 }
 function onChatPrimaryAction() {
@@ -14060,36 +14202,46 @@ function onChatPrimaryAction() {
 }
 
 function openExpandComposer() {
-  const cur = document.getElementById("chatInput")?.value || "";
+  const ci = document.getElementById("chatInput");
   const root = document.getElementById("risuModalRoot");
-  if (!root) return;
+  if (!ci || !root || root.querySelector("#expandedComposeTa")) return;
   const bd = document.createElement("div");
   bd.className = "risu-modal-backdrop";
-  bd.innerHTML = `<div class="risu-modal" style="max-width:560px;">
-    <div class="risu-modal-title">⤢ 입력창 크게 쓰기</div>
-    <textarea id="expandedComposeTa" class="ctrl" rows="9" placeholder="긴 대사나 행동 묘사를 편하게 작성하세요..." style="font-size:15px;line-height:1.65;">${escHtml(cur)}</textarea>
+  bd.innerHTML = `<div class="risu-modal" role="dialog" aria-labelledby="expandTitle" style="max-width:560px;">
+    <div class="risu-modal-title" id="expandTitle">⤢ 입력창 크게 쓰기</div>
+    <textarea id="expandedComposeTa" aria-labelledby="expandTitle" class="ctrl" rows="9" placeholder="긴 대사나 행동 묘사를 편하게 작성하세요..." style="font-size:15px;line-height:1.65;"></textarea>
     <div class="risu-modal-actions">
       <button type="button" class="chip" id="expCancel">닫기</button>
       <button type="button" class="chip accent" id="expSend">🚀 바로 전송</button>
     </div>
   </div>`;
-  const close = () => { try { root.removeChild(bd); } catch {} };
-  bd.querySelector("#expCancel").onclick = () => {
-    const v = bd.querySelector("#expandedComposeTa").value;
-    const ci = document.getElementById("chatInput");
-    if (ci) { ci.value = v; onChatInputResize(); }
-    close();
+  const ta = bd.querySelector("#expandedComposeTa");
+  // HTML parsing consumes an initial LF in a textarea. Transfer plain text
+  // and the native UTF-16 selection without reparsing or losing its direction.
+  function transfer(from, to) {
+    if (to.value !== from.value) to.value = from.value;
+    to.setSelectionRange(from.selectionStart, from.selectionEnd, from.selectionDirection);
+  }
+  function close(send) {
+    if (send && (activeStreamReqId || preparingTurn)) return showToast("현재 응답이 끝나면 전송할 수 있습니다. 초안은 유지됩니다.");
+    transfer(ta, ci);
+    bd.remove();
+    onChatInputResize();
+    if (send && ci.value.trim()) onChatSendOrStop();
+    else if (matchMedia("(pointer:fine)").matches) ci.focus({preventScroll:true});
+  }
+  bd.querySelector("#expCancel").onclick = () => close(false);
+  bd.querySelector("#expSend").onclick = () => close(true);
+  bd.onclick = ev => { if (ev.target === bd) close(false); };
+  bd.onkeydown = ev => {
+    if (ev.key !== "Escape" || ev.isComposing || ev.keyCode === 229) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    close(false);
   };
-  bd.querySelector("#expSend").onclick = () => {
-    const v = bd.querySelector("#expandedComposeTa").value;
-    const ci = document.getElementById("chatInput");
-    if (ci) { ci.value = v; onChatInputResize(); }
-    close();
-    if (v.trim()) onChatSendOrStop();
-  };
-  bd.onclick = ev => { if (ev.target === bd) bd.querySelector("#expCancel").click(); };
+  transfer(ci, ta);
   root.appendChild(bd);
-  setTimeout(() => bd.querySelector("#expandedComposeTa")?.focus(), 40);
+  ta.focus({preventScroll:true});
 }
 
 function openVarInspector() {
@@ -14200,10 +14352,24 @@ function openDisplaySettingsModal() {
 }
 
 // --- RisuAI Reroll, Swipes, Continue & Impersonate ---
+// Remember the selected source per response without persisting request bookkeeping.
+const rerollOrigins = new WeakMap();
+function restoreRerollSource(msg) {
+  if (!Array.isArray(msg?.swipes) || msg.swipes.length<=1) return;
+  msg.swipes.pop();
+  msg.swipeIdx = rerollOrigins.get(msg) ?? msg.swipes.length - 1;
+  rerollOrigins.delete(msg);
+  msg.raw = msg.swipes[msg.swipeIdx].raw || "";
+  msg.thought = msg.swipes[msg.swipeIdx].thought || "";
+  msg.waitHint = "";
+  msg.status = "done";
+}
 function swipeMessageVersion(idx, delta) {
+  if (editingMsgIdx===idx) return showToast("편집을 마친 뒤 버전을 바꾸세요.");
   if(outputInFlight?.msg===STATE.chatMessages[idx])return showToast("카드 처리가 끝난 뒤 버전을 바꾸세요.");
   const m = (STATE.chatMessages || [])[idx];
   if (!m || !Array.isArray(m.swipes) || m.swipes.length <= 1) return;
+  if (activeStreamReqId && m.reqId === activeStreamReqId) return showToast("현재 응답이 끝나면 버전을 바꿀 수 있습니다.");
   const next = ((m.swipeIdx || 0) + delta + m.swipes.length) % m.swipes.length;
   m.swipeIdx = next;
   m.raw = m.swipes[next].raw || "";
@@ -14225,6 +14391,7 @@ function rerollLastMessage() {
     return;
   }
   const msg = msgs[lastAiIdx];
+  if (editingMsgIdx === lastAiIdx) return showToast("편집을 마친 뒤 재생성하세요.");
   if (!canSendToBridge()) {
     showToast("🔴 브릿지가 감지되지 않았습니다. 탭1에서 Rerun 버튼을 직접 눌러주세요.");
     return;
@@ -14234,6 +14401,7 @@ function rerollLastMessage() {
   if (!Array.isArray(msg.swipes) || !msg.swipes.length) {
     msg.swipes = [{ raw: msg.raw || "", thought: msg.thought || "" }];
   }
+  rerollOrigins.set(msg, msg.swipeIdx ?? 0);
   msg.swipes.push({ raw: "", thought: "" });
   msg.swipeIdx = msg.swipes.length - 1;
   msg.raw = "";
@@ -14258,11 +14426,11 @@ function continueLastResponse() {
 }
 
 function impersonateUserTurn() {
-  if (activeStreamReqId) return;
+  if (activeStreamReqId || preparingTurn || outputInFlight?.generation===luaCalls)
+    return showToast("현재 요청이 끝난 뒤 대필할 수 있습니다.");
   if (!canSendToBridge()) { showToast("🔴 브릿지 연결 시 대필(Impersonate)을 사용할 수 있습니다."); return; }
   const userName = STATE.scenario.user || "유저";
-  const reqId = "imp_" + Date.now();
-  activeImpersonateReqId = reqId;
+  const reqId = "imp_" + Date.now() + "_" + Math.random().toString(36).slice(2,9);
   activeStreamReqId = reqId;
   updateBridgeStatusUI();
   startAckWatchdog(reqId);
@@ -14271,27 +14439,70 @@ function impersonateUserTurn() {
   showToast(`🎭 ${userName}의 다음 대사 대필 요청 중...`);
 }
 
+async function offerUserDraft(data) {
+  const answer = String(data.answer || "").trim();
+  if (data.stopped) return showToast("대필을 중지했습니다.");
+  if (data.status !== "done" || data.error || !answer)
+    return showToast("⚠️ "+(data.error || "대필 답변을 받지 못했습니다."));
+  const editor = document.getElementById("expandedComposeTa") || document.getElementById("chatInput");
+  const prior = editor.value;
+  if (prior) {
+    const room = STATE.chatMessages;
+    const append = await showRisuModal({mode:"confirm", title:"대필 답변",
+      message:"작성 중인 초안 뒤에 다음 내용을 추가할까요?\n\n"+answer});
+    if (!append || room !== STATE.chatMessages || !editor.isConnected) return;
+    if (prior !== editor.value || activeStreamReqId || preparingTurn)
+      return showToast("작성 상태가 달라져 기존 초안을 유지했습니다.");
+  }
+  editor.value = prior + (prior && !prior.endsWith("\n") ? "\n" : "") + answer;
+  if (editor.id === "chatInput") onChatInputResize();
+  showToast("🎭 유저 대사 대필이 입력창에 채워졌습니다!");
+}
+
 function toggleBookmarkMsg(idx) {
   const m = (STATE.chatMessages || [])[idx];
   if (!m) return;
   m.bookmarked = !m.bookmarked;
   saveState();
-  renderChatStream();
-  renderLeftDrawer();
+  // A bookmark only changes row metadata. Remounting the chat also loses
+  // drafts and form state inside unrelated bubbles.
+  const row=document.getElementById("chatStream").children[idx];
+  if (row?.dataset.msgId===String(m.id)) {
+    row.classList.toggle("bookmarked", m.bookmarked);
+    // Invalidate only this header. A script may change the flag again
+    // before the next full render, including back to its initial value.
+    row.__header=null;
+    const button=row.querySelector(".risu-msg-tools [data-bookmark]");
+    if (button) {
+      button.classList.toggle("active", m.bookmarked);
+      button.setAttribute("aria-pressed", String(m.bookmarked));
+    }
+  }
+  if (currentLeftTab==="bookmarks" && document.getElementById("risuLeftDrawer").classList.contains("open")) renderLeftDrawer();
   showToast(m.bookmarked ? "🔖 북마크에 저장되었습니다!" : "북마크가 해제되었습니다.");
+}
+
+// A local view change has no new card text or variables. Use the same
+// indexed refresh as Lua, with full reconciliation on a structural change.
+function refreshMessageView(idx, previous=-1) {
+  const rows=new Set([toRisuChatIndex(idx,STATE.chatMessages[idx].isFirstMes)]);
+  if(previous>=0 && previous!==idx && STATE.chatMessages[previous])
+    rows.add(toRisuChatIndex(previous,STATE.chatMessages[previous].isFirstMes));
+  renderChatStream({rows,localView:true});
 }
 
 function toggleRawMsg(idx) {
   const m = (STATE.chatMessages || [])[idx];
   if (!m) return;
+  if (editingMsgIdx===idx) return showToast("편집을 마친 뒤 원문 보기를 전환하세요.");
   m.showRaw = !m.showRaw;
-  renderChatStream();
+  refreshMessageView(idx);
 }
 
 function resetChatSession() {
   if (!confirm("현재 채팅방의 대화 기록과 카드 변수 상태를 초기화할까요?")) return;
   permitShorterRoom(0);
-  activeStreamReqId = null;
+  detachBridgeTurn();
   editingMsgIdx = -1;
   dismissPendingLuaUserMsg();
   STATE.chatMessages = [];
@@ -14314,10 +14525,11 @@ function resetChatSession() {
 // chat and let the browser collect them when that chat is removed.
 const togglesByChat = new WeakMap();
 
-function snapshotMsgInputStates(wrap, onlyRows) {
+function snapshotMsgInputStates(wrap, onlyRows, selectedRows) {
   const saved = wrap?.__toggleStates;
   if (!saved) return;
-  wrap.querySelectorAll(".risu-msg[data-msg-id]").forEach(row => {
+  const rows=selectedRows || wrap.querySelectorAll(".risu-msg[data-msg-id]");
+  rows.forEach(row => {
     if(onlyRows && !onlyRows.has(toRisuChatIndex(row.__index,row.__first)))return;
     const mid = row.dataset.msgId;
     const sr = row.querySelector(".risu-msg-body")?.shadowRoot;
@@ -14338,11 +14550,28 @@ function renderChatStream(plan) {
   const chat = getActiveChatRecord() || STATE;
   const msgs = STATE.chatMessages || [];
   const triggerId=plan?.triggerId;
+  // A turn or a card refresh can arrive while the user is composing an
+  // edit. Follow the actual message, never a matching id in a cloned room.
+  const editor=editingMsgIdx>=0 && wrap.__owner===chat && wrap.children[editingMsgIdx]?.__editor;
+  if(editor && msgs[editingMsgIdx]!==editor.message)editingMsgIdx=msgs.indexOf(editor.message);
   // If rows were added, removed or reordered we need a structural update.
+  const selectedRows=plan?.localView && performanceMode.high && msgs.length>=24 && !plugins.running.size ? [] : null;
   const onlyRows=plan?.rows?.size && !plan.full && wrap.__owner===chat &&
-    wrap.children.length===msgs.length && msgs.every((m,i)=>wrap.children[i].dataset.msgId===String(m.id))
+    wrap.children.length===msgs.length && msgs.every((m,i)=>{
+      const row=wrap.children[i];
+      if(selectedRows && plan.rows.has(toRisuChatIndex(i,m.isFirstMes)))selectedRows.push(row);
+      return row.dataset.msgId===String(m.id);
+    })
     ? plan.rows : null;
-  snapshotMsgInputStates(wrap,onlyRows);
+  snapshotMsgInputStates(wrap,onlyRows,onlyRows && selectedRows);
+  // Local raw/edit changes only replace these bodies. Plain consumers
+  // receive existing styles on mount. Removing a provider or adding any
+  // new shared styles (rememberCardStyles) still requires a full pass.
+  const localConsumers=onlyRows && selectedRows && selectedRows.every(row=>{
+    const body=row.__body;
+    return body && !body.__cardStyles?.length && !body.__backgroundFonts?.length &&
+      !body.__sheets?.some(sheet=>historyFonts.get(sheet)?.size!==0);
+  });
   if(!onlyRows)applyUiOpts();
   if(!togglesByChat.has(chat))togglesByChat.set(chat,new Map());
   const savedToggles = wrap.__toggleStates = togglesByChat.get(chat);
@@ -14366,7 +14595,7 @@ function renderChatStream(plan) {
   // heavy pages. Header controls can change independently of the message.
   const retain=msgs.length>=16 || (STATE.charCard?.backgroundHTML?.length||0)>32768 ||
     STATE.extraModules?.some(m=>m.enabled && m.backgroundEmbedding?.length>32768);
-  if(!onlyRows && (!retain || wrap.__owner!==chat || !wrap.firstElementChild?.classList.contains("risu-msg")))wrap.replaceChildren();
+  if(!onlyRows && ((!retain && !editor) || wrap.__owner!==chat || !wrap.firstElementChild?.classList.contains("risu-msg")))wrap.replaceChildren();
   wrap.__owner=chat;
   const greetingsLen = (STATE.scenario.greetings || [""]).length;
   const hideSender=hideChatSender();
@@ -14455,11 +14684,14 @@ function renderChatStream(plan) {
     };
     // Phones show only the menu launcher. Keep a header snapshot, not a
     // second reference to message data or a global queue of detached rows.
-    const model=m.role==="model", bookmarked=Boolean(m.bookmarked), raw=Boolean(m.showRaw), editing=editingMsgIdx===idx;
-    function buildTools(){
+    const model=m.role==="model", raw=Boolean(m.showRaw), editing=editingMsgIdx===idx;
+    function buildTools(bookmarked){
       tools.__buildTools=null;
       if (isLastAi) tools.appendChild(mkBtn("↻", "응답 재생성 (Reroll)", () => rerollLastMessage()));
-      tools.appendChild(mkBtn("🔖", "북마크", () => toggleBookmarkMsg(idx), bookmarked));
+      const bookmark=mkBtn("🔖", "북마크", () => toggleBookmarkMsg(idx), bookmarked);
+      bookmark.dataset.bookmark="";
+      bookmark.setAttribute("aria-pressed", String(bookmarked));
+      tools.appendChild(bookmark);
       tools.appendChild(mkBtn("🌿", "여기서 채팅 분기", () => branchChatAt(idx)));
       if (model) tools.appendChild(mkBtn("</>", "원문 / 렌더 전환", () => toggleRawMsg(idx), raw));
       tools.appendChild(mkBtn("✏️", "인라인 편집", () => startInlineEdit(idx), editing));
@@ -14467,9 +14699,9 @@ function renderChatStream(plan) {
       tools.appendChild(mkBtn("🗑️", "삭제", () => deleteChatMessage(idx)));
     }
     if(deferTools){
-      tools.__buildTools=buildTools;
+      tools.__buildTools=()=>buildTools(Boolean(STATE.chatMessages[idx]?.bookmarked));
       wrap.__deferredTools=true;
-    }else buildTools();
+    }else buildTools(Boolean(m.bookmarked));
     const more=mkBtn("•••","메시지 도구",()=>mobileViewer.messageMenu(tools,more));
     more.className="mobile-more";
     more.setAttribute("aria-label","메시지 도구");
@@ -14492,16 +14724,17 @@ function renderChatStream(plan) {
   const verifyHistory=displayPlan && plan?.turn && sameContext &&
     !rules.some(r=>r.type==="editdisplay" && (r.meta.actions.has("inject") || /^@@(?:emo |inject)/.test(r.out)));
   msgs.forEach((m,idx)=>{
-    if(onlyRows && (editingMsgIdx===idx || !onlyRows.has(toRisuChatIndex(idx,m.isFirstMes))))return;
+    if(onlyRows && ((!plan.localView && editingMsgIdx===idx) || !onlyRows.has(toRisuChatIndex(idx,m.isFirstMes))))return;
     const isLastAi = m.role === "model" && !m.isFirstMes && idx === msgs.length - 1;
     const prior=wrap.children[idx];
     const header=[m.status,isLastAi,m.swipes?.length,m.swipeIdx,m.bookmarked,m.emotion];
     const key=m.id || m;
-    const reuse=retain && prior?.__key===key && prior.__index===idx && prior.__role===m.role &&
+    const keepEditor=editor && editingMsgIdx===idx && prior?.__editor===editor;
+    const reuse=keepEditor || retain && prior?.__key===key && prior.__index===idx && prior.__role===m.role &&
       prior.__first===m.isFirstMes && !m.showRaw && editingMsgIdx!==idx && prior.__body?.parentElement===prior &&
       (m.role!=="user" || !!prior.__body.shadowRoot);
     const row=reuse ? prior : createRow(m,idx,isLastAi);
-    if(reuse && (!sameContext || !prior.__header.every((v,i)=>v===header[i]))){
+    if(reuse && (!sameContext || !prior.__header?.every((v,i)=>v===header[i]))){
       const fresh=createRow(m,idx,isLastAi);
       row.className=fresh.className;
       row.firstElementChild.replaceWith(fresh.firstElementChild);
@@ -14515,18 +14748,35 @@ function renderChatStream(plan) {
     const body = reuse ? prior.__body : document.createElement("div");
     row.__body=body;
     if(!reuse)body.className = "risu-msg-body chat-msg-body";
-    if (editingMsgIdx === idx) {
+    if (editingMsgIdx===idx && editor) {
+      row.__editor=editor;
+      if(!keepEditor)body.appendChild(editor.element);
+    } else if (editingMsgIdx === idx) {
       const ed = document.createElement("div");
       ed.className = "risu-inline-editor";
+      row.__editor={message:m,element:ed};
+      const original=m.raw;
+      const current=()=>ed.isConnected && STATE.chatMessages[editingMsgIdx]===m;
       const ta = document.createElement("textarea");
       ta.className = "ctrl";
       ta.value = m.raw || "";
       const bar = document.createElement("div");
       bar.style.cssText = "display:flex;justify-content:flex-end;gap:6px;";
       const bCancel = document.createElement("button"); bCancel.type = "button"; bCancel.className = "chip"; bCancel.textContent = "취소";
-      bCancel.onclick = () => { editingMsgIdx = -1; renderChatStream(); };
+      bCancel.onclick = () => {
+        if(!current())return;
+        const index=editingMsgIdx;
+        editingMsgIdx=-1;
+        refreshMessageView(index);
+      };
       const bSave = document.createElement("button"); bSave.type = "button"; bSave.className = "chip accent"; bSave.textContent = "💾 저장";
-      bSave.onclick = () => {
+      bSave.onclick = async () => {
+        if(!current())return;
+        const latest=m.raw;
+        if(latest!==original && latest!==ta.value){
+          if(!await risuAlertConfirm("편집하는 동안 원문이 변경됐습니다. 현재 초안으로 덮어쓸까요?") || !current())return;
+          if(m.raw!==latest)return showToast("원문이 다시 변경됐습니다. 확인 후 저장하세요.");
+        }
         setEditedMessageText(m,ta.value);
         editingMsgIdx = -1;
         saveState();
@@ -14580,7 +14830,7 @@ function renderChatStream(plan) {
   });
   while(wrap.childElementCount>msgs.length)wrap.lastElementChild.remove();
   pruneHistoryImages();
-  syncChatStyles();
+  if(!localConsumers || chatStylePending)syncChatStyles();
   updateComposerButtonMode();
 }
 
@@ -14595,7 +14845,10 @@ function updateSingleChatBubble(msg) {
     nameEl.textContent = (hideChatSender()?"":who) + stTag;
   }
   const body = row.querySelector(".risu-msg-body");
-  if (body && editingMsgIdx !== idx && !msg.showRaw) {
+  if (body && editingMsgIdx !== idx && msg.showRaw) {
+    const pre=body.querySelector(".risu-raw-pre");
+    if(pre)pre.textContent=msg.raw || "";
+  } else if (body && editingMsgIdx !== idx) {
     const wait=body.shadowRoot?.querySelector(".stream-wait");
     if(wait && !msg.raw && !msg.thought && msg.waitHint && ["ack","thinking","generating"].includes(msg.status)){
       wait.textContent=msg.waitHint;
@@ -14626,22 +14879,35 @@ function setEditedMessageText(m,text) {
   if(swipe)swipe.raw=text;
 }
 function startInlineEdit(idx) {
-  editingMsgIdx = (editingMsgIdx === idx) ? -1 : idx;
-  renderChatStream();
+  if (!STATE.chatMessages[idx]) return;
+  if (activeStreamReqId && STATE.chatMessages[idx]?.reqId === activeStreamReqId) return showToast("현재 응답이 끝나면 편집할 수 있습니다.");
+  const previous=editingMsgIdx;
+  if (previous>=0) {
+    const draft=document.getElementById("chatStream").children[previous]?.querySelector(".risu-inline-editor textarea");
+    if (draft && draft.value!==(STATE.chatMessages[previous]?.raw||"").replace(/\r\n?/g,"\n")) {
+      draft.focus();
+      return showToast("편집 중인 메시지를 먼저 저장하거나 취소하세요.");
+    }
+  }
+  editingMsgIdx = previous===idx ? -1 : idx;
+  refreshMessageView(idx,previous);
 }
 function editChatMessage(idx) { startInlineEdit(idx); }
 
 async function deleteChatMessage(idx) {
+  const target=STATE.chatMessages[idx];
+  if(editingMsgIdx===idx)return showToast("편집을 마친 뒤 삭제하세요.");
   const countAfter = (STATE.chatMessages || []).length - idx;
   if (countAfter > 1) {
     const choice = await risuAlertSelect(["이 메시지 1개만 삭제", `이 메시지부터 아래 ${countAfter}개 전부 삭제`], "🗑️ 삭제 방식을 선택하세요");
+    if(STATE.chatMessages[idx]!==target)return;
+    if(choice==="1" && editingMsgIdx>=idx)return showToast("선택한 범위에 편집 중인 메시지가 있습니다.");
     if (choice === "0") STATE.chatMessages.splice(idx, 1);
     else if (choice === "1") STATE.chatMessages.splice(idx);
     else return;
   } else {
     STATE.chatMessages.splice(idx, 1);
   }
-  editingMsgIdx = -1;
   permitShorterRoom(STATE.chatMessages.length);
   saveState();
   renderChatStream();
@@ -15163,6 +15429,13 @@ async function prepareUserTurn(userText, opts, checkpoint) {
 function onChatSendOrStop() {
   if(preparingTurn)return;
   if (activeStreamReqId) {
+    // Keep the reroll slot reserved until Studio confirms the stop. The
+    // existing deadline restores the source if the bridge disappears.
+    if (activeStreamReqId.startsWith("rr_") && BRIDGE) {
+      BRIDGE.sendCommand({ action: "stop", reqId: activeStreamReqId });
+      showToast("⏹️ 생성 중지 요청됨");
+      return;
+    }
     clearAckWatchdog();
     if (BRIDGE) BRIDGE.sendCommand({ action: "stop", reqId: activeStreamReqId });
     plugins.finishSend(activeStreamReqId,false);
@@ -15303,6 +15576,9 @@ function handleIncomingBridgeStream(data) {
       target.raw = ans;
       target.waitHint = "";
       target.status = "done";
+      const slot=target.swipes?.[target.swipeIdx ?? 0];
+      if(slot){slot.raw=ans;slot.thought=target.thought;}
+      rerollOrigins.delete(target);
     } else {
       const last = (STATE.chatMessages || [])[STATE.chatMessages.length - 1];
       if (last && last.role === "model" && (last.raw.trim() === ans || (lastReceivedAnswer?.msg===last && lastReceivedAnswer.submitted.trim()===ans))) {
@@ -15327,32 +15603,28 @@ function handleIncomingBridgeStream(data) {
     if(["done","error","attention","rerun_fallback"].includes(data.status))clearAckWatchdog();
     else if(waiting){clearAckWatchdog();armBridgeDeadline(data.reqId,320000);}
   }
-  // Handle Impersonate (User draft) streaming right into chatInput!
-  if (activeImpersonateReqId && data.reqId === activeImpersonateReqId) {
-    if (data.answer) {
-      const ci = document.getElementById("chatInput");
-      if (ci) { ci.value = data.answer.trim(); onChatInputResize(); }
-    }
-    if (data.status === "done" || data.status === "error" || data.status === "attention") {
-      activeImpersonateReqId = null;
-      if (activeStreamReqId === data.reqId) activeStreamReqId = null;
+  // Draft requests are completion-only. A stop or room change already
+  // releases activeStreamReqId, so a late or duplicate reply owns no input.
+  if (String(data.reqId || "").startsWith("imp_")) {
+    if (data.reqId === activeStreamReqId && ["done","error","attention","rerun_fallback"].includes(data.status)) {
+      activeStreamReqId = null;
       updateBridgeStatusUI();
-      if (data.status === "done") showToast("🎭 유저 대사 대필이 입력창에 채워졌습니다!");
-      else showToast("⚠️ "+(data.error||"대필 요청을 확인하세요."));
+      void offerUserDraft(data);
     }
     return;
   }
-  if (data.status === "rerun_fallback" || (["error","attention"].includes(data.status) && String(data.reqId||"").startsWith("rr_"))) {
+  const reroll = String(data.reqId||"").startsWith("rr_");
+  if (reroll && data.status==="done" && !String(data.answer||"").trim() && (data.stopped || data.answer===undefined)) {
+    const partial=STATE.chatMessages.find(m=>m.reqId===data.reqId);
+    if(partial?.raw)data={...data,answer:partial.raw,thought:data.thought||partial.thought};
+  }
+  if (data.status === "rerun_fallback" || (reroll && (["error","attention"].includes(data.status) ||
+      (data.status==="done" && !String(data.answer||"").trim())))) {
     if(data.reqId!==activeStreamReqId)return;
-    showToast("⚠️ "+(data.error||"재생성 확인 실패")+" · 이전 답변으로 복구합니다.");
+    showToast(data.stopped ? "생성을 중지하고 이전 답변으로 돌아왔습니다." :
+      "⚠️ "+(data.error||"재생성 확인 실패")+" · 이전 답변으로 복구합니다.");
     const msg = (STATE.chatMessages || []).find(m => m.reqId && m.reqId === data.reqId);
-    if (msg && Array.isArray(msg.swipes) && msg.swipes.length > 1) {
-      msg.swipes.pop();
-      msg.swipeIdx = msg.swipes.length - 1;
-      msg.raw = msg.swipes[msg.swipeIdx].raw || "";
-      msg.thought = msg.swipes[msg.swipeIdx].thought || "";
-      msg.status = "done";
-    }
+    restoreRerollSource(msg);
     if (activeStreamReqId === data.reqId) activeStreamReqId = null;
     saveState(); renderChatStream(); updateBridgeStatusUI();
     return;
@@ -15395,6 +15667,7 @@ function handleIncomingBridgeStream(data) {
   msg.status = data.status;
 
   if (data.status === "done" || data.status === "error" || data.status === "attention") {
+    if(reroll)rerollOrigins.delete(msg);
     if (activeStreamReqId === data.reqId) activeStreamReqId = null;
     if(data.status!=="done"){
       plugins.finishSend(data.reqId,false);
@@ -17950,15 +18223,36 @@ function switchTab(tabId, btn) {
 }
 function toggleTheme() { STATE.theme = STATE.theme === "dark" ? "light" : "dark"; applyTheme(); saveState(); if ((document.getElementById("washInput").value||"").trim()) runWasher(); renderChatStream(); }
 function applyTheme() { document.documentElement.setAttribute("data-theme", STATE.theme); document.getElementById("themeBtn").textContent = STATE.theme === "dark" ? "☀️" : "🌙"; }
-function copyText(text, msg) {
-  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(()=>showToast(msg)).catch(()=>fallbackCopy(text,msg));
-  else fallbackCopy(text, msg);
+let copySequence=0;
+async function copyText(text,msg) {
+  const seq=++copySequence, room=getActiveChatRecord();
+  if(!text)return showToast("복사할 내용이 없습니다.");
+  let copied=false;
+  try{
+    if(navigator.clipboard?.writeText){
+      await navigator.clipboard.writeText(text);
+      copied=true;
+    }
+  }catch{} // Embedded viewers may be denied clipboard permission.
+  if(seq!==copySequence || room!==getActiveChatRecord())return;
+  if(copied || fallbackCopy(text))return showToast(msg);
+  showRisuModal({title:"자동 복사를 완료하지 못했습니다",
+    message:"내용을 열고 전체 선택을 누른 뒤 기기의 복사 메뉴나 Ctrl+C를 사용하세요.",copyValue:String(text)});
 }
-function fallbackCopy(text, msg) {
-  const ta = document.createElement("textarea"); ta.value = text; ta.style.cssText = "position:fixed;top:-9999px;opacity:0;";
-  document.body.appendChild(ta); ta.focus(); ta.select();
-  try { document.execCommand("copy"); showToast(msg); } catch { showToast("⚠️ 자동 복사 실패"); }
-  document.body.removeChild(ta);
+function fallbackCopy(text) {
+  let previous=document.activeElement;
+  while(previous?.shadowRoot?.activeElement)previous=previous.shadowRoot.activeElement;
+  const ta=document.createElement("textarea");
+  ta.value=text;ta.readOnly=true;ta.style.cssText="position:fixed;top:0;left:0;opacity:0;pointer-events:none";
+  document.body.appendChild(ta);
+  try{
+    ta.focus({preventScroll:true});ta.select();
+    return document.activeElement===ta && document.execCommand("copy");
+  }catch{return false;}
+  finally{
+    ta.remove();
+    if(previous?.isConnected)previous.focus?.({preventScroll:true});
+  }
 }
 let toastTimer = null;
 function showToast(msg) { const el=document.getElementById("toast"); el.textContent=msg; mobileViewer.prepareToast(); el.classList.add("show"); clearTimeout(toastTimer); toastTimer=setTimeout(()=>el.classList.remove("show"),2600); }
@@ -18660,6 +18954,7 @@ const mobileViewer=(()=>{
       b.type="button";
       b.textContent=source.textContent+" "+source.title;
       b.disabled=source.disabled;
+      if(source.hasAttribute("aria-pressed"))b.setAttribute("aria-pressed",source.getAttribute("aria-pressed"));
       b.onclick=()=>{dismiss();if(source.isConnected)source.click();};
       grid.appendChild(b);
     }
@@ -21912,11 +22207,62 @@ function enableChatMath(md){
     }catch{return md.utils.escapeHtml("$$"+source+"$$");}
   };
 }
+// Markdown splits a single utterance at emphasis and links. Pair quotes
+// only across balanced inline formatting. Never search serialized HTML.
+function enableChatQuotes(md){
+  const endOf={"“":"”","‘":"’",'"':'"',"'":"'"};
+  const double='<mark risu-mark="quote2" class="risu-dq">';
+  const single='<mark risu-mark="quote1" class="risu-sq">';
+  const accent=s=>highlightRisuQuotes(md.utils.escapeHtml(s));
+  function insert(t,at,tag){
+    ((t.meta??={}).quoteTags??=[]).push([at,tag]);
+  }
+  md.core.ruler.push("risu_dialogue",state=>{
+    if(STATE.uiOpts?.quoteColor===false || !/[“‘"']/.test(state.src) || !/[*_~\[]/.test(state.src))return;
+    for(const block of state.tokens){
+      if(block.type!=="inline" || block.children.length<3 || !/[“‘"']/.test(block.content))continue;
+      const stack=[];
+      for(const t of block.children){
+        if(t.type!=="text"){
+          if(!/^(?:strong|em|s|link)_(?:open|close)$/.test(t.type))stack.length=0;
+          else if(t.nesting<0)while(stack.length && stack.at(-1).token.level>t.level)stack.pop();
+          continue;
+        }
+        const s=t.content;
+        for(const match of s.matchAll(/[“”‘’"'\n<>\uE001-\uE006]/g)){
+          const ch=match[0],at=match.index,open=stack.at(-1);
+          if((ch==="’" || ch==="'") && /\w/.test(s[at-1]||"") && /[A-Za-z]/.test(s[at+1]||""))continue;
+          if(open?.end===ch && open.token.level===t.level){
+            stack.pop();
+            if(open.token!==t){
+              insert(open.token,open.at,open.tag);
+              insert(t,at,"</mark>");
+            }
+          }else if(endOf[ch]){
+            if(ch==="'" && /\w/.test(s[at-1]||""))continue;
+            stack.push({token:t,at,end:endOf[ch],tag:ch==="‘" || ch==="'"?single:double});
+          }else if(ch!=="’" && ch!=="”")stack.length=0;
+        }
+      }
+    }
+  });
+  md.renderer.rules.text=(tokens,i)=>{
+    const {content,meta}=tokens[i];
+    if(!meta?.quoteTags)return accent(content);
+    let result="",pos=0;
+    for(const [at,tag] of meta.quoteTags.sort((a,b)=>a[0]-b[0])){
+      const q=md.utils.escapeHtml(content[at]);
+      result+=accent(content.slice(pos,at))+(tag==="</mark>" ? q+tag : tag+q);
+      pos=at+1;
+    }
+    return result+accent(content.slice(pos));
+  };
+}
 function userMarkup(text){
   if(!userMarkdown){
     userMarkdown=window.markdownit({html:false,breaks:true,typographer:true});
     enableChatMath(userMarkdown);
-    userMarkdown.renderer.rules.text=(tokens,i)=>highlightRisuQuotes(userMarkdown.utils.escapeHtml(tokens[i].content));
+    enableChatQuotes(userMarkdown);
     userMarkdown.renderer.rules.link_open=(tokens,i,opts,env,r)=>{
       tokens[i].attrSet("target","_blank");
       return r.renderToken(tokens,i,opts);
