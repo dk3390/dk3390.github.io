@@ -1949,16 +1949,17 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
     </details>
 
     <div class="card">
-      <div class="card-title"><span>📦 프리셋 / 모듈 업데이트 (`.risup` · `.risum`)</span></div>
+      <div class="card-title"><span>📦 프리셋 / 모듈 불러오기</span></div>
       <table class="param-table" style="margin-bottom:10px;">
         <tr><td>프리셋</td><td><span id="filePresetName">-</span> <button class="chip" type="button" id="resetBasePreset" hidden onclick="changeBaseFile('basePreset')">내장 프리셋으로</button></td></tr>
         <tr><td>모듈</td><td><span id="fileModuleName">-</span> <button class="chip" type="button" id="resetBaseModule" hidden onclick="changeBaseFile('baseModule')">내장 모듈로</button></td></tr>
         <tr><td>토글 수</td><td id="fileToggleCount">-</td></tr>
       </table>
       <div class="btn-row">
-        <button class="btn btn-secondary" onclick="document.getElementById('presetFileLoader').click()">📂 새 .risup / .risum 불러오기</button>
+        <button class="btn btn-secondary" onclick="document.getElementById('presetFileLoader').click()">📂 .risup / .risum / .module.charx 불러오기</button>
       </div>
-      <input type="file" id="presetFileLoader" accept=".risup,.risum,.json" style="display:none;" onchange="handlePresetModuleUpload(this.files)">
+      <p class="card-desc">.risup과 .risum은 기본 파일을 교체합니다. .module.charx는 현재 캐릭터에 추가 모듈로 장착합니다.</p>
+      <input type="file" id="presetFileLoader" accept=".risup,.risum,.module.charx,.charx" style="display:none;" onchange="handlePresetModuleUpload(this.files)">
       <div id="fileStatus" style="margin-top:6px; font-size:12px; color:var(--text2);"></div>
     </div>
 
@@ -2282,6 +2283,14 @@ const historyMotion=(()=>{
   function update(entries,io){
     if(io!==observer || !performanceMode.high)return;
     const sleep=[],wake=[],floating=new WeakMap();
+    // A busy frame can deliver both exit and re-entry for the same row.
+    // Only its last observation may schedule a pause or resume. The next
+    // scroll can be entirely inside this row, with no new intersection.
+    if(entries.length>1){
+      const latest=new Map();
+      for(const entry of entries)latest.set(entry.target,entry);
+      entries=latest.values();
+    }
     // Read before writing. getAnimations can otherwise force style resolution
     // once per character when a long room opens.
     for(const {target:body,isIntersecting} of entries){
@@ -4154,10 +4163,17 @@ function mergeModuleMirror(primary,mirror,signature=JSON.stringify){
 function moduleLoreIdentity(e){
   if(!e)return "";
   const keys=v=>(Array.isArray(v)?v:typeof v==="string"?v.split(","):[]).map(s=>String(s).trim()).filter(Boolean);
+  // Card exports assign a new sequential id and spell out defaults omitted
+  // by the native lorebook. Normalize only the comparison, never the records.
+  const fields=loreFields(e);
+  delete fields.sourceId;
+  fields.activationPercent??=100;
+  fields.caseSensitive??=false;
+  fields.folder??="";
   return JSON.stringify([e.comment||e.name||"",e.content,e.enabled!==false,
     keys(e.key||e.keys),keys(e.secondkey||e.secondary_keys),!!e.selective,
     !!(e.alwaysActive||e.constant),Number(e.insertorder??e.insertion_order??100),
-    !!(e.useRegex||e.use_regex),loreFields(e)]);
+    !!(e.useRegex||e.use_regex),fields]);
 }
 function mergeModuleToggles(native,card){
   if(!card?.trim())return native;
@@ -4170,18 +4186,48 @@ function mergeModuleToggles(native,card){
   if(native.trim()===card.trim() || (base && base===declarations(card)))return native;
   return native+"\n"+card;
 }
-async function handleExtraModuleUpload(files) {
+function isModuleCharx(file) {
+  // An ordinary character archive can also contain module.risum. Route by
+  // the explicit suffix, including duplicate downloads like .module (2).charx.
+  return /\.module(?:\s*\(\d+\))?\.charx$/i.test(file.name);
+}
+function mergeModuleParts(mod,part) {
+  if(!mod)return part;
+  mod.name ||= part.name;
+  mod.description ||= part.description;
+  mod.namespace ||= part.namespace || part.moduleNamespace;
+  mod.hideIcon ||= part.hideIcon;
+  mod.lorebook=mergeModuleMirror(mod.lorebook,part.lorebook,moduleLoreIdentity);
+  mod.regex=mergeModuleMirror(mod.regex,part.regex);
+  mod.trigger=mergeModuleMirror(mod.trigger,part.trigger);
+  if(part.backgroundEmbedding && mod.backgroundEmbedding!==part.backgroundEmbedding)
+    mod.backgroundEmbedding=[mod.backgroundEmbedding,part.backgroundEmbedding].filter(Boolean).join("\n");
+  mod.customModuleToggle=mergeModuleToggles(cardToggleSource(mod),cardToggleSource(part));
+  delete mod.toggles; // Both aliases are now represented by the merged definition.
+  return mod;
+}
+async function handleExtraModuleUpload(files,inputId="extraModInput") {
   if (!files || !files.length) return;
+  const picker=document.getElementById(inputId);
+  const status=inputId==="presetFileLoader" ? document.getElementById("fileStatus") : null;
+  if(status)status.textContent="추가 모듈 확인 중…";
+  picker.disabled=true;
+  try {
+    const result=await importExtraModules(Array.from(files));
+    if(status)status.textContent=result;
+  } finally {
+    picker.value="";
+    picker.disabled=false;
+  }
+}
+async function importExtraModules(files) {
   const target=getActiveCharRecord();
-  files=Array.from(files);
   let added = 0;
+  let lastAdded;
   const failures=[];
   const skipAssets = Boolean(STATE.aisOpts.skipAssetsOnImport);
   const compressAssets = Boolean(STATE.aisOpts.compressAssetsOptIn);
-  if(!skipAssets && !await checkImportSpace(files)){
-    document.getElementById("extraModInput").value="";
-    return;
-  }
+  if(!skipAssets && !await checkImportSpace(files))return "모듈 불러오기를 취소했습니다.";
   for (const file of files) {
     const modId = "mod_" + Date.now() + "_" + added + "_" + Math.random().toString(36).slice(2, 5);
     const catalog=newMediaCatalog();
@@ -4232,14 +4278,7 @@ async function handleExtraModuleUpload(files) {
           const modJsonBytes = await readZipEntryBytes(file, modJsonEntry);
           if (modJsonBytes) {
             const mj = JSON.parse(new TextDecoder("utf-8").decode(modJsonBytes));
-            const mObj = mj.module || mj;
-            if (!mod) mod = mObj;
-            else {
-              mod.lorebook = [...(mod.lorebook || []), ...(mObj.lorebook || [])];
-              mod.regex = [...(mod.regex || []), ...(mObj.regex || [])];
-              if (mObj.backgroundEmbedding) mod.backgroundEmbedding = (mod.backgroundEmbedding || "") + "\n" + mObj.backgroundEmbedding;
-              if (mObj.customModuleToggle) mod.customModuleToggle = (mod.customModuleToggle || "") + "\n" + mObj.customModuleToggle;
-            }
+            mod=mergeModuleParts(mod,mj.module || mj);
           }
         }
         let cardData = null, cardRisu = null;
@@ -4256,25 +4295,19 @@ async function handleExtraModuleUpload(files) {
               name: cardData.name || fallbackName,
               namespace: cardRisu.moduleNamespace || "",
               hideIcon: cardRisu.hideChatIcon===true,
-              description: cardData.description || "",
+              description: cardData.creator_notes || cardData.description || "",
               lorebook: cbEntries,
               regex: Array.isArray(cardRisu.customScripts) ? cardRisu.customScripts : [],
               backgroundEmbedding: String(cardRisu.backgroundHTML || cardRisu.backgroundEmbedding || ""),
               customModuleToggle: cardToggleSource(cardRisu),
               trigger: Array.isArray(cardRisu.triggerscript) ? cardRisu.triggerscript : []
             };
-            if (!mod) mod = cardAsMod;
-            else {
-              if (!mod.name) mod.name = cardAsMod.name;
-              mod.namespace ||= cardAsMod.namespace;
-              mod.hideIcon ||= cardAsMod.hideIcon;
-              mod.lorebook=mergeModuleMirror(mod.lorebook,cardAsMod.lorebook,moduleLoreIdentity);
-              mod.regex=mergeModuleMirror(mod.regex,cardAsMod.regex);
-              mod.trigger=mergeModuleMirror(mod.trigger,cardAsMod.trigger);
-              if(cardAsMod.backgroundEmbedding && mod.backgroundEmbedding!==cardAsMod.backgroundEmbedding)
-                mod.backgroundEmbedding=(mod.backgroundEmbedding||"")+"\n"+cardAsMod.backgroundEmbedding;
-              if(cardAsMod.customModuleToggle)mod.customModuleToggle=mergeModuleToggles(mod.customModuleToggle,cardAsMod.customModuleToggle);
+            // RisuAI gives the inner .risum a generated name and description.
+            if(mod?.name===cardData.name+" Module" && mod.description==="Module for "+cardData.name){
+              mod.name=cardAsMod.name;
+              mod.description=cardAsMod.description;
             }
+            mod=mergeModuleParts(mod,cardAsMod);
           }
         }
         // Stream ZIP image assets straight into IDB without creating eager Blob URLs!
@@ -4296,6 +4329,7 @@ async function handleExtraModuleUpload(files) {
           }
         }
       } else {
+        if(isModuleCharx(file))throw Error("손상된 .module.charx 파일입니다.");
         const obj = JSON.parse(await file.text());
         mod = obj.module || obj.data || obj;
         if(!skipAssets){
@@ -4315,7 +4349,8 @@ async function handleExtraModuleUpload(files) {
 
       // Keep the common format once, even for packs with tens of thousands of AVIFs.
       const attach=!target || target===getActiveCharRecord();
-      STATE.extraModules.push(buildModuleRecord(modId,mod,fallbackName,catalog,savedAssetNames,attach));
+      lastAdded=buildModuleRecord(modId,mod,fallbackName,catalog,savedAssetNames,attach);
+      STATE.extraModules.push(lastAdded);
       if(target)(target.moduleIds ||= []).push(modId);
       added++;
     } catch (err) {
@@ -4333,14 +4368,22 @@ async function handleExtraModuleUpload(files) {
     rebuildToggleGroups();
     renderExtraModulesUI();
     renderToggles();
+    updateFileInfo();
     compileForAIS();
     updateTurnMatches();
     renderChatStream();
     if ((document.getElementById("washInput").value || "").trim()) runWasher();
-    showToast(skipAssets ? `🪶 경량 모듈 ${added}개 장착 완료! (에셋 생략)` : `🧩 추가 모듈 ${added}개 장착 완료!`);
+    const label=added===1 ? lastAdded.name : added+"개";
+    const message=added===1 && !lastAdded.enabled
+      ? "추가 모듈 등록됨 · 현재 비활성 · "+label
+      : "추가 모듈 장착 완료 · "+label;
+    const info=skipAssets ? "🪶 "+message+" (에셋 생략)" : "🧩 "+message;
+    showToast(info);
+    if(!failures.length)return info;
   }
-  if(failures.length)showToast(`❌ 모듈 ${failures.length}개 로드 실패 · `+failures.join(" / "));
-  document.getElementById("extraModInput").value = "";
+  const error="❌ 모듈 "+failures.length+"개 로드 실패 · "+failures.join(" / ");
+  showToast(error);
+  return error;
 }
 
 // Extract only controls owned exclusively by the departing scopes. A key
@@ -4475,6 +4518,7 @@ function revokeRuntimeAssets() {
 async function handleCharCardUpload(files, recovery=null) {
   if (!files || !files.length) return;
   const file = files[0];
+  if(!recovery && isModuleCharx(file))return handleExtraModuleUpload([file],"charFileInput");
   const lower = file.name.toLowerCase();
   const skipAssets = Boolean(STATE.aisOpts.skipAssetsOnImport);
   const compressAssets = Boolean(STATE.aisOpts.compressAssetsOptIn);
@@ -4576,6 +4620,10 @@ async function handleCharCardUpload(files, recovery=null) {
       const ab = await file.arrayBuffer();
       const texts = parsePngChunks(ab);
       const rawB64 = texts["ccv3"] || texts["chara"];
+      if(!rawB64 && texts.persona && !recovery){
+        document.getElementById("charFileInput").value="";
+        return librarySettings.stagePersonaCard(file);
+      }
       if (!rawB64) throw new Error("PNG에서 캐릭터 카드 데이터(ccv3/chara)를 찾지 못했습니다.");
       cardObj = JSON.parse(decodeBase64Utf8(rawB64));
       pngPortraitBlob = new Blob([ab], { type: "image/png" });
@@ -6178,11 +6226,28 @@ function evalCBS(text, ctx, branchOffsets) {
   return out;
 }
 
+// While the reply is empty, remember the rows sitting on a live display
+// boundary: chat_index == lastmessageid, or the inclusive lower bound
+// of a recent-history window (lastmessageid - N). The bound is the
+// evaluated CBS value, so N can itself come from a toggle or variable.
+const pendingDisplayEdges=new WeakMap();
+function rememberDisplayEdge(ctx,index){
+  if(!ctx.pendingReply || ctx.chatIndex!==Number(index))return;
+  let edges=pendingDisplayEdges.get(ctx.pendingReply);
+  if(!edges)pendingDisplayEdges.set(ctx.pendingReply,edges=new Set());
+  edges.add(ctx.chatIndex);
+}
+function evalDisplayCalc(expr,ctx){
+  const value=evalCalc(evalCBS(expr,ctx),ctx);
+  if(ctx.pendingReply && Number(value)===ctx.chatIndex && /\{\{\s*last[_ -]?message[_ -]?i(?:d|ndex)\s*\}\}/i.test(expr))
+    rememberDisplayEdge(ctx,value);
+  return value;
+}
 function evalMacro(inner, ctx) {
   // RisuAI normalizes the matcher name, not its arguments. The last
   // argument can be a delimiter with a meaningful trailing space.
   const s = inner.trimStart();
-  if (s.startsWith("?")) return evalCalc(evalCBS(s.slice(1), ctx),ctx);
+  if (s.startsWith("?")) return evalDisplayCalc(s.slice(1),ctx);
   const parts = splitTopColons(s);
   const cmd = parts[0].toLowerCase().replace(/[\s_-]/g, ""), args = parts.slice(1);
   if(displayEscapes.has(cmd)){
@@ -6229,7 +6294,7 @@ function evalMacro(inner, ctx) {
       return evalCBS(body,{...ctx,fnArgs,callDepth:(ctx.callDepth||0)+1});
     }
     case "arg": return ctx.fnArgs?.[Number(args[0])] ?? "";
-    case "calc": return evalCalc(args[0] ? evalCBS(args[0], ctx) : "0",ctx);
+    case "calc": return evalDisplayCalc(args[0]||"0",ctx);
     case "button": {
       const label = args[0] ? evalCBS(args[0], ctx) : "";
       const trig = args[1] ? evalCBS(args[1], ctx).trim() : "";
@@ -6244,7 +6309,7 @@ function evalMacro(inner, ctx) {
     case "newline":
     case "n": return "\n";
     case "persona":
-    case "userpersona": return STATE.scenario.persona || "";
+    case "userpersona": return ctx.promptPersona ? ctx.promptPersona() : STATE.scenario.persona || "";
     case "description":
     case "chardesc": return STATE.scenario.charDesc || "";
     case "note":
@@ -6426,7 +6491,9 @@ function evalMacro(inner, ctx) {
     }
     case "idleduration": return "0 minutes";
     case "lastmessageindex":
-    case "lastmessageid": return String(ctx.lastmessageid);
+    case "lastmessageid":
+      if(ctx.pendingReply)rememberDisplayEdge(ctx,ctx.lastmessageid);
+      return String(ctx.lastmessageid);
     case "lastmessage": {
       const arr = STATE.chatMessages || [];
       const last=arr[risuChatEnd(arr)-1];
@@ -6740,6 +6807,18 @@ function* compilePromptParts(liveTurn,cooperative) {
   const cc = STATE.charCard;
   const pt = PRESET.promptTemplate || [];
 
+  // Evaluate the persona once per prompt, including references from lore.
+  // Isolate its slot and stop self-references without changing the saved card.
+  let persona;
+  ctx.promptPersona=()=>{
+    if(persona===undefined){
+      persona="";
+      const source=sc.persona || "";
+      persona=source.includes("{{") ? evalCBS(source,{...ctx,slots:Object.create(null)}) : source;
+    }
+    return persona;
+  };
+
   // Build active constant (or all) lorebook text from Local + Character Card + Enabled Extra Modules
   const localConstLore = (STATE.localLore || []).filter(lb => lb.enabled !== false && (opts.includeAllLore || lb.constant));
   const cardLore = (cc.lorebook || []).filter(lb => lb.enabled && (opts.includeAllLore || lb.constant));
@@ -6803,9 +6882,10 @@ function* compilePromptParts(liveTurn,cooperative) {
 
     let raw = "";
     if (t === "persona") {
-      if (!sc.persona.trim() && String(STATE.toggles.topbotpersona || "0") !== "1") continue;
-      ctx.slots[""] = sc.persona.trim();
-      raw = item.innerFormat || item.text || "";
+      const text=ctx.promptPersona().trim();
+      if (!text && String(STATE.toggles.topbotpersona || "0") !== "1") continue;
+      ctx.slots[""] = text;
+      raw = item.innerFormat || item.text || "{{slot}}";
     } else if (t === "description") {
       if (!sc.charDesc.trim()) continue;
       ctx.slots[""] = [...takeLore("before_desc"),evalCBS(sc.charDesc.trim(), ctx),...takeLore("after_desc"),
@@ -8651,6 +8731,48 @@ async function ensureWasmoonFactory() {
   }
 }
 
+function maskLuaLiterals(code, keepApiStrings=false){
+  // Preserve offsets and ignore example scripts in comments and strings.
+  return code.replace(/--\[(=*)\[[\s\S]*?\]\1\]|--[^\n]*|\[(=*)\[[\s\S]*?\]\2\]|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/g,
+    literal=>keepApiStrings && /^["'](?:user|function)["']$/.test(literal)
+      ? literal.replaceAll("'",'"') : literal.replace(/[^\n]/g," "));
+}
+
+// Some opening pickers count the greeting when updating a draft. Link
+// only the guarded read -> conditional overwrite -> fallback append idiom
+// in the VM copy. Leave the script's role/data predicate in charge. Never
+// infer replacement from matching text, a command prefix or a button name.
+function linkOpeningChoices(code){
+  if(!code.includes("getChatLength") || !code.includes("setChat") || !code.includes("addChat") ||
+     !/\bif\s+\w+\s*==\s*2\s+then\b/.test(code) || code.includes("__risuDraftSlot"))return code;
+  // Match protected and direct calls identically, without touching the
+  // actual pcall, its return values, or line numbers seen by the debugger.
+  const mask=maskLuaLiterals(code,true).replace(/\bpcall\s*\(\s*(getChatLength|getChat|setChat|addChat)\s*,/g,
+    (s,api)=>(api+"(").padStart(s.length));
+  const edits=[];
+  for(const gate of mask.matchAll(/\bif\s+([a-zA-Z_]\w*)\s*==\s*2\s+then\b/g)){
+    const count=gate[1],start=gate.index+gate[0].length;
+    const before=mask.slice(Math.max(0,gate.index-480),gate.index);
+    const size=[...before.matchAll(/\b(\w+)\s*=\s*getChatLength\s*\(\s*(\w+)\s*\)/g)].at(-1);
+    if(!size || size[1]!==count || /\b(?:if|end|function|return|local)\b/.test(before.slice(size.index+size[0].length)))continue;
+    const id=size[2], block=mask.slice(start,start+1536);
+    const read=/^\s*local\s+(?:(\w+)\s*,\s*)?(\w+)\s*=\s*getChat\s*\(\s*(\w+)\s*,\s*(1)\s*\)\s*;?\s*if\s+(.+?)\bthen\b/ds.exec(block);
+    if(!read || read[3]!==id || [read[1],read[2]].includes(count))continue;
+    const fields=read[5].replace(/\s/g,"");
+    if(!fields.includes(read[2]+'.role=="user"') || !fields.includes(read[2]+".data"))continue;
+    const rest=block.slice(read[0].length);
+    const write=/^\s*setChat\s*\(\s*(\w+)\s*,\s*(1)\s*,\s*(\w+)\s*\)\s*;?\s*(\w+)\s*=\s*true\s*;?\s+end\s+end\s+(?:end\s+)?/d.exec(rest);
+    if(!write || write[1]!==id)continue;
+    const add=/^if\s+not\s+(\w+)(?:\s+and\s+type\s*\(\s*addChat\s*\)\s*==\s*"function")?\s+then\s+addChat\s*\(\s*(\w+)\s*,\s*"user"\s*,\s*(\w+)\s*\)/.exec(rest.slice(write[0].length));
+    if(!add || add[1]!==write[4] || add[2]!==id || add[3]!==write[3])continue;
+    const owner=quickHashStr(code)+"_"+gate.index;
+    edits.push([gate.index,gate[0].length,'if '+count+' == 2 or __risuDraftSlot('+count+',"'+owner+'",'+add[3]+') then'],
+      [start+read.indices[4][0],1,count+'-1'],[start+read[0].length+write.indices[2][0],1,count+'-1']);
+  }
+  for(const [at,size,text] of edits.reverse())code=code.slice(0,at)+text+code.slice(at+size);
+  return code;
+}
+
 // A callback defined before "local f" binds an earlier f(arg) to the
 // global environment. Some cards then assign their intended helper to the
 // later local. Resolve just that unbound call, retaining the global if one
@@ -8658,9 +8780,7 @@ async function ensureWasmoonFactory() {
 function linkLateLuaCallback(code){
   if(!/^local [A-Za-z_]\w*[ \t]*(?:--[^\n]*)?\r?$/m.test(code) ||
      !/^function on(?:Start|Input|Output)\(\w+\)/m.test(code))return code;
-  // Preserve offsets and ignore example scripts in comments and strings.
-  const masked=code.replace(/--\[(=*)\[[\s\S]*?\]\1\]|--[^\n]*|\[(=*)\[[\s\S]*?\]\2\]|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/g,
-    literal=>literal.replace(/[^\n]/g," "));
+  const masked=maskLuaLiterals(code);
   // Reject impossible candidates in one pass instead of searching an
   // entire large module separately for every unrelated local declaration.
   const calls=performanceMode.high && code.length>=32768
@@ -9110,7 +9230,16 @@ async function getOrCreateLuaEntry(cacheKey, code, accessPath = []) {
   });
   function readGlobalVar(_id,key) {
     const k = String(key || "").trim();
-    return (k.startsWith("toggle_") ? readToggleValue(k.slice(7)) : undefined) ?? readToggleValue(k) ?? "null";
+    if(!k.startsWith("toggle_"))return readToggleValue(k) ?? "null";
+    const name=k.slice(7);
+    const exact=readToggleValue(name) ?? readToggleValue(k);
+    if(exact!==undefined)return exact;
+    // Some Lua cards use the label's leading icon in the lookup. Only
+    // resolve it against a declared switch, never unrelated saved values.
+    const bare=name.replace(/^\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?(?:\u200D\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)*\s*/u,"");
+    if(bare && bare!==name && !toggleSchema[name] && !toggleSchema[k] &&
+       toggleSchema[bare] && !toggleSchema[bare].recovered)return readToggleValue(bare) ?? "null";
+    return "null";
   }
   engine.global.set("getGlobalVar",readGlobalVar);
   const displayVars=new Map();
@@ -9222,6 +9351,22 @@ async function getOrCreateLuaEntry(cacheKey, code, accessPath = []) {
   });
   engine.global.set("getFullChatMain", (_id,native) => luaRows(getRisuChatArray().map(mapMsg),native));
   engine.global.set("getChatLength", risuChatLength);
+  // Only a pending first choice produced by this same fallback may opt
+  // into the alternate slot. A manual edit, dismissal, another writer,
+  // or a send in progress makes it ineligible. No change to getChatLength.
+  engine.global.set("__risuDraftSlot",(count,site,value)=>{
+    const rows=STATE.chatMessages, action=rt().action;
+    if(!action || action.editedRows || generation!==luaCalls || !entry.running ||
+       activeStreamReqId || preparingTurn || outputInFlight || editingMsgIdx>=0 ||
+       !rows[0]?.isFirstMes || (count!==0 && count!==1) || count!==rows.length-1 ||
+       typeof value!=="string" || !value.trim())return false;
+    const owner=entry.accessPath.join(":")+":"+site+":";
+    const row=rows[1];
+    if(count===1 && (row.role!=="user" || !row.luaPrepared || row.pluginPrepared ||
+       row.luaDraftKey!==owner+quickHashStr(row.raw)))return false;
+    rt().openingChoice={row,value,key:owner+quickHashStr(value)};
+    return count===1;
+  });
   engine.global.set("__displayHistoryVersion", displayHistoryVersion);
   // editDisplay may set variables, but rendering must never edit the history
   // it is reading, nor schedule a recursive display pass.
@@ -9241,6 +9386,8 @@ async function getOrCreateLuaEntry(cacheKey, code, accessPath = []) {
     }
     if (m) {
       m.raw = String(value ?? "");
+      const draft=rt().openingChoice;
+      if(draft?.row===m && draft.value===m.raw)m.luaDraftKey=draft.key;
       if (m.isFirstMes) {
         STATE.scenario.firstMes = m.raw;
         if (!STATE.scenario.greetings) STATE.scenario.greetings = [""];
@@ -9268,7 +9415,15 @@ async function getOrCreateLuaEntry(cacheKey, code, accessPath = []) {
   historyAPI("addChat", (_id, role, value) => {
     const r = role === "user" ? "user" : "model";
     const text = String(value ?? "");
-    appendRisuMessage({ id: (r === "user" ? "lu_" : "la_") + Date.now() + "_" + Math.random().toString(36).slice(2, 6), role: r, raw: text, thought: "", status: "done", ts: Date.now() });
+    const row={ id: (r === "user" ? "lu_" : "la_") + Date.now() + "_" + Math.random().toString(36).slice(2, 6), role: r, raw: text, thought: "", status: "done", ts: Date.now() };
+    const draft=rt().openingChoice;
+    // The next click in the VM queue can precede applyInteractionResult.
+    // Bind at insertion, without waiting for the choice bar to paint.
+    if(r==="user" && draft && !draft.row && draft.value===text && !risuChatLength()){
+      row.luaDraftKey=draft.key;
+      row.luaPrepared=true;
+    }
+    appendRisuMessage(row);
     if (r === "user") rt().addedUserMsgs.push(text);
     rt().mutated = true;
   });
@@ -9495,7 +9650,7 @@ async function getOrCreateLuaEntry(cacheKey, code, accessPath = []) {
     const split=performanceMode.high && STATE.chatMessages.length>=24 && code.length>=131072 && !document.hidden;
     const started=split && performance.now();
     const prepared=prepareRequestFilter(entry,code);
-    const source=prepared===code ? linkLateLuaCallback(code) : prepared;
+    const source=prepared===code ? linkOpeningChoices(linkLateLuaCallback(code)) : prepared;
     const script=wrapRisuLuaCode(source,prepared!==code);
     // Wasmoon cannot suspend a single compilation. Keep host preparation
     // and the first display pass outside that same long browser task.
@@ -10455,7 +10610,13 @@ async function runLuaEditDisplay(text, meta = {}, triggerId=null, plan=null) {
       if(entry && entry.code===ef.code && !entry.running && !entry.retired &&
          !entry.editListeners.has("editDisplay"))continue;
     }
+    const job=outputInFlight;
     const r = await runLuaScripted(displayKey, ef.code, { accessPath:[tr._src], mode: "editDisplay", data: cur, meta, triggerId });
+    // The incoming row may synchronize variables before editOutput. Its
+    // second write then reports no change. Share the turn's one refresh
+    // without letting history paints or a later reply invalidate the room.
+    if(r.mutated && job && job===outputInFlight && generation===luaCalls &&
+       !meta.isBackgroundDom && meta.index>=0 && risuChatAt(meta.index)===job.msg)job.displayMutated=true;
     if (typeof r.res === "string") cur = r.res;
   }
   if(generation===luaCalls && hasStateTrigger("display"))cur=(await runRisuTrigger("display",{data:cur,meta,triggerId})).data ?? cur;
@@ -10552,6 +10713,7 @@ function dismissPendingLuaUserMsg(discard=false) {
   if (bar) bar.style.display = "none";
   if(discard && source?.bound && source.generation===luaCalls && source.tail===STATE.chatMessages.at(-1)){
     delete source.tail.luaPrepared;
+    delete source.tail.luaDraftKey;
     saveState();
     updateComposerButtonMode();
   }
@@ -10612,7 +10774,8 @@ function applyInteractionResult(res) {
     if (res.addedUserMsgs && res.addedUserMsgs.length > 0) {
       const visibleAdded = res.addedUserMsgs.filter(t => !/^\[PMS_HS_SETUP_V\d+\]/.test(String(t || "").trim()));
       if (visibleAdded.length > 0) {
-        showPendingLuaUserMsg(visibleAdded[visibleAdded.length - 1]);
+        const tail=STATE.chatMessages.at(-1);
+        showPendingLuaUserMsg(tail?.luaDraftKey && tail.luaPrepared ? tail.raw : visibleAdded.at(-1));
         showToast("✨ 선택/판정이 채팅에 추가되었습니다! [🚀 AIS로 전송]을 눌러 이어가세요.");
       }
     } else if (res.triggerAiPrompt) {
@@ -11047,6 +11210,26 @@ function renderRisuMarkdown(input, renderAssets = true) {
       if(silent)return true;
       let next=start+1;
       while(next<end && !state.isEmpty(next) && state.sCount[next]-state.blkIndent>=4)next++;
+      const token=state.push("html_block","",0);
+      token.map=[start,next];
+      token.content=state.getLines(start,next,state.blkIndent,true);
+      state.line=next;
+      return true;
+    });
+    // Markdown-it ends a raw style block at the end of its closing line.
+    // If that line also opens a multiline HTML panel, the next line would
+    // become prose (including smart quotes inside attributes). Treat the
+    // joined block like a regular div, ending at a blank line. Fences,
+    // inline code and normal style + prose stay with their original rules.
+    md.block.ruler.before("html_block","card_style_panel",(state,start,end,silent)=>{
+      const pos=state.bMarks[start]+state.tShift[start];
+      if(state.src[pos]!=="<" || !state.md.options.html ||
+         !/^<style\b/i.test(state.src.slice(pos,pos+7)))return false;
+      const line=state.src.slice(pos,state.eMarks[start]);
+      if(!/<\/style\s*>[ \t]*<(?:div|section|aside|header|footer|main|article|nav|form|table|details|fieldset|ul|ol)\b[^<>]*$/i.test(line))return false;
+      if(silent)return true;
+      let next=start+1;
+      while(next<end && !state.isEmpty(next))next++;
       const token=state.push("html_block","",0);
       token.map=[start,next];
       token.content=state.getLines(start,next,state.blkIndent,true);
@@ -11759,6 +11942,16 @@ function cloneStyleBlocks(html){
   }
   return styleTemplate.blocks.cloneNode(true);
 }
+// replaceSync drops imports. Split only a single leading, unconditional
+// font service import, without a conflicting local font definition.
+function fontServiceImport(html){
+  const rule=/<style\s*>\s*(@import\s+url\(\s*(['"])https:\/\/fonts\.googleapis\.com\/css2?\?family=([A-Za-z0-9+:;,&=.@_-]+)\2\s*\)\s*;)/i.exec(html);
+  if(!rule || /@import\b/i.test(html.replace(rule[1],"")))return "";
+  const families=rule[3].split("&").filter(s=>!s.includes("=")||s.startsWith("family="))
+    .map(s=>s.replace(/^family=/,"").split(":")[0].replace(/\+/g," ").toLowerCase());
+  const definitions=html.match(/@font-face\s*\{[^}]*\}/gi)||[];
+  return definitions.some(s=>families.some(name=>s.toLowerCase().includes(name))) ? "" : rule[1];
+}
 function shareableStyleSheets(html) {
   if(!html || html.length<32768 || plugins.running.size ||
      typeof CSSStyleSheet==="undefined" || !CSSStyleSheet.prototype.replaceSync ||
@@ -11776,20 +11969,9 @@ function shareableStyleSheets(html) {
   }
   sharedMessageCSS={html,splitFonts,sheets:null};
   if(html.includes("risu-lazy://"))return null;
-  // replaceSync discards imports. Only move a leading, unconditional
-  // font service rule to a native style node. Keep arbitrary imported
-  // selectors, layers, conditional rules and local font conflicts in
-  // their original order via the ordinary DOM path.
   let importRule="";
   if(/@import\b/i.test(html)){
-    if(!splitFonts)return null;
-    const rule=/<style\s*>\s*(@import\s+url\(\s*(['"])https:\/\/fonts\.googleapis\.com\/css2?\?family=([A-Za-z0-9+:;,&=.@_-]+)\2\s*\)\s*;)/i.exec(html);
-    if(!rule || /@import\b/i.test(html.replace(rule[1],"")))return null;
-    const families=rule[3].split("&").filter(s=>!s.includes("=")||s.startsWith("family="))
-      .map(s=>s.replace(/^family=/,"").split(":")[0].replace(/\+/g," ").toLowerCase());
-    const definitions=html.match(/@font-face\s*\{[^}]*\}/gi)||[];
-    if(definitions.some(s=>families.some(name=>s.toLowerCase().includes(name))))return null;
-    importRule=rule[1];
+    if(!splitFonts || !(importRule=fontServiceImport(html)))return null;
   }
   const sheets=[];
   try{
@@ -11839,7 +12021,10 @@ function rememberCardStyles(host,includeBackground=false){
      (!includeBackground || (host.__sheets?.length && host.__sheets.every(s=>currentFontSheets?.has(s))) ||
       (lastBackgroundFonts && host.__backgroundFonts.length===lastBackgroundFonts.length &&
        host.__backgroundFonts.every((node,i)=>lastBackgroundFonts[i]===node.textContent)))){
-    if(activeMessageSheets.size)projectChatSheets(host,[...activeMessageSheets.values()]);
+    if(activeMessageSheets.size){
+      const list=[...activeMessageSheets.values()];
+      projectChatSheets(host,list,splitHistoryImport(list));
+    }
     return;
   }
   queueChatStyles(!!(owned && !host.__cardStyles.length && activeStreamReqId &&
@@ -11921,6 +12106,7 @@ function syncChatStyles(){
   }
   activeMessageSheets=ordered;
   const all=[...ordered.values()];
+  const split=reuseFonts ? splitHistoryImport(all) : null;
   for(const host of hosts){
     // An ordered prefix is already applied by the source nodes. In
     // particular, don't duplicate the whole sheet (including @imports)
@@ -11928,7 +12114,7 @@ function syncChatStyles(){
     // when a host's own styles appear later in the sequence.
     const own=local.get(host);
     const list=own && own.every((e,i)=>all[i]===e) ? all.slice(own.length) : all;
-    projectChatSheets(host,list);
+    projectChatSheets(host,list,list===all ? split : null);
   }
   // Shadow-root @font-face is not available in all engines. Publish only
   // parsed font-face rules, never arbitrary selectors or HTML, to the page.
@@ -11938,18 +12124,40 @@ function syncChatStyles(){
     if(chatFontStyle.textContent!==text)chatFontStyle.textContent=text;
   }else if(chatFontStyle){chatFontStyle.remove();chatFontStyle=null;}
 }
-function projectChatSheets(host,list){
+// A single font import in a late display hook used to force every message
+// to parse every projected rule. Keep the provider and import native.
+function splitHistoryImport(list){
+  const first=list[0];
+  if(!first || first.sheet || !/^\s*@import\b/i.test(first.css) ||
+     !("adoptedStyleSheets" in ShadowRoot.prototype) ||
+     list.some((e,i)=>e.media || (i && !e.sheet) || /@font-face\b/i.test(e.css)))return null;
+  if(first.split!==undefined)return first.split;
+  const rule=fontServiceImport("<style>"+first.css+"</style>");
+  if(!rule)return first.split=null;
+  try{
+    const sheet=new CSSStyleSheet();
+    sheet.replaceSync(first.css.replace(rule,""));
+    return first.split={rule,sheet};
+  }catch{return first.split=null;}
+}
+function projectChatSheets(host,list,split=null){
     const root=host.shadowRoot,prev=host.__projected;
-    if(prev?.parent===root.firstChild && prev.list.length===list.length && list.every((e,i)=>prev.list[i]===e))return;
-    const adopt=list.every(e=>e.sheet);
-    if(prev?.adopt && prev.list.length){
-      root.adoptedStyleSheets=root.adoptedStyleSheets.filter(s=>!prev.list.some(e=>e.sheet===s));
-    }
+    if(prev?.parent===root.firstChild && prev.split===split && prev.list.length===list.length && list.every((e,i)=>prev.list[i]===e))return;
     for(const n of prev?.nodes||[])n.remove();
     const nodes=[];
-    if(list.length && adopt){
-      root.adoptedStyleSheets=[...root.adoptedStyleSheets,...list.map(e=>e.sheet)];
-    }else if(list.length){
+    const installed=list.length && (split || list.every(e=>e.sheet)) ? list.map(e=>e.sheet || split.sheet) : null;
+    if(split){
+      const el=document.createElement("style");
+      el.textContent=split.rule;
+      root.appendChild(el);
+      nodes.push(el);
+    }
+    if(installed || prev?.installed){
+      const other=prev?.installed ? root.adoptedStyleSheets.filter(s=>!prev.installed.includes(s)) : root.adoptedStyleSheets;
+      // Native projections preceded the root's own adopted background.
+      root.adoptedStyleSheets=split ? [...installed,...other] : [...other,...(installed||[])];
+    }
+    if(list.length && !installed){
       for(const e of list){
         const el=document.createElement("style");
         el.media=e.media;
@@ -11958,7 +12166,7 @@ function projectChatSheets(host,list){
         nodes.push(el);
       }
     }
-    host.__projected={list,parent:root.firstChild,adopt,nodes};
+    host.__projected={list,parent:root.firstChild,installed,nodes,split};
 }
 
 function takeThoughtBlocks(input,accept){
@@ -12022,6 +12230,7 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
   let clicheFixes = 0, cardRxFixes = 0, assetHits = 0;
   const risuIdx = toRisuChatIndex(msgIdx, isFirstMes);
   const ctx = buildContext(123, { displaying:true, triggerId:opts.triggerId, isFirstMsg: isFirstMes, chatIndex: risuIdx, chatRole: opts.user?"user":"char" },opts.defaults);
+  if(!washer && risuChatEnd(STATE.chatMessages)<STATE.chatMessages.length)ctx.pendingReply=STATE.chatMessages.at(-1);
   ctx.renderAudio = renderAssets && msgIdx >= 0;
   ctx.renderMedia = renderAssets;
 
@@ -12485,6 +12694,12 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
       if(!current())return;
       if(waitForHook)historyWork.cancelPreview(outEl);
       if(staged && luaBootFailure)return showLuaFailure(outEl);
+      // A fast reply can finish while the first/user row is still waiting
+      // on Lua, before its CBS conditions have ever been evaluated.
+      if(ctx.pendingReply && ctx.lastmessageid!==risuChatLength()-1){
+        ctx.lastmessageid=displayCtx.lastmessageid=risuChatLength()-1;
+        ctx.pendingReply=displayCtx.pendingReply=null;
+      }
       const source=typeof luaOut==="string"?luaOut:preRegexText;
       if(recheck)return refreshPrevious(source);
       const afterLuaRx=source!==preRegexText || (staged && opts.user) ? displayPass(source).text :
@@ -12797,7 +13012,12 @@ function renderBackgroundDom(triggerId=null) {
       host.__hookSource=host.__hookSheets=null;
       queueChatStyles();
     };
-    runLuaEditDisplay(hookInput, { index: -1, isBackgroundDom: true },ctx.triggerId).then(s=>current()?plugins.pipe("script:display",s):s).then(luaOut => {
+    // Pure styles have no message and no HUD marker. A greeting handler
+    // testing index == -1 would append a second copy of its interactive
+    // panel to the viewport. Keep -1 for actual greetings and legacy
+    // background markup/markers, and reserve -2 for sheet-only hooks.
+    const backgroundIndex=!hasBody && !markers.length ? -2 : -1;
+    runLuaEditDisplay(hookInput, { index: backgroundIndex, isBackgroundDom: true },ctx.triggerId).then(s=>current()?plugins.pipe("script:display",s):s).then(luaOut => {
       if (!current()) return;
       if(typeof luaOut!=="string" || luaOut===hookInput)return clearPrevious();
       const transformed=transform(hasExpandedBody?luaOut:withoutEchoedStyles(hookInput,luaOut));
@@ -14177,7 +14397,7 @@ function switchStudioTab(tabId) {
 
 // --- RisuAI Quick Scroll Rail ---
 let pendingChatJump=null;
-function scrollChatTo(top) {
+function scrollChatTo(top, instant=false) {
   pendingChatJump?.abort();
   pendingChatJump=null;
   if(typeof top==="function"){
@@ -14194,7 +14414,7 @@ function scrollChatTo(top) {
         if(request.signal.aborted)return;
         request.abort();
         pendingChatJump=null;
-        if(owner===getActiveChatRecord() && generation===luaCalls)scrollChatTo(top);
+        if(owner===getActiveChatRecord() && generation===luaCalls)scrollChatTo(top,instant);
       });
       return;
     }
@@ -14202,17 +14422,19 @@ function scrollChatTo(top) {
     if(!Number.isFinite(top))return;
   }
   const distance=Math.abs(top-window.scrollY);
-  const jump=distance>innerHeight*1.5 || matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const jump=instant || distance>innerHeight*1.5 || matchMedia("(prefers-reduced-motion: reduce)").matches;
   window.scrollTo({top,behavior:jump?"instant":"smooth"});
 }
 function scrollToChatMsg(idx) {
   const row=document.getElementById("chatStream")?.children[idx];
   if(row)scrollChatTo(()=>row.isConnected ? window.scrollY+row.getBoundingClientRect().top-52 : null);
 }
+function scrollChatBottom(instant=false) {
+  return scrollChatTo(()=>document.scrollingElement.scrollHeight-innerHeight,instant);
+}
 function risuScrollNav(dir) {
   if (dir === "top") return scrollChatTo(0);
-  const bottom=()=>scrollChatTo(()=>document.scrollingElement.scrollHeight-innerHeight);
-  if (dir === "bottom") return bottom();
+  if (dir === "bottom") return scrollChatBottom();
   const nodes=document.getElementById("chatStream").children;
   if (!nodes.length) return;
   // Rows have variable heights. Use viewport coordinates for the sticky
@@ -14226,7 +14448,7 @@ function risuScrollNav(dir) {
   }
   const idx=prev?lo-1:lo;
   if(idx<0)return scrollChatTo(0);
-  if(idx>=nodes.length)return bottom();
+  if(idx>=nodes.length)return scrollChatBottom();
   scrollToChatMsg(idx);
 }
 
@@ -14977,6 +15199,7 @@ function updateSingleChatBubble(msg) {
 }
 
 function setEditedMessageText(m,text) {
+  if(m.luaDraftKey && m.raw!==text)delete m.luaDraftKey;
   m.raw=text;
   if(m.isFirstMes){
     STATE.scenario.firstMes=text;
@@ -15280,6 +15503,7 @@ function restorePreparedAttempt(reqId) {
   if(snapshot.choice && STATE.chatMessages.at(-1)===snapshot.choice){
     snapshot.choice.raw=snapshot.raw;
     snapshot.choice.luaPrepared=true;
+    if(snapshot.draftKey)snapshot.choice.luaDraftKey=snapshot.draftKey;
   }
   saveState();renderChatStream();updateFirstMesSyncUI();
   return true;
@@ -15511,8 +15735,8 @@ async function prepareUserTurn(userText, opts, checkpoint) {
   activeStreamReqId = reqId;
   const aiMsg = { id: "a_" + Date.now(), role: "model", reqId, raw: "", thought: "", waitHint: "⚡ AIS로 전송 중...", status: "sending", ts: Date.now(), carriedFirstMes };
   STATE.chatMessages.push(aiMsg);
-  if(attempt)preparedAttempts.set(aiMsg,{sync:attempt,choice,raw:previousText});
-  if(choice)delete choice.luaPrepared;
+  if(attempt)preparedAttempts.set(aiMsg,{sync:attempt,choice,raw:previousText,draftKey:choice?.luaDraftKey});
+  if(choice){delete choice.luaPrepared;delete choice.luaDraftKey;}
   if(opts.luaChoice && opts.luaChoice===pendingLuaSource)dismissPendingLuaUserMsg();
   if (carriedFirstMes || suppressFirstMes) STATE.aisSync.syncedFirstMes = true;
   // Commit the message before publishing: even an immediate ACK can find it.
@@ -15530,7 +15754,10 @@ async function prepareUserTurn(userText, opts, checkpoint) {
   // A fast response may already have mounted both new rows.
   const tail=document.getElementById("chatStream")?.lastElementChild;
   if(tail?.dataset.msgId!==aiMsg.id)renderChatStream(performanceMode.high?{turn:true}:undefined);
-  risuScrollNav("bottom");
+  // A compositor delta from a pending smooth scroll can land after a
+  // fast reply's focus/scrollIntoView on a busy phone. Finish only the
+  // automatic send jump here. Manual navigation keeps its normal motion.
+  scrollChatBottom(performanceMode.high && mobileViewer.narrow);
 }
 
 function onChatSendOrStop() {
@@ -15609,7 +15836,7 @@ function finishModelReply(msg){
       if(!current())return;
       await plugins.output(msg);
       if(!current())return;
-      if(out.mutated || effects.mutated){
+      if(out.mutated || effects.mutated || job.displayMutated){
         saveState();
         compileForAIS(true);
         if(await checkpoint() && current())renderChatStream(performanceMode.high?{turn:true}:undefined);
@@ -15757,6 +15984,8 @@ function handleIncomingBridgeStream(data) {
     return;
   }
 
+  const rows=STATE.chatMessages;
+  const pendingTail=rows.at(-1)===msg && risuChatEnd(rows)<rows.length;
   msg.thought = data.thought !== undefined ? data.thought : msg.thought;
   msg.raw = data.answer !== undefined ? data.answer : msg.raw;
   if(data.status==="done" && !data.error && msg===STATE.chatMessages.at(-1)){
@@ -15773,6 +16002,13 @@ function handleIncomingBridgeStream(data) {
   }
   msg.status = data.status;
 
+  // Only the first nonempty chunk (or a completion-only reply) moves
+  // the tail. Update the affected controls once, even in a long room.
+  if(pendingTail && risuChatEnd(rows)===rows.length){
+    const edges=pendingDisplayEdges.get(msg);
+    pendingDisplayEdges.delete(msg);
+    if(edges)renderChatStream({rows:edges,localView:true});
+  }
   if (data.status === "done" || data.status === "error" || data.status === "attention") {
     if(reroll)rerollOrigins.delete(msg);
     if (activeStreamReqId === data.reqId) activeStreamReqId = null;
@@ -16128,7 +16364,7 @@ async function changeBaseFile(key,file=null) {
   baseFileBusy=true;
   picker.disabled=true;
   try {
-    if(!mod && key!=="basePreset")throw Error(".risum 또는 .risup 파일을 선택하세요.");
+    if(!mod && key!=="basePreset")throw Error(".risup, .risum 또는 .module.charx 파일을 선택하세요.");
     st.textContent=label+" 확인 중…";
     const next=file?baseFileData(key,await readBaseFile(key,file)):null;
     if(resettingState || owner!==STATE || storageMode!=="ready")throw Error("저장소 상태를 확인한 뒤 다시 시도하세요.");
@@ -16166,6 +16402,9 @@ async function changeBaseFile(key,file=null) {
 }
 function handlePresetModuleUpload(files) {
   const f=files?.[0];
+  // The base slot is metadata-only. Module archives need scoped assets and
+  // Lua lore access, just as when selected from the extra module picker.
+  if(f && isModuleCharx(f))return handleExtraModuleUpload([f],"presetFileLoader");
   if(f)return changeBaseFile(/\.risum$/i.test(f.name)?"baseModule":/\.risup$/i.test(f.name)?"basePreset":null,f);
 }
 
@@ -18405,8 +18644,8 @@ function initPcDesktopHelpers() {
       await viewerReady;
       if(document.body.inert || storageMode!=="ready")return;
     }
-    const modFiles = dropped.filter(f => /\.(risum|module\.charx)$/i.test(f.name));
-    const cardFiles = dropped.filter(f => !/\.(risum|module\.charx)$/i.test(f.name));
+    const modFiles=[], cardFiles=[];
+    for(const f of dropped)(isModuleCharx(f) || /\.risum$/i.test(f.name) ? modFiles : cardFiles).push(f);
     if (cardFiles.length) await handleCharCardUpload([cardFiles[0]]);
     if (modFiles.length) await handleExtraModuleUpload(modFiles);
   });
@@ -20160,9 +20399,12 @@ const librarySettings=(()=>{
       apply.disabled=false;
       view.hidden=false;
     }
-    input.onchange=async()=>{
+    input.onchange=()=>{
       const files=Array.from(input.files);
       input.value="";
+      return stage(files);
+    };
+    async function stage(files){
       if(!files.length)return;
       reset();
       if(!person)closeEditor();
@@ -20182,7 +20424,7 @@ const librarySettings=(()=>{
         preview(rows);
       }catch(e){if(seq===ticket)report(e.message||"파일을 읽을 수 없습니다.",true);}
       finally{if(seq===ticket)input.removeAttribute("aria-busy");}
-    };
+    }
     el("ImportCancel").onclick=reset;
     apply.onclick=()=>{
       if(!staged)return;
@@ -20201,9 +20443,9 @@ const librarySettings=(()=>{
       }catch(e){report(e.message,true);}
     };
     reset();
-    return {report,reset,preview};
+    return {report,reset,preview,stage};
   }
-  importer(true);
+  const people=importer(true);
   const books=importer(false);
   let owner,editing;
   function closeEditor(){
@@ -20337,6 +20579,11 @@ const librarySettings=(()=>{
     id("roomLoreBox").hidden=!list.childElementCount;
   }
   return {mountPersona:mount=>mount.append(personas),syncRoom,actions,
+    stagePersonaCard(file){
+      if(document.getElementById("risuStudioDrawer").classList.contains("open"))closeStudioDrawer();
+      openLeftDrawer("personas");
+      return people.stage([file]);
+    },
     note:pid=>risuAlertNormal(STATE.personas.find(p=>p.id===pid)?.note||"")};
 })();
 
