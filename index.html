@@ -2020,6 +2020,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
           <label style="display:block"><input type="checkbox" data-prompt-condition="jailbreak" onchange="changePromptCondition(this)"> jailbreak 항목 사용</label>
           <label style="display:block"><input type="checkbox" data-prompt-condition="cot" onchange="changePromptCondition(this)"> cot 항목 사용</label>
         </td></tr>
+        <tr id="presetModules" hidden><td>연결 모듈</td><td id="presetModuleNames"></td></tr>
         <tr><td>모듈</td><td><span id="fileModuleName">-</span> <button class="chip" type="button" id="resetBaseModule" hidden onclick="changeBaseFile('baseModule')">내장 모듈로</button></td></tr>
         <tr><td>토글 수</td><td id="fileToggleCount">-</td></tr>
       </table>
@@ -5105,7 +5106,23 @@ function activeBaseReplacement(enabled=null){
   if(MODULE.id && MODULE.customModuleToggle)
     return STATE.extraModules.find(m=>(enabled?enabled.has(m):m.enabled) && m.sourceId===MODULE.id && m.customModuleToggle);
 }
-function baseModuleActive(){return !activeBaseReplacement();}
+function presetModuleNames(){
+  return (PRESET.moduleIntergration||"").split(",").map(name=>name.trim()).filter(Boolean);
+}
+// Names in the preset that nothing in the library answers to.
+function missingPresetModules(){
+  const known=new Set([MODULE,...STATE.extraModules||[]].flatMap(moduleReferences));
+  return PRESET===bundledPreset ? [] : presetModuleNames().filter(name=>!known.has(name));
+}
+// The bundled module belongs to the bundled preset. It steps back for a preset
+// that names other modules, as soon as one of those is running.
+function bundledModuleReplaced(){
+  if(MODULE!==bundledModule || PRESET===bundledPreset || !PRESET.moduleIntergration)return false;
+  const names=presetModuleNames();
+  return !moduleReferences(MODULE).some(name=>names.includes(name)) &&
+    STATE.extraModules.some(m=>m.enabled && moduleReferences(m).some(name=>names.includes(name)));
+}
+function baseModuleActive(){return !activeBaseReplacement() && !bundledModuleReplaced();}
 // Prefer the scoped library's manifest. The independent preset picker
 // only activates module metadata, never an unrelated pack with a similar id.
 function cbsModule(namespace,list){
@@ -5176,6 +5193,7 @@ function changeSourceLowLevel(input) {
 }
 function renderExtraModulesUI() {
   const list = STATE.extraModules || [];
+  renderPresetModules();
   document.getElementById("extraModCnt").textContent = list.length;
   const wrap = document.getElementById("extraModulesList");
   if (!list.length) {
@@ -8144,6 +8162,8 @@ function* compilePromptParts(liveTurn,cooperative) {
 
   const preChatParts = [];
   const postChatParts = [];
+  const readRow=lengthLineReader(ctx);
+  let endRows=[], endLength=[], earlierLength=[];
   let about = "";
   const takeLore=key=>{const list=positioned.get(key)||[];positioned.delete(key);return list;};
   preChatParts.push(...takeLore("reverse_depth"));
@@ -8155,7 +8175,12 @@ function* compilePromptParts(liveTurn,cooperative) {
     const t = item.type || "plain";
     const name = item.name || "";
 
-    if (t === "chat") { passedMainChat = true; continue; }
+    if (t === "chat") {
+      passedMainChat = true;
+      earlierLength.push(...endLength);
+      endRows=[];endLength=[];
+      continue;
+    }
     if (t === "cache" || t === "postEverything") continue;
     // As in RisuAI, these rows need an explicit switch. Skip them before CBS.
     if ((t === "jailbreak" || t === "cot") && !opts.promptConditions?.[t]) continue;
@@ -8202,11 +8227,11 @@ function* compilePromptParts(liveTurn,cooperative) {
       raw=layout.decorate(sc.charPHI,item).replaceAll("{{original}}",()=>original);
     }
     if (!raw) continue;
-    let evaluated;
+    let evaluated, lengthLines=[];
     if(t==="chatML")evaluated=promptExamplesForAIS(raw,ctx);
     else{
       const role=t==="plain" && PRESET!==bundledPreset && item.role;
-      evaluated=evalCBS(raw,role && ["user","bot","system"].includes(role)?{...ctx,chatRole:role}:ctx);
+      ({text:evaluated,lines:lengthLines}=readRow(raw,role && ["user","bot","system"].includes(role)?{...ctx,chatRole:role}:ctx));
       if(classic && t==="plain")evaluated=classicRoleText(evaluated);
     }
 
@@ -8237,6 +8262,9 @@ function* compilePromptParts(liveTurn,cooperative) {
 
     if (passedMainChat) postChatParts.push(evaluated);
     else preChatParts.push(evaluated);
+    endLength.push(...lengthLines);
+    // The bundled preset has its own reminder lines. A "bot" row is a prefill.
+    if(passedMainChat && opts.mergePHI && PRESET!==bundledPreset && t==="plain" && item.role!=="bot")endRows.push(evaluated);
   }
 
   // Character card's own system_prompt if present
@@ -8327,7 +8355,7 @@ ${combined}
 ${firstMes ? `\n<Opening Scene / First Message>\n${firstMes}\n</Opening Scene / First Message>` : ""}`;
 
   }
-  lastMiniPHI = withoutLocalMediaUrls(buildMiniPHI(sceneNote()));
+  lastMiniPHI = withoutLocalMediaUrls(buildMiniPHI(sceneNote(),repeatedRules(endRows,endLength.length ? endLength : earlierLength)));
 
   // Metrics
   const activeStr = STATE.startMode === "boot" ? lastBootPrompt : lastCompiledSystem;
@@ -8347,7 +8375,7 @@ ${firstMes ? `\n<Opening Scene / First Message>\n${firstMes}\n</Opening Scene / 
   if (typeof syncSystemDirtyUI === "function") syncSystemDirtyUI();
 }
 
-function buildMiniPHI(sceneNote=STATE.scenario.authorNote?.trim()) {
+function buildMiniPHI(sceneNote=STATE.scenario.authorNote?.trim(),rules=[]) {
   const lines = [];
   const t = PRESET===bundledPreset ? STATE.toggles : {};
   const sc = STATE.scenario;
@@ -8362,6 +8390,7 @@ function buildMiniPHI(sceneNote=STATE.scenario.authorNote?.trim()) {
   if (STATE.aisOpts.nativeThink) lines.push(`- Output clean story prose directly (no <Thoughts> tags or # 응답 headers).`);
   if (STATE.aisOpts.cleanTextMode) lines.push(`- PURE MARKDOWN ONLY: Strictly forbid ALL <...>, </...>, <bg:...>, [PORTRAIT|...], [IMG|...], [상태창|...], and §...§ tags. Render clean web-novel Markdown prose (and a sleek > blockquote if stats are needed).`);
   if(sceneNote)lines.push(`- Scene Direction: ${sceneNote}`);
+  lines.push(...rules);
   return `<!-- [System Reminder]\n${lines.join("\n")}\n-->`;
 }
 
@@ -8489,6 +8518,44 @@ function copyWrappedTurn() {
 
 function copyMiniPHI() { copyText(lastMiniPHI, "📌 Depth-0 리마인더 복사됨!"); }
 
+// ============================================================
+// 5C. WHAT EVERY TURN REPEATS
+// RisuAI sends the whole prompt with each request, so the rows after the chat
+// are always the last thing the model reads, and the chosen reply length is
+// among them. In AI Studio they are lines deep in the System Instructions, and
+// each long answer pulls the next one along.
+// ============================================================
+// Repeated text stays in the conversation. Longer end rows are only in System.
+const REPEATED_ROWS=1600;
+const REPEATED_LENGTH=800;
+const LENGTH_SWITCH=/분량|(?:답변|응답|출력)\s*길이|(?:글자|단어)\s*수|(?:reply|response|answer|output)\s*length|(?:word|character)\s*count|^\P{L}*(?:길이|length)\P{L}*$/iu;
+
+// The lines of a prompt row that exist because of the preset's length controls.
+// They come in any wording or unit, so the row is read again without the choice.
+function lengthLineReader(ctx){
+  const keys=Object.values(toggleSchema).filter(def=>LENGTH_SWITCH.test(def.label)).map(def=>def.key);
+  const gvars={...ctx.gvars};
+  for(const key of keys)gvars["toggle_"+key]=textToggle(toggleSchema[key]) ? "" : "-1";
+  return (source,rowContext)=>{
+    if(!keys.some(key=>source.includes(key)))return {text:evalCBS(source,rowContext),lines:[]};
+    const draws=[], tvars={...rowContext.tvars}, slots=Object.assign(Object.create(null),rowContext.slots);
+    const text=evalCBS(source,{...rowContext,rng:()=>{draws.push(ctx.rng());return draws.at(-1);}});
+    // The same random numbers, and no effect on the rows that follow.
+    const without=new Set(evalCBS(source,{...rowContext,gvars,tvars,slots,rng:()=>draws.shift()??0})
+      .split("\n").map(line=>line.trim()));
+    return {text,lines:text.split("\n").map(line=>line.trim()).filter(line=>line && !without.has(line))};
+  };
+}
+function repeatedLengthLines(lines){
+  let room=REPEATED_LENGTH;
+  return [...new Set(lines)].filter(line=>(room-=line.length)>=0);
+}
+// `end` is the text of the rows after the chat, `length` the lines in it or
+// elsewhere that hold the chosen length.
+function repeatedRules(end,length){
+  const text=end.join("\n\n"), rows=text.length>REPEATED_ROWS ? "" : text;
+  return [rows,...repeatedLengthLines(length).filter(line=>!rows.includes(line))].filter(Boolean);
+}
 // ============================================================
 // 5B. PROMPT CHANGES SINCE THE LAST TURN
 // RisuAI rebuilds the whole prompt for every request, so the card state in it
@@ -10171,6 +10238,7 @@ function setLuaBadgeState(state, detail = "") {
 function resetLuaEngines() {
   timedDisplay.cancel();
   displayOrder.reset();
+  historyReuse.reset();
   promptSyntax.clear();
   plainRequestRows=new WeakMap();
   alternateMessageCSS=null;
@@ -10627,6 +10695,24 @@ for _, name in ipairs({"setChatVar","setChatVarChanged","setGlobalVar"}) do
     return write(...)
   end
 end
+-- Hooks that read more than texts, variables and messages always run again.
+local readsOther = false
+for _, place in ipairs({{_G, {"cbs","getCharacterImageMain","getPersonaImageMain","getAsset","getAssetsMain",
+  "getLoreBooksMain","loadLoreBooksMain"}}, {os, {"time","date","clock"}}, {math, {"random"}}}) do
+  local scope = place[1]
+  for _, name in ipairs(place[2]) do
+    local native = scope[name]
+    if type(native) == "function" then
+      scope[name] = function(...)
+        if displayLength and not readsOther then
+          readsOther = true
+          __displayReadsOther()
+        end
+        return native(...)
+      end
+    end
+  end
+end
 local function currentLength(...)
   if reads and displayLength then return displayLength end
   return nativeLength(...)
@@ -10961,11 +11047,37 @@ async function getOrCreateLuaEntry(cacheKey, code, accessPath = []) {
   // Most Lua reads are plain chat keys. The toggle fallback does not need a
   // full CBS context (all global variables, memory search, and chat scans).
   function readChatVar(_id,key) {return getChatVarValue(key,null,true);}
-  engine.global.set("getChatVar",readChatVar);
+  // Every variable, toggle and card or persona text that a display hook of this
+  // engine has read, with the value it got last.
+  const displayReads=new Map();
+  function noteRead(prefix,read,key,value){
+    const id=prefix+key, known=displayReads.get(id);
+    if(known)known.value=value;
+    else if(typeof key==="string" && displayReads.size<512)displayReads.set(id,{read,key,value});
+    else entry.readsOther=true;
+  }
+  const noted=(prefix,read)=>(_id,key)=>{
+    const value=read(_id,key);
+    if(entry.mode==="editDisplay")noteRead(prefix,read,key,value);
+    return value;
+  };
+  const textAPI=(name,read)=>{
+    const get=noted("@"+name,read);
+    engine.global.set(name,()=>get(null,""));
+  };
+  entry.readsChanged=()=>{
+    if(entry.readsOther)return true;
+    for(const {read,key,value} of displayReads.values())if(read(null,key)!==value)return true;
+    return false;
+  };
+  engine.global.set("__displayReadsOther",()=>{entry.readsOther=true;});
+  engine.global.set("getChatVar",noted("c",readChatVar));
   engine.global.set("setChatVar", (_id, key, val) => {
+    rt().stores=true;
     if (timedDisplay.write(rt().action || rt().draft,key,val)) rt().mutated = true;
   });
   engine.global.set("setChatVarChanged", (_id, key, val) => {
+    rt().stores=true;
     const ch = timedDisplay.write(rt().action || rt().draft,key,val);
     if (ch) rt().mutated = true;
     // Lua reserves an explicit false from an entry point for stopSending.
@@ -10984,12 +11096,13 @@ async function getOrCreateLuaEntry(cacheKey, code, accessPath = []) {
        toggleSchema[bare] && !toggleSchema[bare].recovered)return readToggleValue(bare) ?? "null";
     return "null";
   }
-  engine.global.set("getGlobalVar",readGlobalVar);
+  engine.global.set("getGlobalVar",noted("g",readGlobalVar));
   const displayVars=new Map();
   let varEpoch=0;
   engine.global.set("__displayVar",(prefix,key)=>{
     const read=prefix==="g"?readGlobalVar:readChatVar;
     const value=read(null,key);
+    noteRead(prefix,read,key,value);
     if(typeof key==="string" && key.length<=128 && value.length<=256 && displayVars.size<160){
       displayVars.set(prefix+key,{read,key,value});
     }
@@ -11221,18 +11334,18 @@ async function getOrCreateLuaEntry(cacheKey, code, accessPath = []) {
     for (let i = arr.length - 1; i >= 0; i--) if (arr[i].role === "user") return arr[i].raw || "";
     return "";
   });
-  engine.global.set("getName", () => STATE.scenario.char || "캐릭터");
+  textAPI("getName", () => STATE.scenario.char || "캐릭터");
   engine.global.set("setName", (_id, name) => {
     if (!allowLua("setName")) return false;
     setScriptScenario("char",name); rt().mutated = true; return true;
   });
-  engine.global.set("getDescription", () => rawCharacterField("description"));
+  textAPI("getDescription", () => rawCharacterField("description"));
   engine.global.set("setDescription", (_id, desc) => {
     if (!allowLua("setDescription")) return false;
     setScriptScenario("charDesc",desc); rt().mutated = true; return true;
   });
-  engine.global.set("getCharacterFirstMessage", () => STATE.scenario.firstMes || "");
-  engine.global.set("getChatFirstMessage", () => STATE.scenario.firstMes || "");
+  textAPI("getCharacterFirstMessage", () => STATE.scenario.firstMes || "");
+  textAPI("getChatFirstMessage", () => STATE.scenario.firstMes || "");
   historyAPI("setCharacterFirstMessage", (_id, val) => {
     if (!allowLua("setCharacterFirstMessage")) return false;
     const s = String(val ?? "");
@@ -11243,18 +11356,18 @@ async function getOrCreateLuaEntry(cacheKey, code, accessPath = []) {
     rt().mutated = true;
     return true;
   });
-  engine.global.set("getPersonaName", () => STATE.scenario.user || "유저");
-  engine.global.set("getUserName", () => STATE.scenario.user || "유저");
+  textAPI("getPersonaName", () => STATE.scenario.user || "유저");
+  textAPI("getUserName", () => STATE.scenario.user || "유저");
   engine.global.set("setPersonaName", (_id, val) => {
     if (!allowLua("setPersonaName")) return false;
     setScriptScenario("user",val); rt().mutated = true; return true;
   });
-  engine.global.set("getPersonaDescription", () => luaCBS(STATE.scenario.persona || ""));
+  textAPI("getPersonaDescription", () => luaCBS(STATE.scenario.persona || ""));
   engine.global.set("setPersonaDescription", (_id, val) => {
     if (!allowLua("setPersonaDescription")) return false;
     setScriptScenario("persona",val); rt().mutated = true; return true;
   });
-  engine.global.set("getAuthorsNote", () => STATE.scenario.authorNote || "");
+  textAPI("getAuthorsNote", () => STATE.scenario.authorNote || "");
   engine.global.set("setAuthorsNote", (_id, val) => {
     if (!allowLua("setAuthorsNote")) return false;
     setScriptScenario("authorNote",val); rt().mutated = true; return true;
@@ -11271,7 +11384,7 @@ async function getOrCreateLuaEntry(cacheKey, code, accessPath = []) {
     }
     return JSON.stringify(Array.from(names));
   });
-  engine.global.set("getBackgroundEmbedding", () => STATE.charCard.backgroundHTML || "");
+  textAPI("getBackgroundEmbedding", () => STATE.charCard.backgroundHTML || "");
   engine.global.set("setBackgroundEmbedding", (_id, val) => {
     if (!allowLua("setBackgroundEmbedding")) return false;
     STATE.charCard.backgroundHTML = String(val ?? ""); rt().mutated = true; return true;
@@ -11576,8 +11689,12 @@ async function invokeLuaScript(cacheKey, code, opts) {
             const compact=typeof meta.index==="number" && typeof meta.isFirstMes==="boolean" &&
               typeof meta.role==="string" && Object.keys(meta).length===3;
             // Validate on every call, but avoid a second Wasm round-trip.
-            out=await displayOrder.inTurn(opts.turn,()=>
+            out=displayOrder.inTurn(opts.turn,()=>
               fn(mode,accessKey,val,compact?meta.index:meta,long,tracking,risuChatLength(),meta.isFirstMes,meta.role,entry.checkDisplayVars()));
+            if(typeof out?.then==="function"){
+              entry.runtime.waited=true;
+              out=await out;
+            }
           }else out=await fn(mode,accessKey,val,meta,long,directRequestRows?"directRequestRows":tracking);
           res = direct ? (typeof out === "string" ? out : opts.data) :
             directRequestRows && Array.isArray(out?.messages) ? out : JSON.parse(out);
@@ -11606,6 +11723,8 @@ async function invokeLuaScript(cacheKey, code, opts) {
   return {
     res,
     mutated: entry.runtime.mutated || entry.runtime.reloadDisplay,
+    stores: entry.runtime.stores,
+    waited: entry.runtime.waited,
     stopSending: entry.runtime.stopSending,
     triggerAiPrompt: entry.runtime.triggerAiPrompt,
     addedUserMsgs: action && !entry.runtime.triggerAiPrompt && entry.runtime.addedUserMsgs.length
@@ -12373,7 +12492,7 @@ function historyDisplayPlan(){
   const triggers=STATE.aisOpts.enableLuaEngine && hasAnyLuaTrigger() ? getAllActiveTriggers() : [];
   return {triggers,stage:triggers.some(needsStagedDisplay)};
 }
-async function runLuaEditDisplay(text, meta = {}, triggerId=null, plan=null, stale=null, first=false, turn=null) {
+async function runLuaEditDisplay(text, meta = {}, triggerId=null, plan=null, stale=null, first=false, turn=null, trace=null) {
   const generation=luaCalls;
   if(restoreReader.assembly)await restoreReader.assembly;
   const pass=plan?.pass;
@@ -12414,6 +12533,7 @@ async function runLuaEditDisplay(text, meta = {}, triggerId=null, plan=null, sta
       if(r.mutated && !first)displayOrder.wrote(turn.pass,ef.code);
       if(pass)displayOrder.compare(pass,first,meta.index,ti,ef.code,cur,r.res);
     }
+    if(trace)historyReuse.note(trace,triggers,ti,ef.code,cur,r);
     if (typeof r.res === "string") cur = r.res;
   }
   if(stale?.())return;
@@ -12513,9 +12633,9 @@ const displayOrder=(()=>{
   // Which rows are being read. An observer answers with the next frame. Reading
   // positions here would lay the whole page out inside a click handler.
   function inView(pass){
-    if(!pass.jobs.size || typeof IntersectionObserver!=="function")return [];
+    if(!pass.jobs.size && !pass.held.size || typeof IntersectionObserver!=="function")return [];
     return new Promise(resolve=>{
-      const index=new Map([...pass.jobs].map(([i,job])=>[job.body,i]));
+      const index=new Map([...pass.jobs,...pass.held].map(([i,job])=>[job.body,i]));
       const done=rows=>{
         clearTimeout(timer);
         watcher.disconnect();
@@ -12528,7 +12648,7 @@ const displayOrder=(()=>{
       for(const body of index.keys())watcher.observe(body);
     });
   }
-  function begin(plan,count,restoring){
+  function begin(plan,count,restoring,reuses){
     const scripts=plan.triggers.map(listener).filter(Boolean);
     if(!scripts.length || scripts.some(c=>unstable.has(c)))return null;
     // Nothing has run in these engines yet, so they can still be replaced.
@@ -12537,12 +12657,15 @@ const displayOrder=(()=>{
     // script that must not run twice while it can still start over.
     const rows=new Set([1,2,3,4].map(n=>count-n));
     if(cold)for(const i of [3,2,1,0])rows.add(i);
+    // Find a script whose old answers cannot be kept while its extra run can
+    // still be taken back.
+    if(reuses)for(const n of [2,1,0])rows.add(count-historyReuse.recent+n);
     let release;
     const gate=new Promise(resolve=>{release=resolve;});
     const pass={generation:luaCalls,scripts,rows,cold,restoring,gate,picking:null,
       // Engines with hooks of this pass, and the actions that overtook them.
       keys:new Set(plan.triggers.flatMap((t,i)=>listener(t) ? [displayEngineKey(t,i)] : [])),late:[],
-      started:false,open:false,replaced:false,jobs:new Map(),seen:new Map(),
+      started:false,open:false,replaced:false,jobs:new Map(),held:new Map(),refused:false,seen:new Map(),
       touched:false,version:displayHistoryVersion(),
       wrote:false,undone:false,passed:false,seenByAction:null,revealed:false,matches:0,watcher:null,careful:scripts.some(c=>careful.has(c)),release};
     // Take over the writes of a pass replaced before its ordered run.
@@ -12572,8 +12695,10 @@ const displayOrder=(()=>{
     }
     // Another room or a newer pass may have come while the frame was drawn.
     const first=pass.generation===luaCalls && !pass.replaced ?
-      [...pass.rows].map(i=>pass.jobs.get(i)).filter(Boolean) : [];
+      [...pass.rows].map(i=>pass.jobs.get(i) || pass.held.get(i)).filter(Boolean) : [];
     await Promise.allSettled(first.map(job=>job.run()));
+    // Run every row in order after all, before the ordered calls begin.
+    if(pass.refused && !pass.replaced && pass===current && pass.generation===luaCalls)renderChatStream({turn:true});
     if(!pass.replaced)pass.undone=timedDisplay.undo(pass.draft);
     if(!pass.jobs.size)finish(pass);
     pass.open=true;
@@ -12624,6 +12749,7 @@ const displayOrder=(()=>{
   }
   function finish(pass){
     pass.watcher?.disconnect();
+    if(pass===current)historyReuse.wake();
     // By now the ordered hooks have written these variables themselves.
     if(pass===current && pass.seenByAction)timedDisplay.undo(pass.seenByAction);
     pass.seenByAction=null;
@@ -12710,9 +12836,192 @@ const displayOrder=(()=>{
     if(!opts.action)return;
     if(opts.urgent)p.passed=true;
   }
-  return {eligible,begin,run,settle,ahead,reset,compare,wrote,mayPass,entered,overtakes,overtook,redraw,inTurn,
+  return {eligible,listener,begin,run,settle,ahead,reset,compare,wrote,mayPass,entered,overtakes,overtook,redraw,inTurn,
+    get running(){return current?.generation===luaCalls && current.jobs.size>0;},
     get picking(){return current?.generation===luaCalls ? current.picking : null;},
     get gate(){return current?.started && !current.open && current.generation===luaCalls ? current.gate : null;}};
+})();
+
+// A finished turn redraws the whole room, but the display hooks of old rows
+// almost always answer what they answered before. A turn therefore runs them for
+// the recent rows only. An older row shows its last answer and runs its hooks
+// again once the reader comes near it, or before a jump to it.
+const historyReuse=(()=>{
+  // These rows run on every turn. Answers from this far up no longer change with
+  // the end of the chat. If one does, the script depends on the order, the number
+  // or the distance of its calls and every row has to run again.
+  const recent=10, settled=7;
+  const refused=new Set();
+  const held=new Set(), near=new Set();
+  let watcher=null, timer=0, codes=[], stamp=0, repeating=false, passed=null;
+  function signature(triggers){
+    const next=triggers.map(t=>t.effect?.[0]?.code);
+    if(next.length!==codes.length || next.some((code,i)=>code!==codes[i])){codes=next;stamp++;}
+    return stamp;
+  }
+  // The chat as the last pass over the whole room has seen it.
+  function mark(){
+    const rows=STATE.chatMessages;
+    const before=passed;
+    passed={generation:luaCalls,rows:rows.map(({id,raw})=>({id,raw}))};
+    return before;
+  }
+  // A variable or toggle has changed. The old rows can only stay as they are if
+  // no hook ever read it and none of them was edited since the last pass.
+  function unaffected(plan,before,end){
+    return before?.generation===luaCalls && before.rows.length>=end &&
+      passed.rows.slice(0,Math.max(end,0)).every(({id,raw},i)=>id===before.rows[i].id && raw===before.rows[i].raw) &&
+      plan.triggers.every((t,i)=>{
+        if(!displayOrder.listener(t))return true;
+        const entry=luaEngineCache.get(displayEngineKey(t,i));
+        return entry && entry.code===t.effect[0].code && !entry.running && !entry.retired && !entry.readsChanged();
+      });
+  }
+  function begin(plan,count,before,vars){
+    if(plan.triggers.some(t=>refused.has(t.effect?.[0]?.code)))return null;
+    const end=count-recent;
+    if(vars && !unaffected(plan,before,end))return null;
+    return {stamp:signature(plan.triggers),end};
+  }
+  const trace=()=>({steps:[],stores:false,waited:false,stamp:0});
+  function note(trace,triggers,slot,code,input,result){
+    trace.stamp||=signature(triggers);
+    trace.steps[slot]={code,input,output:result.res};
+    if(result.stores)trace.stores=true;
+    if(result.waited)trace.waited=true;
+  }
+  // Pictures load after a row was first shown. Follow their addresses.
+  function followMedia(last){
+    if(!last?.steps.length || !last.input.includes("risu-lazy://") || !ASSET_INDEX?.resolved.size)return;
+    const now=text=>text.replace(/risu-lazy:\/\/[^'")\s<>]+/g,url=>currentAssetUrl(ASSET_INDEX,url));
+    for(const part of [last,...last.steps.filter(Boolean)]){
+      part.input=now(part.input);
+      if(typeof part.output==="string")part.output=now(part.output);
+    }
+  }
+  function record(body,idx,rev,input,output,trace){
+    const before=body.__hook;
+    body.__hook={generation:luaCalls,rev,input,output,distance:STATE.chatMessages.length-idx,...trace};
+    release(body);
+    return before;
+  }
+  // The same script and input gave another answer than in an earlier pass.
+  function differs(before,trace){
+    if(before?.generation!==luaCalls || before.stamp!==trace.stamp || before.distance<settled)return false;
+    followMedia(before);
+    let found=false;
+    trace.steps.forEach((step,slot)=>{
+      const old=before.steps[slot];
+      if(old?.input!==step.input || old.output===step.output)return;
+      refused.add(step.code);
+      found=true;
+    });
+    return found;
+  }
+  function repeat(){
+    if(repeating)return;
+    repeating=true;
+    const generation=luaCalls;
+    queueMicrotask(()=>{
+      repeating=false;
+      if(generation===luaCalls)renderChatStream({turn:true});
+    });
+  }
+
+  // A fixed panel is on screen even when its row is not. Look for elements that
+  // some rule could fix, and hold the row only while none of them is shown.
+  const fixedRules=new Map();
+  function fixedSelector(css){
+    let found=fixedRules.get(css);
+    if(found!==undefined)return found;
+    const parts=new Set();
+    // Start at the declarations. Matching whole rules takes far longer in large cards.
+    for(const {index} of css.matchAll(/\bposition\s*:\s*fixed\b/gi)){
+      const open=css.lastIndexOf("{",index);
+      if(open<1 || css.lastIndexOf("}",index)>open)continue;
+      const rule=css.slice(Math.max(css.lastIndexOf("{",open-1),css.lastIndexOf("}",open-1))+1,open);
+      if(!rule)continue;
+      for(const selector of rule.slice(rule.lastIndexOf(";")+1).split(",")){
+        const last=selector.trim().replace(/\([^()]*\)/g,"").split(/[\s>+~]+/).pop();
+        parts.add(/[.#][\w-]+/.exec(last)?.[0] || /^[a-z][\w-]*/i.exec(last)?.[0] || "*");
+      }
+    }
+    found=[...parts].join(",");
+    if(fixedRules.size>=8)fixedRules.clear();
+    fixedRules.set(css,found);
+    return found;
+  }
+  function escapes(body){
+    const {styles,content}=body.__paint;
+    let saved=body.__fixed;
+    if(saved?.styles!==styles || saved.content!==content){
+      const own=(body.__cardStyles||[]).map(style=>style.textContent).join("\n");
+      const list=[fixedSelector(styles),fixedSelector(own),'[style*="fixed" i]'].filter(Boolean).join(",");
+      saved=body.__fixed={styles,content,found:[...body.shadowRoot.querySelectorAll(list)]};
+    }
+    return saved.found.some(el=>el.checkVisibility?.() ?? el.getClientRects().length>0);
+  }
+  function usable(body,idx,input,reuse){
+    const last=body.__hook;
+    if(idx>=reuse.end || last?.generation!==luaCalls || last.stamp!==reuse.stamp || last.rev!==body.__luaRenderRev ||
+       last.stores || last.waited)return false;
+    if(last.input!==input)followMedia(last);
+    return last.input===input && !escapes(body);
+  }
+
+  function hold(body,rev){
+    body.__hook.rev=rev;
+    if(held.has(body))return;
+    held.add(body);
+    if(typeof IntersectionObserver!=="function")return;
+    watcher||=new IntersectionObserver(changes=>{
+      for(const {target,isIntersecting} of changes)if(isIntersecting)near.add(target);else near.delete(target);
+      wake();
+    },{rootMargin:"200% 0px"});
+    watcher.observe(body);
+  }
+  function release(body){
+    if(!held.delete(body))return;
+    near.delete(body);
+    watcher?.unobserve(body);
+  }
+  // Rows only passing by are left alone. Everything queued by the turn goes first.
+  function wake(){
+    if(timer || !near.size)return;
+    timer=setTimeout(()=>{
+      timer=0;
+      if(!displayOrder.running)check(near);
+    },90);
+  }
+  function check(bodies){
+    const rows=new Set();
+    for(const body of bodies){
+      const row=body.isConnected && held.has(body) && body.parentElement;
+      if(row)rows.add(toRisuChatIndex(row.__index,row.__first));
+      else release(body);
+    }
+    near.clear();
+    if(rows.size)renderChatStream({rows,localView:true,verify:true});
+    return rows.size>0;
+  }
+  // A jump should land on rows that are already up to date.
+  function approach(idx){
+    if(!held.size || displayOrder.running)return false;
+    return check([...held].filter(body=>{
+      const i=body.parentElement?.__index;
+      return i>=idx-3 && i<=idx+8;
+    }));
+  }
+  function reset(){
+    watcher?.disconnect();
+    clearTimeout(timer);
+    timer=0;
+    held.clear();
+    near.clear();
+    passed=null;
+  }
+  return {mark,begin,trace,note,record,differs,repeat,usable,hold,release,wake,approach,reset,recent,
+    verifyAll:()=>check([...held]),get size(){return held.size;}};
 })();
 
 function showPendingLuaUserMsg(text) {
@@ -12770,7 +13079,7 @@ async function handleRisuInteractiveClick(origin) {
     setChatVarValue(varName, val);
     saveState();
     compileForAIS();
-    renderChatStream();
+    renderChatStream({vars:true});
     return;
   }
 
@@ -14476,7 +14785,8 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
   const staged=hasHook && msgIdx>=0 && (isFirstMes || opts.user) &&
     (displayPlan ? displayPlan.stage : plugins.has("script:display") || (STATE.aisOpts.enableLuaEngine && getAllActiveTriggers().some(needsStagedDisplay)));
   const displayPass=input=>runEditDisplayRegexes(input.includes("{{")?evalCBS(input,displayCtx):input);
-  const recheck=opts.recheck && !staged && !outEl.__changedByHook;
+  const held=hasHook && opts.reuse && historyReuse.usable(outEl,msgIdx,preRegexText,opts.reuse);
+  const recheck=held || opts.verify || opts.recheck && !staged && !outEl.__changedByHook;
   const syncRx = staged || recheck ? null : opts.user ? displayPass(preRegexText) : runEditDisplayRegexes(preRegexText);
   cardRxFixes += syncRx?.hits||0;
   const postRegexSnapshot = syncRx?.text;
@@ -14833,7 +15143,8 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
   if(outEl.__luaRenderRev)historyWork.cancelPreview(outEl);
   const rev=outEl.__luaRenderRev=(outEl.__luaRenderRev||0)+1;
   outEl.__source=opts.retain ? raw : null;
-  if(!deferPreview)outEl.__changedByHook=false;
+  if(held)historyReuse.hold(outEl,rev);else historyReuse.release(outEl);
+  if(!deferPreview && !held && !opts.verify)outEl.__changedByHook=false;
   if((staged || opts.batchMount) && !outEl.shadowRoot){
     const root=outEl.attachShadow({mode:"open"});
     root.textContent="카드 준비 중…";
@@ -14846,16 +15157,17 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
   // Old, complete rows keep their current contents while the display pass
   // revalidates them. Submit all hooks in source order, never queue actions.
   function refreshPrevious(source){
-    const message=opts.recheck;
+    const message=opts.message;
     historyWork.enqueue(outEl,()=>{
       if(generation!==luaCalls || rev!==outEl.__luaRenderRev ||
          STATE.chatMessages[msgIdx]!==message || message?.raw!==raw || message.showRaw)return;
       const changed=source!==preRegexText;
       outEl.__changedByHook=changed;
-      finalizeAndMount((changed?displayPass(source):runEditDisplayRegexes(source)).text);
+      finalizeAndMount((changed || opts.user ? displayPass(source) : runEditDisplayRegexes(source)).text);
     });
   }
   if(recheck && !hasHook)refreshPrevious(preRegexText);
+  if(held)refreshPrevious(outEl.__hook.output);
   if (hasHook) {
     // A newer pass over the whole room has queued its own call for this row.
     // Do not start the older one: only its discarded result would be left. A
@@ -14869,7 +15181,7 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
     if(waitForHook)historyWork.preview(outEl,()=>{
       if(current() && STATE.chatMessages[msgIdx]?.raw===raw)finalizeAndMount(postRegexSnapshot);
     });
-    const callHook=first=>runLuaEditDisplay(preRegexText, { index: risuIdx, isFirstMes,role:opts.user?"user":"char" },ctx.triggerId,displayPlan,stale,first,opts.turn);
+    const callHook=(first,trace)=>runLuaEditDisplay(preRegexText, { index: risuIdx, isFirstMes,role:opts.user?"user":"char" },ctx.triggerId,displayPlan,stale,first,opts.turn,trace);
     const show=luaOut=>{
       if(streamPreview)cancelAnimationFrame(fallback);
       if(!current())return;
@@ -14890,10 +15202,33 @@ function renderRisuIntoShadow(outEl, raw, opts = {}) {
     };
     // A failed early run is not final. The ordered one reports it.
     const pass=displayPlan?.pass;
-    pass?.jobs.set(msgIdx,{body:outEl,run:()=>callHook(true).then(s=>{if(typeof s==="string")show(s);})});
-    if(opts.turn?.early)callHook(true).then(s=>{if(typeof s==="string")show(s);}).catch(()=>{});
-    const ordered=pass ? callHook().finally(()=>displayOrder.settle(pass,msgIdx)) : callHook();
-    ordered.then(s=>current()?plugins.pipe("script:display",s):s).then(show).catch(error => {
+    const traced=performanceMode.high && opts.retain && msgIdx>=0;
+    const early=()=>{
+      const trace=traced ? historyReuse.trace() : null;
+      return callHook(true,trace).then(s=>{
+        if(typeof s!=="string")return;
+        if(trace && opts.reuse && historyReuse.differs(outEl.__hook,trace))pass.refused=true;
+        // Extra runs are taken back. A held row that now writes needs its own.
+        else if(held && trace.stores)pass.refused=outEl.__hook.stores=true;
+        if(held){if(current() && s===outEl.__hook.output)historyReuse.release(outEl);}
+        else show(s);
+      });
+    };
+    if(held){
+      pass.held.set(msgIdx,{body:outEl,run:early});
+      return {plainClean,cardRxFixes,clicheFixes,totalAssetsRendered,charLen:text.length};
+    }
+    pass?.jobs.set(msgIdx,{body:outEl,run:early});
+    if(opts.turn?.early)early().catch(()=>{});
+    const trace=traced ? historyReuse.trace() : null;
+    const ordered=pass ? callHook(false,trace).finally(()=>displayOrder.settle(pass,msgIdx)) : callHook(false,trace);
+    ordered.then(s=>current()?plugins.pipe("script:display",s):s).then(s=>{
+      if(!trace || !current())return show(s);
+      const last=historyReuse.record(outEl,msgIdx,rev,preRegexText,typeof s==="string"?s:preRegexText,trace);
+      if((opts.reuse || opts.verify) && historyReuse.differs(last,trace))return historyReuse.repeat();
+      // A verified row that gave the same answer is already on the page.
+      if(!opts.verify || last?.input!==preRegexText || last.output!==outEl.__hook.output)show(s);
+    }).catch(error => {
       if(streamPreview)cancelAnimationFrame(fallback);
       if(!current())return;
       if(waitForHook)historyWork.cancelPreview(outEl);
@@ -16228,33 +16563,27 @@ function hydrateStateFromActiveChar() {
   const ch = getActiveCharRecord();
   if (!ch) return;
   const chat = getActiveChatRecord(ch);
-  const gs = Array.isArray(ch.greetings) && ch.greetings.length ? ch.greetings : [""];
-  const gIdx = Math.min(gs.length - 1, Math.max(0, Number(chat?.selectedGreeting ?? ch.selectedGreeting ?? 0)));
+  // Saved states leave these out and read them from the card (state_parts.js).
+  const opened = openedFields(ch, chat), card = opened.charCard;
   STATE.scenario.char = ch.name || "캐릭터";
-  STATE.scenario.charDesc = ch.charDesc || "";
-  STATE.scenario.charSystemPrompt = ch.charSystemPrompt || "";
-  STATE.scenario.charPHI = ch.charPHI || "";
-  STATE.scenario.greetings = [...gs];
-  STATE.scenario.selectedGreeting = gIdx;
-  STATE.scenario.firstMes = gs[gIdx] || "";
+  STATE.scenario.selectedGreeting = Math.min(opened.scenario.greetings.length - 1, Math.max(0, Number(chat?.selectedGreeting ?? ch.selectedGreeting ?? 0)));
+  Object.assign(STATE.scenario, opened.scenario);
   STATE.charCard = {
     loaded: true,
     name: ch.name || "캐릭터",
-    backgroundHTML: ch.backgroundHTML || "",
+    backgroundHTML: card.backgroundHTML,
     ...cardExtras(ch),
-    lorebook: ch.lorebook || [],
-    customScripts: ch.customScripts || [],
-    triggers: ch.triggers || [],
-    defaultVariables: ch.defaultVariables || {},
-    assetNames: (ch.assetNames || []).slice(0, 80),
+    lorebook: card.lorebook,
+    customScripts: card.customScripts,
+    triggers: card.triggers,
+    defaultVariables: card.defaultVariables,
+    assetNames: card.assetNames,
     assetCount: Number(ch.assetCount || (ch.assetNames || []).length || 0)
   };
   STATE.chatMessages = chat && Array.isArray(chat.messages) ? chat.messages : [];
-  STATE.chatVars = chat && chat.chatVars ? chat.chatVars : { ...(ch.defaultVariables || {}) };
-  STATE.localLore = chat && Array.isArray(chat.localLore) ? chat.localLore : [];
+  Object.assign(STATE, opened.room);
   STATE.aisSync.syncedFirstMes = Boolean(chat && chat.aisSyncedFirstMes);
-  STATE.aisSync.injectedLoreLog = chat?.injectedLoreLog || {};
-  STATE.aisSync.injectedEditReqHashes = chat?.injectedEditReqHashes || {};
+  Object.assign(STATE.aisSync, opened.aisSync);
 }
 
 async function switchActiveCharacter(charId) {
@@ -16926,12 +17255,12 @@ function switchStudioTab(tabId) {
 
 // --- RisuAI Quick Scroll Rail ---
 let pendingChatJump=null;
-function scrollChatTo(top, instant=false) {
+function scrollChatTo(top, instant=false, checking=false) {
   pendingChatJump?.abort();
   pendingChatJump=null;
   if(typeof top==="function"){
     historyWork.flushPreviews();
-    if(historyWork.pending){
+    if(historyWork.pending || checking){
       // A placeholder is shorter than its final card. Recalculate only
       // explicit jumps, and never override a newer gesture or room change.
       const owner=getActiveChatRecord(), generation=luaCalls;
@@ -16971,7 +17300,7 @@ function scrollChatTo(top, instant=false) {
 }
 function scrollToChatMsg(idx) {
   const row=document.getElementById("chatStream")?.children[idx];
-  if(row)scrollChatTo(()=>row.isConnected ? window.scrollY+row.getBoundingClientRect().top-52 : null);
+  if(row)scrollChatTo(()=>row.isConnected ? window.scrollY+row.getBoundingClientRect().top-52 : null,false,historyReuse.approach(idx));
 }
 function scrollChatBottom(instant=false) {
   return scrollChatTo(()=>document.scrollingElement.scrollHeight-innerHeight,instant);
@@ -17023,7 +17352,10 @@ function risuScrollNav(dir) {
   if(dir==="bottom" && performanceMode.high && mobileViewer.narrow &&
      STATE.chatMessages.length>=24 && (historyWork.pending || historyWork.previewing) && window.ResizeObserver)
     return jumpToRestoringEnd();
-  if (dir === "top") return scrollChatTo(0);
+  if (dir === "top") {
+    historyReuse.approach(0);
+    return scrollChatTo(0);
+  }
   if (dir === "bottom") return scrollChatBottom();
   const nodes=document.getElementById("chatStream").children;
   if (!nodes.length) return;
@@ -17472,6 +17804,8 @@ function snapshotMsgInputStates(wrap, onlyRows, selectedRows) {
 }
 
 function renderChatStream(plan) {
+  // A pass over the whole room also answers the refreshes that cards asked for.
+  const asked=[...scheduledRefreshes];
   cancelLuaRefresh(plan);
   updateOnboardingUI();
   const wrap = document.getElementById("chatStream");
@@ -17670,12 +18004,18 @@ function renderChatStream(plan) {
   const displayPlan=batch && !plugins.running.size && !plugins.has("script:display") ? historyDisplayPlan() : null;
   // An inject/emotion action can change the model or avatar during the
   // synchronous pass. Leave such cards, live plugins and manual edits alone.
-  const pass=displayPlan && !onlyRows && displayOrder.eligible() &&
-    displayOrder.begin(displayPlan,msgs.length,!!plan?.restoring);
+  const keepHistory=displayPlan && (plan?.turn || plan?.vars) && sameContext &&
+    !rules.some(r=>r.type==="editdisplay" && (r.meta.actions.has("inject") || /^@@(?:emo |inject)/.test(r.out)));
+  const verifyHistory=keepHistory && plan.turn;
+  const ordered=displayPlan && !onlyRows && displayOrder.eligible();
+  const before=ordered && historyReuse.mark();
+  const reuses=ordered && keepHistory && !asked.some(p=>p.full) && historyReuse.begin(displayPlan,msgs.length,before,plan.vars);
+  const pass=ordered && displayOrder.begin(displayPlan,msgs.length,!!plan?.restoring,!!reuses);
   if(pass)displayPlan.pass=pass;
   const turn=onlyRows && !plan.localView && !plan.turn && displayOrder.eligible() ? displayOrder.redraw() : null;
-  const verifyHistory=displayPlan && plan?.turn && sameContext &&
-    !rules.some(r=>r.type==="editdisplay" && (r.meta.actions.has("inject") || /^@@(?:emo |inject)/.test(r.out)));
+  // The row is complete, unchanged and nobody is using a field in it.
+  const idle=(m,idx,body)=>(!m.status || m.status==="done") && !m.isFirstMes && body.__paint?.revision===assetRevision &&
+    body.__source===String(m.raw||"") && !body.shadowRoot?.activeElement;
   function paintRow(m,idx){
     if(onlyRows && ((!plan.localView && editingMsgIdx===idx) || !onlyRows.has(toRisuChatIndex(idx,m.isFirstMes))))return;
     const isLastAi = m.role === "model" && !m.isFirstMes && idx === msgs.length - 1;
@@ -17700,6 +18040,9 @@ function renderChatStream(plan) {
     // Message Body (In-Place Editor / Raw Pre / User Plain / Shadow DOM Risu Renderer)
     const body = reuse ? prior.__body : document.createElement("div");
     row.__body=body;
+    const kept=reuse && !keepEditor && idle(m,idx,body);
+    const history={message:m,verify:plan?.verify && kept,
+      reuse:kept && idx>0 && pass && !asked.some(p=>p.rows.has(toRisuChatIndex(idx,m.isFirstMes))) && reuses};
     if(!reuse)body.className = "risu-msg-body chat-msg-body";
     if (editingMsgIdx===idx && editor) {
       row.__editor=editor;
@@ -17748,17 +18091,16 @@ function renderChatStream(plan) {
     } else if (m.role === "user") {
       const raw=String(m.raw||"");
       renderRisuIntoShadow(body,raw,{
+        ...history,
         batchMount:batch && idx>1 && idx<msgs.length-2 && !body.__paint && !m.isFirstMes,
         retain,defaults,rules,triggerId,displayPlan,turn,user:true,msgIdx:idx,
         savedToggles:savedToggles.get(String(m.id)),stripThoughts:false,fixCliche:false,renderAssets:true
       });
     } else {
       renderRisuIntoShadow(body, m.raw || "", {
-        triggerId,turn,
+        triggerId,turn,...history,
         displayPlan,restoring:plan?.restoring && idx>3 && idx<msgs.length-4,
-        recheck:verifyHistory && reuse && idx>1 && idx<msgs.length-4 && !m.isFirstMes &&
-          (!m.status || m.status==="done") && body.__paint?.revision===assetRevision && body.__source===m.raw &&
-          !body.shadowRoot?.activeElement && m,
+        recheck:verifyHistory && kept && idx>1 && idx<msgs.length-4,
         batchMount:batch && idx>1 && idx<msgs.length-2 && !body.__paint && !m.isFirstMes,
         retain,
         defaults,
@@ -19107,7 +19449,7 @@ function renderToggles() {
       fields.push([item,input]);
       // Re-evaluate CBS in messages and the HUD on commit, not per IME keystroke.
       input.addEventListener("change",()=>{
-        renderChatStream();
+        renderChatStream({vars:true});
         // Opening Output recomputes these diagnostic matches. They are
         // separate from live keyword selection in sendUserTextToAIS.
         if(!performanceMode.high || !mobileViewer.narrow || STATE.chatMessages.length<24 ||
@@ -19330,9 +19672,10 @@ async function changeBaseFile(key,file=null) {
       if(previous)owner[key]=previous;else delete owner[key];
       throw e;
     }
+    const baseActive=baseModuleActive();
     if(mod)MODULE=next||bundledModule;
     else PRESET=next||bundledPreset;
-    if(mod || scope?.changed)resetLuaEngines();
+    if(mod || scope?.changed || baseActive!==baseModuleActive())resetLuaEngines();
     rebuildToggleGroups();
     if(scope)renderExtraModulesUI();
     renderToggles();
@@ -19584,15 +19927,21 @@ function nextWritePlan(){
       if(typeof id==="string" && /^[\w.-]+$/.test(id))media.push([kind,id]);
     }
   }
-  const original=stateHead.physical,known=isPartManifest(original)?[...partKeys(JSON.parse(original))]:[];
+  const original=stateHead.physical,known=isPartManifest(original)?[...manifestKeys(original,stateHead.meta?.digest)]:[];
   return {expected:stateHead.meta?.id,indexId:stateHead.indexId,original,known,shape,media,legacy:migrationSource,
     blocked:importedLibrary!==JSON.stringify(shape) && unsafeDecrease(stateHead.shape,shape,permits),
     next:{id:crypto.randomUUID(),at:Date.now(),...stateCounts(STATE)}};
 }
 function noteStateSaved(plan,packet){
   stateHead={meta:{...plan.next,digest:packet.digest},indexId:plan.next.id,physical:packet.root,shape:plan.shape};
-  const rows=stagedSaveRows.get(plan);
-  if(rows && performanceMode.high)committedSaveRows.set(stateHead,rows);
+  const rows=stagedSaveRows.get(plan),parts=stagedSaveParts.get(plan);
+  if(rows && performanceMode.high){
+    committedSaveRows.set(stateHead,rows);
+    if(parts){
+      committedSaveParts.set(stateHead,parts);
+      stateHead.doc=packet.doc||JSON.parse(packet.root);
+    }
+  }
   try{
     if(migrationSource!==null && readLegacy()===migrationSource)localStorage.removeItem(STORAGE_KEY);
     localStorage.setItem(STORAGE_KEY+"_in_idb",String(plan.next.at));
@@ -19978,30 +20327,124 @@ function partKeys(doc){
   for(const k of keys)if(!/^z:soa2:[bcmrt]:[a-f0-9]{64}$/.test(k))throw Error("Invalid part key");
   return keys;
 }
-// Keep one revision of flat-row snapshots. Weak keys have no effect on JSON,
-// exports or inactive rooms that have been deleted. A failed or cancelled plan
-// cannot publish its tentative snapshots. The cache is empty on cold start.
-const stagedSaveRows=new WeakMap(),committedSaveRows=new WeakMap();
-function flatSaveRow(row,previous){
-  if(Object.getPrototypeOf(row)!==Object.prototype || Array.isArray(row) || "toJSON" in row)return null;
-  const keys=Object.keys(row);
-  let data=previous?.keys.length===keys.length?null:{};
-  for(let i=0;i<keys.length;i++){
-    const key=keys[i],d=Object.getOwnPropertyDescriptor(row,key);
-    if(key==="__proto__" || !d?.enumerable || !Object.hasOwn(d,"value"))return null;
-    const v=d.value;
-    if(v!==null && typeof v!=="string" && typeof v!=="boolean" && !Number.isFinite(v))return null;
-    if(!data && (key!==previous.keys[i] || !Object.is(v,previous.data[key]))){
-      data={};
-      for(let j=0;j<i;j++)data[keys[j]]=previous.data[keys[j]];
-    }
-    if(data)data[key]=v;
+// The saved manifests hardly change, but every save needs their keys.
+const savedKeys=new Map();
+function manifestKeys(root,digest,doc){
+  let saved=savedKeys.get(digest);
+  if(saved?.size!==root.length)saved={size:root.length,keys:partKeys(doc||JSON.parse(root))};
+  if(digest){
+    savedKeys.delete(digest);
+    savedKeys.set(digest,saved);
+    if(savedKeys.size>12)savedKeys.delete(savedKeys.keys().next().value);
   }
-  return data?{keys,data}:previous;
+  return saved.keys;
+}
+// Private copies of the last saved revision, in high mode only. They share all
+// strings and every unchanged branch. Rows are found by identity, the other parts
+// by name, and both are always compared by value. A failed or cancelled plan
+// cannot publish its copies. There are none on a cold start.
+const stagedSaveRows=new WeakMap(),committedSaveRows=new WeakMap();
+const stagedSaveParts=new WeakMap(),committedSaveParts=new WeakMap();
+// Copy plain data. An equal value returns its earlier copy. Throws for anything
+// that JSON or a structured clone treats specially.
+function plainCopy(value,before){
+  const type=typeof value;
+  if(value===null || type==="string" || type==="number" || type==="boolean" || type==="undefined")return value;
+  const list=Array.isArray(value);
+  if(Object.getPrototypeOf(value)!==(list ? Array.prototype : Object.prototype))throw Error("Not plain data");
+  const keys=list ? null : Object.keys(value), size=(keys||value).length;
+  const old=before && typeof before==="object" && Array.isArray(before)===list ? before : null;
+  const oldKeys=old && !list ? Object.keys(old) : old;
+  let copy=oldKeys?.length===size ? null : list ? [] : {};
+  for(let i=0;i<size;i++){
+    const key=list ? i : keys[i];
+    if(key==="__proto__")throw Error("Not plain data");
+    const item=plainCopy(value[key],old?.[key]);
+    if(!copy && ((!list && key!==oldKeys[i]) || !Object.is(item,old[key]))){
+      copy=list ? old.slice(0,i) : {};
+      if(!list)for(let j=0;j<i;j++)copy[keys[j]]=old[keys[j]];
+    }
+    if(copy)copy[key]=item;
+  }
+  return copy||old;
+}
+function textSize(value,limit){
+  if(typeof value==="string")return value.length;
+  if(!value || typeof value!=="object")return 5;
+  let size=2;
+  for(const key of Object.keys(value)){
+    size+=key.length+4+textSize(value[key],limit-size);
+    if(size>limit)break;
+  }
+  return size;
+}
+// Every part but the rows: name, kind, value, and the path of its key in a manifest.
+// A path, not a function: a closure kept with the copies would hold older saves.
+function eachSavedPart(state,visit){
+  visit("base","b",savedBase(state),["base"]);
+  state.extraModules.forEach((m,i)=>visit("m:"+m.id,"m",m,["modules",i]));
+  state.characters.forEach((ch,i)=>{
+    visit("c:"+ch.id,"c",{...ch,chats:null},["cards",i,"key"]);
+    ch.chats.forEach((room,j)=>visit("r:"+ch.id+":"+room.id,"r",{...room,messages:null},["cards",i,"rooms",j,"key"]));
+  });
+}
+const atPath=(doc,path)=>path.reduce((value,key)=>value[key],doc);
+// The usual save changes a few kilobytes. Compare the library with its last saved
+// copy and write the difference, without handing all of it to a worker. Returns
+// nothing when there is no such copy, some value is not plain data or more has
+// changed than the page should serialize itself. Decides before the first await.
+function changedParts(state,plan){
+  const saved=stateHead?.physical===plan.original && performanceMode.high;
+  const oldParts=saved && committedSaveParts.get(stateHead),oldRows=saved && committedSaveRows.get(stateHead);
+  if(!oldParts || !oldRows)return null;
+  const prior=stateHead.doc,known=manifestKeys(plan.original,stateHead.meta.digest);
+  const priorRows=[...prior.cards.flatMap(c=>c.rooms.flatMap(r=>r.rows)),...prior.loose];
+  const doc={format:"soakma-parts-v2",id:plan.next.id,base:"",modules:[],cards:[],loose:[]};
+  const rows=new WeakMap(),copies=new Map(),parts=new Map(),jobs=[];
+  let left=262144,cursor=0;
+  function take(kind,snapshot,last,key,assign){
+    if(snapshot===last?.snapshot)return assign(key());
+    left-=textSize(snapshot,left);
+    const raw=left>0 && JSON.stringify(snapshot);
+    if(typeof raw!=="string")throw Error("Too much has changed");
+    jobs.push(async()=>{
+      const key="z:soa2:"+kind+":"+await partDigest(raw);
+      if(!known.has(key))parts.set(key,raw);
+      assign(key);
+    });
+  }
+  function takeRows(list,keys){
+    list.forEach((row,i)=>{
+      const last=oldRows.get(row),snapshot=plainCopy(row,last?.snapshot);
+      rows.set(row,{snapshot,position:++cursor});
+      take("t",snapshot,last,()=>priorRows[last.position-1],key=>keys[i]=key);
+    });
+  }
+  try{
+    const owner=state.characters.find(ch=>ch.id===state.activeCharId);
+    const active=owner?.chats.find(room=>room.id===owner.activeChatId)||owner?.chats[0];
+    if(state.activeCharId && active?.messages!==state.chatMessages)return null;
+    state.characters.forEach(ch=>doc.cards.push({key:"",rooms:ch.chats.map(()=>({key:"",rows:[]}))}));
+    eachSavedPart(state,(name,kind,value,path)=>{
+      const last=oldParts.get(name),snapshot=plainCopy(value,last?.snapshot);
+      copies.set(name,{snapshot,path});
+      take(kind,snapshot,last,()=>atPath(prior,last.path),key=>{atPath(doc,path.slice(0,-1))[path.at(-1)]=key;});
+    });
+    state.characters.forEach((ch,i)=>ch.chats.forEach((room,j)=>takeRows(room.messages,doc.cards[i].rooms[j].rows)));
+    if(!state.activeCharId)takeRows(state.chatMessages,doc.loose);
+    if(cursor!==plan.next.messages)return null;
+  }catch{return null;}
+  stagedSaveRows.set(plan,rows);
+  stagedSaveParts.set(plan,copies);
+  return (async()=>{
+    await Promise.all(jobs.map(run=>run()));
+    const root=JSON.stringify(doc);
+    return {root,parts,digest:await partDigest(root),doc};
+  })();
 }
 function prepareWorkerSave(state,plan){
   const full={state,plan:{known:plan.known,next:plan.next}};
-  if(!performanceMode.high || plan.next.messages<=100)return full;
+  if(!performanceMode.high)return full;
   const owner=state.characters.find(ch=>ch.id===state.activeCharId);
   const active=owner?.chats.find(room=>room.id===owner.activeChatId)||owner?.chats[0];
   if(state.activeCharId && active?.messages!==state.chatMessages)return full;
@@ -20019,7 +20462,8 @@ function prepareWorkerSave(state,plan){
       const item=Object.getOwnPropertyDescriptor(list,i);
       if(!item?.enumerable || !Object.hasOwn(item,"value")){invalid=true;return list;}
       const row=item.value,prior=previous?.get(row);
-      const snapshot=row && typeof row==="object"?flatSaveRow(row,prior?.snapshot):null;
+      let snapshot=null;
+      try{snapshot=row && typeof row==="object" ? plainCopy(row,prior?.snapshot) : null;}catch{}
       if(snapshot){
         draft.set(row,{snapshot,position:cursor+1});
         if(snapshot===prior?.snapshot){
@@ -20029,7 +20473,7 @@ function prepareWorkerSave(state,plan){
           refs[cursor]=prior.position;
           copy[i]=null;
           hits++;
-        }else copy[i]=snapshot.data;
+        }else copy[i]=snapshot;
       }else copy[i]=row;
       cursor++;
     }
@@ -20043,8 +20487,69 @@ function prepareWorkerSave(state,plan){
   if(!state.activeCharId)mirror=rows(state.chatMessages);
   if(invalid || cursor!==plan.next.messages || !mirror)return full;
   stagedSaveRows.set(plan,draft);
+  try{
+    const oldParts=previous && committedSaveParts.get(stateHead),copies=new Map();
+    eachSavedPart(state,(name,kind,value,path)=>copies.set(name,{snapshot:plainCopy(value,oldParts?.get(name)?.snapshot),path}));
+    stagedSaveParts.set(plan,copies);
+  }catch{}
+  if(plan.next.messages<=100)return full;
   return {state:{...state,characters,chatMessages:mirror},
     plan:hits?{next:plan.next,refs,previous:plan.original}:full.plan};
+}
+// What the open card and room fill in when they are opened.
+function openedFields(ch,chat){
+  const greetings=Array.isArray(ch.greetings) && ch.greetings.length ? ch.greetings : [""];
+  const selected=Math.min(greetings.length-1,Math.max(0,Number(chat?.selectedGreeting ?? ch.selectedGreeting ?? 0)));
+  return {
+    scenario:{charDesc:ch.charDesc||"",charSystemPrompt:ch.charSystemPrompt||"",charPHI:ch.charPHI||"",
+      greetings:[...greetings],firstMes:greetings[selected]||""},
+    charCard:{backgroundHTML:ch.backgroundHTML||"",lorebook:ch.lorebook||[],customScripts:ch.customScripts||[],
+      triggers:ch.triggers||[],defaultVariables:ch.defaultVariables||{},assetNames:(ch.assetNames||[]).slice(0,80),
+      mediaIndex:ch.mediaIndex,onboarding:ch.onboarding,loreSettings:ch.loreSettings},
+    aisSync:{injectedLoreLog:chat?.injectedLoreLog||{},injectedEditReqHashes:chat?.injectedEditReqHashes||{}},
+    room:{chatVars:chat?.chatVars ? chat.chatVars : {...(ch.defaultVariables||{})},
+      localLore:Array.isArray(chat?.localLore) ? chat.localLore : []}
+  };
+}
+// The state repeats those fields. The base part leaves out every one that is
+// exactly what its card or room part holds, and remembers the order of the rest.
+// Viewers from 1.14.12.19 on fill missing fields from the card in the same way.
+function withoutOpened(base,opened){
+  const kept={...base},omitted={};
+  for(const [name,fields] of Object.entries(opened)){
+    const from=name==="room" ? base : base[name];
+    if(!from || typeof from!=="object")continue;
+    const same=(a,b)=>a===b || (Array.isArray(a) && Array.isArray(b) && a.length===b.length && a.findIndex((v,i)=>v!==b[i])<0) ||
+      JSON.stringify(a)===JSON.stringify(b);
+    const gone=Object.keys(fields).filter(k=>Object.hasOwn(from,k) && from[k]!==undefined && same(from[k],fields[k]));
+    if(!gone.length)continue;
+    const rest=name==="room" ? kept : kept[name]={...from};
+    for(const k of gone)delete rest[k];
+    omitted[name]={gone,order:Object.keys(from)};
+  }
+  if(Object.keys(omitted).length)kept.__opened=omitted;
+  return kept;
+}
+function withOpened(state,opened){
+  const omitted=state.__opened;
+  delete state.__opened;
+  for(const [name,{gone,order}] of Object.entries(omitted)){
+    const from=name==="room" ? state : state[name], full={};
+    for(const k of order){
+      if(gone.includes(k))full[k]=opened[name][k];
+      else if(Object.hasOwn(from,k))full[k]=from[k];
+    }
+    if(name==="room")state=full;
+    else state[name]=full;
+  }
+  return state;
+}
+function savedBase(state){
+  // Preserve field order for the complete legacy JSON exposed to exporters.
+  const base={...state,characters:null,extraModules:null,chatMessages:null,__storageRevision:null};
+  const owner=state.activeCharId && state.characters.find(c=>c.id===state.activeCharId);
+  const room=owner?.chats.find(r=>r.id===owner.activeChatId)||owner?.chats[0];
+  return room ? withoutOpened(base,openedFields(owner,room)) : base;
 }
 // Serialize everything synchronously before the first await. A mutable message,
 // a swipe or a plugin edit must not race a queued digest. Cache exact strings
@@ -20087,9 +20592,7 @@ async function packStateParts(state,plan,cache){
     return ids;
   }
   const doc={format:"soakma-parts-v2",id:plan.next.id,base:"",modules:[],cards:[],loose:[]};
-  // Preserve field order for the complete legacy JSON exposed to exporters.
-  const base={...state,characters:null,extraModules:null,chatMessages:null,__storageRevision:null};
-  add("b",base,k=>doc.base=k);
+  add("b",savedBase(state),k=>doc.base=k);
   state.extraModules.forEach((m,i)=>add("m",m,k=>doc.modules[i]=k));
   for(const ch of state.characters){
     const card={key:"",rooms:[]};
@@ -20152,7 +20655,7 @@ async function unpackStateParts(db,raw,digest,live=false,readParts=checkedParts)
   if(!isPartManifest(raw))return raw;
   if(digest && await partDigest(raw)!==digest)throw Error("Manifest checksum mismatch");
   const doc=JSON.parse(raw),read=await readParts(db,[...partKeys(doc)],live);
-  const s=read(doc.base);
+  let s=read(doc.base);
   s.__storageRevision=doc.id;
   let start=performance.now();
   s.extraModules=[];
@@ -20171,6 +20674,7 @@ async function unpackStateParts(db,raw,digest,live=false,readParts=checkedParts)
     // A normal JSON round trip gives the live mirror independent objects.
     // Parse just those rows again instead of copying the entire library.
     s.chatMessages=live?doc.cards[i].rooms[j].rows.map(read):ch.chats[j].messages;
+    if(s.__opened)s=withOpened(s,openedFields(read(doc.cards[i].key),read(doc.cards[i].rooms[j].key)));
   }else s.chatMessages=doc.loose.map(read);
   return live?s:JSON.stringify(s);
 }
@@ -20193,11 +20697,6 @@ function retainedVersions(head,old){
   for(const v of old)if(kept.length<9 && !kept.includes(v))kept.push(v);
   const keep=new Set(kept);
   return [head,...old.filter(v=>keep.has(v))];
-}
-function versionKeys(versions){
-  const keys=new Set();
-  for(const v of versions)for(const k of partKeys(JSON.parse(v.root)))keys.add(k);
-  return keys;
 }
 function stateTransaction(db){
   try{return db.transaction(IDB_STORE,"readwrite",{durability:"strict"});}
@@ -20237,12 +20736,13 @@ async function commitViewerState(db,keys,plan,packet){
         const next={...plan.next,digest};
         const versions=retainedVersions({...next,root},index);
         if(index.length>=versions.length){
-          const keep=versionKeys(versions);
+          const keep=versions.map(v=>manifestKeys(v.root,v.digest,v.root===root ? packet.doc : null));
           const pin=plan.restore?previous:displaced.result;
           // A malformed displaced manifest must never prevent a repair.
-          if(isPartManifest(pin))try{for(const key of partKeys(JSON.parse(pin)))keep.add(key);}catch{}
+          if(isPartManifest(pin))try{keep.push(partKeys(JSON.parse(pin)));}catch{}
           const dropped=index.filter(v=>!versions.includes(v));
-          for(const key of versionKeys(dropped))if(!keep.has(key))st.delete(key);
+          for(const v of dropped)for(const key of manifestKeys(v.root,v.digest))
+            if(!keep.some(keys=>keys.has(key)))st.delete(key);
         }
         for(const [k,v] of parts)st.put(v,k);
         for(const [kind,id] of plan.media||[]){
@@ -21180,7 +21680,7 @@ function writeStateInBackground(plan) {
   clearTimeout(workerIdleTimer);
   if(!stateWorker) {
     const source=[
-      partDigest.toString(),partKeys.toString(),packStateParts.toString(),
+      partDigest.toString(),partKeys.toString(),openedFields.toString(),withoutOpened.toString(),savedBase.toString(),packStateParts.toString(),
       `const cache=new Map();
       self.onmessage=async ({data})=>{
         try { self.postMessage(await packStateParts(data.state,data.plan,cache)); }
@@ -21198,7 +21698,7 @@ function writeStateInBackground(plan) {
       clearTimeout(timeout);
       cancelStateWrite=null;
       worker.onmessage=worker.onerror=worker.onmessageerror=null;
-      if(stateWorker===worker)workerIdleTimer=setTimeout(stopStateWorker,30000);
+      if(stateWorker===worker)workerIdleTimer=setTimeout(stopStateWorker,2000);
       resolve(ok);
     };
     cancelStateWrite=()=>finish(false);
@@ -21223,8 +21723,10 @@ async function drainStateWriter() {
       storagePermissions=new Map();
       replacing=importedLibrary;
       importedLibrary=false;
+      const changed=changedParts(timedDisplay.forSave(STATE),plan);
       let packet;
-      if(background){
+      if(changed)packet=await changed;
+      else if(background){
         try{packet=await writeStateInBackground(plan);}catch{workerUnavailable=true;}
         if(resettingState)return;
         if(!packet){
@@ -21511,7 +22013,14 @@ function changePromptCondition(input) {
   saveState();
   compileForAIS();
 }
+function renderPresetModules(){
+  const missing=missingPresetModules(), names=PRESET===bundledPreset ? [] : presetModuleNames();
+  document.getElementById("presetModules").hidden=!names.length;
+  document.getElementById("presetModuleNames").textContent=names.map(name=>missing.includes(name) ? name+" (없음)" : name).join(", ")+
+    (missing.length ? " · 프리셋과 함께 배포된 모듈 파일도 불러오세요." : "");
+}
 function updateFileInfo() {
+  renderPresetModules();
   const conditions=document.getElementById("presetConditions");
   conditions.hidden=true;
   for(const input of conditions.querySelectorAll("input")){
