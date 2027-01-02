@@ -1303,7 +1303,7 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
         </div>
         <div class="risu-qm-toggles">
           <label><input type="checkbox" id="cCompleteOnly" checked onchange="onDeliveryModeToggle()"> 📦 완성 후 한 번에 받기</label>
-          <label><input type="checkbox" id="cAutoFirstMes" checked onchange="onAutoFirstMesToggle()"> 📎 첫대화 1턴 자동전달</label>
+          <label><input type="checkbox" id="cAutoFirstMes" checked onchange="onAutoFirstMesToggle()"> 📎 새 AIS 대화에 첫 장면·이전 대화 전달</label>
           <label><input type="checkbox" id="cAutoLore" checked onchange="updateChatComposerPills()"> 📚 키워드로어(중복방지)</label>
           <label><input type="checkbox" id="cAutoHypa" checked onchange="updateChatComposerPills()"> 🧠 하이파기억</label>
           <label><input type="checkbox" id="cAutoPhi" checked onchange="updateChatComposerPills()"> 📌 D0리마인더</label>
@@ -1676,7 +1676,13 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
         <span>1️⃣ AIS에서 기억 청크 뽑기 &amp; 등록</span>
         <span class="badge badge-ais" id="hypaCountBadge">0개 저장됨</span>
       </div>
-      <p class="card-desc">15~25턴마다 <strong>보조모델로 1클릭 자동 요약</strong>하거나, 추출 프롬프트를 복사해 AIS에서 뽑아 등록하세요.</p>
+      <p class="card-desc">15~25턴마다 <strong>보조모델로 1클릭 자동 요약</strong>하거나, 추출 프롬프트를 복사해 AIS에서 뽑아 등록하세요. 자동 요약은 아직 요약하지 않은 대화를 오래된 순서로 정리하고 최근 메시지 3개는 남겨 둡니다.</p>
+      <p class="card-desc">요약 방식 · <strong id="hypaPresetName">기본 형식</strong></p>
+      <div class="btn-row" style="margin-bottom:8px;">
+        <button class="btn btn-secondary" onclick="document.getElementById('hypaPresetFile').click()">📂 RisuAI 하이파 V3 프리셋 불러오기</button>
+        <button class="btn btn-secondary" id="hypaPresetReset" onclick="resetHypaPreset()" hidden>기본 형식으로</button>
+        <input type="file" id="hypaPresetFile" accept=".json" hidden onchange="importHypaPreset(this.files[0]);this.value=''">
+      </div>
       <div class="btn-row" style="margin-bottom:8px;">
         <button class="btn btn-primary" id="btnAutoHypaAux" onclick="autoSummarizeHypaWithAux()">⚡ 보조모델로 자동 요약 &amp; 등록</button>
         <button class="btn btn-secondary" onclick="copyHypaExtractPrompt()">📝 수동 프롬프트 복사</button>
@@ -1695,16 +1701,17 @@ body.risu-shell-body { overflow-x: hidden; background: var(--bg); position: rela
       </div>
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px;">
         <div>
-          <label class="f-lbl">최근 기억 포함 개수</label>
+          <label class="f-lbl" for="hypaRecentK">시스템 지침에 넣을 최근 기억</label>
           <select class="ctrl" id="hypaRecentK" onchange="onHypaConfigChange()">
+            <option value="0" selected>한도 안에서 모두 (권장)</option>
             <option value="1">최근 1개</option>
-            <option value="2" selected>최근 2개 (권장)</option>
+            <option value="2">최근 2개</option>
             <option value="3">최근 3개</option>
             <option value="5">최근 5개</option>
           </select>
         </div>
         <div>
-          <label class="f-lbl">유사 기억 Top-K (턴 검색)</label>
+          <label class="f-lbl" for="hypaSimK">빠진 기억 중 턴마다 찾을 개수</label>
           <select class="ctrl" id="hypaSimK" onchange="onHypaConfigChange()">
             <option value="2">유사 2개</option>
             <option value="3" selected>유사 3개 (권장)</option>
@@ -2996,9 +3003,10 @@ let STATE = {
     injectedEditReqHashes: {} // hash -> name of each Lua editRequest system note of the last request, so static ones aren't repeated every turn!
   },
   hypa: {
-    recentK: 2,
+    recentK: 0,        // 0: as many as the budget allows
     simK: 3,
-    memories: []       // { id, index, importance, pinned, title, keywords, content }
+    perRoom: true,     // false in libraries that still share one list between all rooms
+    memories: []       // open room only: { id, index, importance, pinned, title, keywords, content, rows? }
   },
   aux: {
     mode: "ais_tab",   // "ais_tab" | "gemini" | "openai" | "manual" | "off"
@@ -5615,6 +5623,7 @@ function applyLoadedCharacterCard(rawCard, zipFiles, pngPortraitBlob = null, png
   };
   STATE.chatVars = { ...defaultVariables };
   STATE.localLore = [];
+  STATE.hypa.memories = [];
   STATE.chatMessages = [];
   STATE.aisSync.syncedFirstMes = false;
   STATE.aisSync.lastPushedSysHash = "";
@@ -5875,6 +5884,77 @@ function copyFirstMessage() {
 // ============================================================
 // 2. LOCAL HYPA-LITE RAG ENGINE (Korean N-gram + BM25, Zero API!)
 // ============================================================
+// RisuAI keeps memories in the chat itself (chat.hypaV3Data). Here every room
+// has its list in room.memories, and STATE.hypa.memories is that of the open one.
+function branchMemories(rows) {
+  const ids=new Set(rows.map(m=>m.id)), all=STATE.chatMessages;
+  return structuredClone(STATE.hypa.memories.filter(m=>{
+    if(m.rows)return m.rows.every(id=>ids.has(id));
+    const last=all[memoryEnd(m,all)];
+    return !last || ids.has(last.id);
+  }));
+}
+// Up to 1.14.12.26 all rooms shared one list. The ID of a memory holds the time
+// it was made: it belongs to the room that was written in last before that, and
+// to the branches that have the same message.
+function placeSharedMemories(shared) {
+  const open=getActiveChatRecord(), here={messages:STATE.chatMessages,memories:STATE.hypa.memories};
+  const rooms=STATE.characters.flatMap(ch=>ch.chats).filter(room=>room!==open).concat(here);
+  const known=new Set(rooms.flatMap(room=>room.memories||[]).map(m=>m.id));
+  for(const memory of shared){
+    if(typeof memory?.content!=="string" || known.has(memory.id))continue;
+    const made=Number(/^m_(\d+)/.exec(memory.id)?.[1]);
+    let last=null;
+    for(const room of rooms)for(const row of room.messages)
+      if(row.ts<=made && !(row.ts<=last?.ts))last=row;
+    const owners=last ? rooms.filter(room=>room.messages.some(row=>row.id===last.id && row.ts===last.ts)) : [here];
+    for(const room of owners)(room.memories??=[]).push(structuredClone(memory));
+  }
+}
+
+// A RisuAI summary is one text. Hypa V3 presets often open it with fields such
+// as "title: …". Read them for the list and the search, and keep the text whole.
+const SUMMARY_FIELD=/^[ \t]*(message_index|range_start|importance|title|keywords)[ \t]*:[ \t]*(.*)$/gim;
+function summaryFields(text) {
+  const head=text.split(/^#/m,1)[0], fields={};
+  for(const [,name,value] of head.matchAll(SUMMARY_FIELD))fields[name.toLowerCase()]??=value.trim();
+  return fields;
+}
+function summaryTitle(text) {
+  const line=text.split("\n").find(s=>/[\p{L}\p{N}]/u.test(s))||"";
+  return line.replace(/^[#\s]+/,"").trim().slice(0,40);
+}
+function memoryFromSummary(text,index,extra={}) {
+  const fields=summaryFields(text);
+  return {id:"m_"+Date.now()+"_"+crypto.randomUUID().slice(0,8),index,
+    importance:Math.min(5,Math.max(1,parseInt(fields.importance,10)||3)),pinned:false,
+    title:fields.title || summaryTitle(text) || `기억 #${index}`,
+    keywords:fields.keywords||"",content:text,...extra};
+}
+function memorySummary(m) {
+  if(summaryFields(m.content).title || (!m.keywords && m.title===summaryTitle(m.content)))return m.content;
+  return `importance: ${m.importance}\ntitle: ${m.title}\n`+(m.keywords ? `keywords: ${m.keywords}\n` : "")+"\n"+m.content;
+}
+function nextMemoryIndex() { return Math.max(0,...STATE.hypa.memories.map(m=>m.index||0))+1; }
+// The last message that a memory covers. A pasted summary only tells when it was
+// made, and a memory written by hand (no second number in the ID) covers none.
+function memoryEnd(m,rows) {
+  if(m.rows)return rows.findLastIndex(row=>m.rows.includes(row.id));
+  const made=Number(/^m_(\d+)_/.exec(m.id)?.[1]);
+  return rows.findLastIndex(row=>row.ts<=made);
+}
+function portableMemories(list,rows,moved) {
+  return list.map((m,i)=>{
+    if(typeof m?.content!=="string" || (m.rows!=null && !Array.isArray(m.rows)))throw Error("장기기억 형식이 올바르지 않습니다.");
+    const text=v=>typeof v==="string" ? v : "";
+    const copy={id:text(m.id) || "m_"+crypto.randomUUID(),index:Number.isFinite(m.index) ? m.index : i+1,
+      importance:Math.min(5,Math.max(1,Math.round(m.importance)||3)),pinned:m.pinned===true,
+      title:text(m.title),keywords:text(m.keywords),content:m.content};
+    if(m.rows)copy.rows=m.rows.filter(id=>typeof id==="string").map(id=>moved.get(id)??id);
+    return copy;
+  });
+}
+
 function tokenizeKoEn(text) {
   if (!text) return [];
   const lower = String(text).toLowerCase();
@@ -5932,43 +6012,75 @@ function scoreMemoriesBM25(query, memories) {
   }).filter(x => x.score > 0).sort((a, b) => b.score - a.score);
 }
 
-function retrieveHypaMemories(queryText, includeRecent = true) {
-  const all = STATE.hypa.memories || [];
-  if (!all.length) return [];
-  const chosen = new Map();
+// The fields of a RisuAI Hypa V3 preset that the viewer uses. An imported one
+// brings its own.
+const HYPA_DEFAULTS={summarizationPrompt:"",memoryTokensRatio:.2,maxChatsPerSummary:12,queryChatCount:3,
+  preserveOrphanedMemory:false,doNotSummarizeUserMessage:false};
+function hypaSettings() { return {...HYPA_DEFAULTS,...STATE.hypa.preset?.settings}; }
 
-  // 1. Pinned or critical (importance >= 5)
-  for (const m of all) {
-    if (m.pinned || Number(m.importance) >= 5) chosen.set(m.id, { mem: m, reason: m.pinned ? "고정" : "핵심★5" });
-  }
-  // 2. Recent N
-  if (includeRecent) {
-    const sortedRecent = [...all].sort((a, b) => (b.index || 0) - (a.index || 0)).slice(0, Number(STATE.hypa.recentK || 2));
-    for (const m of sortedRecent) {
-      if (!chosen.has(m.id)) chosen.set(m.id, { mem: m, reason: "최근" });
+// As in RisuAI, the summary of a deleted message no longer counts.
+function usableMemories() {
+  const all=STATE.hypa.memories;
+  if(!all.some(m=>m.rows) || hypaSettings().preserveOrphanedMemory)return all;
+  const ids=new Set(STATE.chatMessages.map(m=>m.id));
+  return all.filter(m=>!m.rows || m.rows.every(id=>ids.has(id)));
+}
+// RisuAI sends important, recent and similar memories with every request. AI
+// Studio keeps its System, so that holds the first two. A turn adds the similar
+// ones that did not fit.
+function systemMemories() {
+  const all=[...usableMemories()].sort((a,b)=>(a.index||0)-(b.index||0)), picked=new Set();
+  let left=(PRESET.maxContext||65536)*hypaSettings().memoryTokensRatio;
+  const take=m=>{
+    const {tokens}=memoryForModel(m);
+    if(tokens>left)return false;
+    left-=tokens;
+    return !!picked.add(m);
+  };
+  for(const m of all)if(m.pinned || Number(m.importance)>=5)take(m);
+  const recent=all.filter(m=>!picked.has(m)).reverse();
+  for(const m of recent.slice(0,Number(STATE.hypa.recentK)||recent.length))if(!take(m))break;
+  return all.filter(m=>picked.has(m));
+}
+// Similar memories that the model has neither in System nor in a recent turn.
+function turnMemories(query,commit,receipt) {
+  const log=STATE.aisSync.injectedLoreLog??={}, now=STATE.chatMessages.filter(m=>m.role==="user").length;
+  const told=getActiveChatRecord()?.toldPrompt, known=told ? told.text+"\n"+lastCompiledSystem : "";
+  return scoreMemoriesBM25(query,usableMemories()).slice(0,Number(STATE.hypa.simK)||3).map(hit=>hit.mem).filter(m=>{
+    const {text}=memoryForModel(m), key="memory:"+m.id, hash=quickHashStr(text), before=log[key];
+    if(known.includes(text) || (before?.hash===hash && now-before.turn<6))return false;
+    if(commit){
+      log[key]={turn:now,hash};
+      receipt?.lore.push({key,before,record:log[key]});
     }
-  }
-  // 3. Similar Top-K via BM25
-  if (queryText && queryText.trim()) {
-    const scored = scoreMemoriesBM25(queryText, all).slice(0, Number(STATE.hypa.simK || 3));
-    for (const s of scored) {
-      if (!chosen.has(s.mem.id)) chosen.set(s.mem.id, { mem: s.mem, reason: `유사 ${s.score.toFixed(1)}` });
-    }
-  }
-  return Array.from(chosen.values()).sort((a, b) => (a.mem.index || 0) - (b.mem.index || 0));
+    return true;
+  });
 }
 
-function formatHypaMemoryBlock(items) {
-  if (!items.length) return "";
-  return items.map(({ mem }) =>
-    `[message_index: ${mem.index} | importance: ${mem.importance}/5 | Title: ${mem.title}]\n` +
-    (mem.keywords ? `Keywords: ${mem.keywords}\n` : "") +
-    `Compression Seed & Details: ${mem.content}`
-  ).join("\n\n");
+const memoryTexts=new WeakMap();
+function memoryForModel(m) {
+  const source=[m.index,m.importance,m.title,m.keywords,m.content], saved=memoryTexts.get(m);
+  if(saved?.source.every((v,i)=>v===source[i]))return saved;
+  const fields=summaryFields(m.content), plain=!fields.title && !m.keywords && m.title===summaryTitle(m.content);
+  let body=m.content;
+  if(fields.title){
+    // The line above it already says this.
+    const [head]=body.split(/^#/m,1);
+    body=head.replace(/^[ \t]*(?:message_index|range_start|importance|title)[ \t]*:.*$|^[ \t]*-{3,}[ \t]*$/gim,"").trim()+"\n\n"+body.slice(head.length);
+  }else if(!plain)body=(m.keywords ? `Keywords: ${m.keywords}\n` : "")+`Compression Seed & Details: ${body}`;
+  // Headings of a summary must not split the prompt around it, nor brackets its first line.
+  body=body.replace(/^[ \t]*(?:#{1,6}[ \t]+(.+?)|[[【]([^\]】\n]+)[\]】]:?)[ \t]*$/gm,(_,a,b)=>`**${a??b}**`).replace(/\n{3,}/g,"\n\n").trim();
+  const text=`[message_index: ${m.index} | importance: ${m.importance}/5${plain ? "" : ` | Title: ${m.title.replace(/[[\]【】]/g,"")}`}]\n${body}`;
+  const entry={source,text,tokens:estimateTokens(text)};
+  memoryTexts.set(m,entry);
+  return entry;
+}
+function formatHypaMemoryBlock(memories) {
+  return memories.map(m=>memoryForModel(m).text).join("\n\n");
 }
 
 function copyHypaExtractPrompt() {
-  const nextIdx = (STATE.hypa.memories.length ? Math.max(...STATE.hypa.memories.map(m => m.index || 0)) + 1 : 1);
+  const nextIdx = nextMemoryIndex();
   const p = `(OOC: Pause roleplay briefly. Extract the unsummarized recent events into 1 to 3 compact HypaMemory chunks using the EXACT format below so I can store them in my long-term memory archive. Start message_index from ${nextIdx}. Keep dialogue quotes and proper nouns in their original language, and keep each chunk dense and factual.)
 
 [MEMORY]
@@ -5981,49 +6093,38 @@ summary: 3-6 concise sentences covering what happened, who knows what (knowledge
   copyText(p, "📝 하이파 기억 추출 프롬프트 복사됨! AIS에 붙여넣으세요.");
 }
 
+function parseMemoryBlocks(text) {
+  return [...text.matchAll(/\[MEMORY\]([\s\S]*?)\[\/MEMORY\]/gi)].map(([,body],i)=>{
+    const field=name=>body.match(new RegExp(`^(?:${name})\\s*:\\s*(.+)$`,"im"))?.[1].trim()||"";
+    const summary=body.match(/(?:summary|내용)\s*:\s*([\s\S]*)$/i);
+    const index=parseInt(field("index|번호"),10)||0;
+    return {id:"m_"+Date.now()+"_"+i,index,importance:Math.min(5,Math.max(1,parseInt(field("importance|중요도"),10)||3)),pinned:false,
+      title:field("title|제목"),keywords:field("keywords|키워드"),content:(summary ? summary[1] : body).trim()};
+  });
+}
+
 function importHypaMemories() {
   const raw = (document.getElementById("hypaImportBox").value || "").trim();
   if (!raw) { showToast("붙여넣은 요약 내용이 없습니다."); return; }
-  let added = 0;
-  let maxIdx = STATE.hypa.memories.length ? Math.max(...STATE.hypa.memories.map(m => m.index || 0)) : 0;
-
-  // Try [MEMORY]...[/MEMORY] blocks first
-  const matches = [...raw.matchAll(/\[MEMORY\]([\s\S]*?)\[\/MEMORY\]/gi)];
-  if (matches.length > 0) {
-    for (const m of matches) {
-      const body = m[1];
-      const getField = (k) => {
-        const rx = new RegExp(`^(?:${k})\\s*:\\s*(.+)$`, "im");
-        const r = body.match(rx);
-        return r ? r[1].trim() : "";
-      };
-      const sumMatch = body.match(/(?:summary|내용)\s*:\s*([\s\S]*)$/i);
-      const content = (sumMatch ? sumMatch[1] : body).trim();
-      const idx = parseInt(getField("index|번호"), 10) || (++maxIdx);
-      const imp = Math.min(5, Math.max(1, parseInt(getField("importance|중요도"), 10) || 3));
-      const title = getField("title|제목") || `기억 #${idx}`;
-      const keywords = getField("keywords|키워드");
-      STATE.hypa.memories.push({ id: "m_" + Date.now() + "_" + added, index: idx, importance: imp, pinned: false, title, keywords, content });
-      added++;
-    }
+  let added = parseMemoryBlocks(raw), next = nextMemoryIndex();
+  if (added.length) {
+    for (const m of added) m.index ||= next++;
   } else {
-    // Fallback: split by ### or --- or treat as 1 chunk
-    const chunks = raw.split(/\n---+\n/).map(s => s.trim()).filter(Boolean);
-    for (const ch of chunks) {
-      maxIdx++;
-      const firstLine = ch.split("\n")[0].replace(/^#+\s*/, "").slice(0, 40);
-      STATE.hypa.memories.push({
-        id: "m_" + Date.now() + "_" + added,
-        index: maxIdx, importance: 3, pinned: false,
-        title: firstLine || `기억 #${maxIdx}`, keywords: "", content: ch
-      });
-      added++;
-    }
+    // Without blocks: one summary with fields, or parts between --- lines
+    const parts = summaryFields(raw).title ? [raw] : raw.split(/\n---+\n/).map(s => s.trim()).filter(Boolean);
+    added = parts.map((text, i) => memoryFromSummary(text, next + i, { id: "m_" + Date.now() + "_" + i }));
   }
+  for (const m of added) m.title ||= `기억 #${m.index}`;
+  // An answer that was put right here still belongs to its messages.
+  const from=unreadSummary, part=from?.room===getActiveChatRecord() && from.lines.some(line=>raw.includes(line)) &&
+    from.part.filter(row=>STATE.chatMessages.some(m=>m.id===row.id));
+  unreadSummary=null;
+  if(part?.length)addSummary(part,added,summaryParts());
+  else STATE.hypa.memories.push(...added);
 
   document.getElementById("hypaImportBox").value = "";
   saveState(); renderHypaList(); compileForAIS(); updateTurnMatches();
-  showToast(`🧠 하이파 기억 ${added}개 등록 완료!`);
+  showToast(`🧠 하이파 기억 ${added.length}개 등록 완료!`);
 }
 
 function addManualHypaMemory() {
@@ -6032,15 +6133,17 @@ function addManualHypaMemory() {
   const keywords = prompt("검색 키워드 (쉼표로 구분, 예: 도서관, 세라, 계약서)") || "";
   const content = prompt("기억 요약 내용");
   if (!content) return;
-  const maxIdx = STATE.hypa.memories.length ? Math.max(...STATE.hypa.memories.map(m => m.index || 0)) : 0;
-  STATE.hypa.memories.push({ id: "m_" + Date.now(), index: maxIdx + 1, importance: 3, pinned: false, title, keywords, content });
+  STATE.hypa.memories.push({ id: "m_" + Date.now(), index: nextMemoryIndex(), importance: 3, pinned: false, title, keywords, content });
   saveState(); renderHypaList(); compileForAIS(); updateTurnMatches();
   showToast("🧠 기억 1건 추가됨!");
 }
 
 function renderHypaList() {
   const all = STATE.hypa.memories || [];
-  document.getElementById("hypaCountBadge").textContent = `${all.length}개 저장됨`;
+  const preset = STATE.hypa.preset, left = unsummarizedRows().length, usable = new Set(usableMemories());
+  document.getElementById("hypaCountBadge").textContent = `${all.length}개 저장됨` + (left ? ` · 요약 안 한 메시지 ${left}개` : "");
+  document.getElementById("hypaPresetName").textContent = preset ? `${preset.name} · 요약당 메시지 ${preset.settings.maxChatsPerSummary}개` : "기본 형식";
+  document.getElementById("hypaPresetReset").hidden = !preset;
   const wrap = document.getElementById("hypaList");
   if (!all.length) {
     wrap.innerHTML = `<div style="font-size:12px; color:var(--text3); padding:6px 2px;">저장된 장기기억이 없습니다. 15~25턴 진행 후 추출해 등록해보세요!</div>`;
@@ -6064,6 +6167,7 @@ function renderHypaList() {
             <span>${escHtml(m.title)}</span>
             <span class="badge badge-warn">★${m.importance}</span>
             ${m.pinned ? `<span class="badge badge-ais">고정</span>` : ""}
+            ${usable.has(m) ? "" : `<span class="badge badge-warn">사용 안 함 · 메시지 삭제됨</span>`}
             ${sc ? `<span class="badge badge-ais">유사도 ${sc.toFixed(1)}</span>` : ""}
           </div>
           <div style="display:flex; gap:4px;">
@@ -6073,7 +6177,7 @@ function renderHypaList() {
           </div>
         </div>
         ${m.keywords ? `<div class="entry-keys">🔑 ${escHtml(m.keywords)}</div>` : ""}
-        <div class="entry-body">${escHtml(m.content)}</div>
+        <div class="entry-body">${escHtml(summaryFields(m.content).title ? memoryForModel(m).text.replace(/^.*\n/, "") : m.content)}</div>
       </div>
     `;
   }).join("");
@@ -6097,7 +6201,7 @@ function clearHypaMemories() {
   saveState(); renderHypaList(); compileForAIS(); updateTurnMatches();
 }
 function onHypaConfigChange() {
-  STATE.hypa.recentK = Number(document.getElementById("hypaRecentK").value || 2);
+  STATE.hypa.recentK = Number(document.getElementById("hypaRecentK").value);
   STATE.hypa.simK = Number(document.getElementById("hypaSimK").value || 3);
   saveState(); compileForAIS(); updateTurnMatches();
 }
@@ -7480,9 +7584,17 @@ function evalMacro(inner, ctx) {
     case "gettempvar": case "tempvar": { const k = args[0] ? evalCBS(args[0], ctx).trim() : ""; return Object.hasOwn(ctx.tvars,k) ? String(ctx.tvars[k]) : ""; }
     case "equal": return (args[0]?evalCBS(args[0],ctx).trim():"") === (args[1]?evalCBS(args[1],ctx).trim():"") ? "1" : "0";
     case "notequal": return (args[0]?evalCBS(args[0],ctx).trim():"") !== (args[1]?evalCBS(args[1],ctx).trim():"") ? "1" : "0";
-    case "and": case "all": return args.every(a => isTruthy(evalCBS(a, ctx))) ? "1" : "0";
-    case "or": case "any": return args.some(a => isTruthy(evalCBS(a, ctx))) ? "1" : "0";
-    case "not": return isTruthy(args[0] ? evalCBS(args[0], ctx) : "") ? "0" : "1";
+    // As in RisuAI, only "1" is true here. Large panels need the evaluation to
+    // stop at the first value that decides.
+    case "and": case "all": case "or": case "any": {
+      const is=value=>typeof value==="string" && value.trim()==="1", both=cmd==="and" || cmd==="all";
+      if(args.length===1 && (cmd==="all" || cmd==="any")){
+        const values=cbsArray(evalCBS(args[0],ctx));
+        return (both ? values.every(is) : values.some(is)) ? "1" : "0";
+      }
+      return (both ? args.every(a=>is(evalCBS(a,ctx))) : args.some(a=>is(evalCBS(a,ctx)))) ? "1" : "0";
+    }
+    case "not": return (args[0] ? evalCBS(args[0],ctx).trim() : "")==="1" ? "0" : "1";
     case "contains": return (args[0]?evalCBS(args[0],ctx):"").includes(args[1]?evalCBS(args[1],ctx):"") ? "1" : "0";
     case "length": { const a = args[0] ? evalCBS(args[0], ctx) : ""; return a === "null" ? "0" : String(a.length); }
     case "trim": return args[0] ? evalCBS(args[0], ctx).trim() : "";
@@ -7630,7 +7742,7 @@ function evalMacro(inner, ctx) {
     case "unicodedecode":
     case "chr": return String.fromCharCode(Number(args[0]?evalCBS(args[0],ctx):0)||0);
     case "ord": return String((args[0]?evalCBS(args[0],ctx):" ").charCodeAt(0)||0);
-    case "hash": return quickHashStr(args[0]?evalCBS(args[0],ctx):"");
+    case "hash": return (pickSequence(args[0]?evalCBS(args[0],ctx):"",0)(0)*10000000+1).toFixed(0).padStart(7,"0");
     case "pick":
     case "random": {
       // Upstream expands spread before splitting the outer matcher's arguments.
@@ -7800,7 +7912,15 @@ function evalMacro(inner, ctx) {
       return wrap(img);
     }
     case "blank": return "";
-    default: return "";
+    // A card's prompt can name the preset's own text, which has its own place here.
+    case "original":
+    // Functions of RisuAI without a counterpart here.
+    case "none": case "risu": case "declare": case "mainprompt": case "systemprompt": case "jb": case "jailbreak":
+    case "jbtoggled": case "globalnote": case "systemnote": case "ujb": case "xor": case "xore": case "xorencrypt":
+    case "xorencode": case "xord": case "xordecrypt": case "xordecode": case "crypt": case "crypto": case "caesar":
+    case "encrypt": case "decrypt": return "";
+    // Any other name is text, such as a slot that the model is to fill in.
+    default: return ctx.displaying ? "" : "{{"+evalCBS(inner,ctx)+"}}";
   }
 }
 
@@ -7952,12 +8072,10 @@ function contextDefaults() {
     const bare = k.startsWith("toggle_") ? k.slice(7) : k;
     if (!("toggle_" + bare in gvars)) gvars["toggle_" + bare] = String(val);
   }
-  const sysMems = retrieveHypaMemories("", true);
-  const memText = formatHypaMemoryBlock(sysMems);
-  return {gvars,memText,memCount:sysMems.length};
+  return {gvars};
 }
 function buildContext(seed = 20261210, extra = {}, defaults = contextDefaults()) {
-  const {gvars,memText,memCount}=defaults;
+  const {gvars}=defaults;
   return {
     gvars,
     defaultGvar: k => {
@@ -7974,14 +8092,12 @@ function buildContext(seed = 20261210, extra = {}, defaults = contextDefaults())
     chatRole: extra.chatRole || "char",
     chatIndex: extra.chatIndex !== undefined ? extra.chatIndex : (risuChatLength() - 1),
     slots: Object.assign(Object.create(null), { "": "" }),
-    positions: { ep1: memText, ep2: "", ep3: "", ep4: "" },
+    positions: { ep1: "", ep2: "", ep3: "", ep4: "" },
     user: (STATE.scenario.user || "유저").trim(),
     char: (STATE.charCard.nickname || STATE.scenario.char || "캐릭터").trim(),
     lastmessageid: risuChatLength() - 1,
     // Recompiling unchanged AIS instructions must not mark the system dirty.
-    rng: extra.stablePrompt ? makeSeededRng(seed) : Math.random,
-    _sysMemText: memText,
-    _sysMemCount: memCount
+    rng: extra.stablePrompt ? makeSeededRng(seed) : Math.random
   };
 }
 
@@ -8045,6 +8161,7 @@ function activePromptTemplate(){
   }
   return items;
 }
+const ANSWER_FORMAT=/^- .*\bfollow the template below:/im;
 function promptRoleText(role,value){
   return role==="system" ? value : "["+role+"]\n"+value;
 }
@@ -8165,6 +8282,8 @@ function* compilePromptParts(liveTurn,cooperative) {
   const readRow=lengthLineReader(ctx);
   let endRows=[], endLength=[], earlierLength=[];
   let about = "";
+  const memories = systemMemories();
+  let memoryText = formatHypaMemoryBlock(memories);
   const takeLore=key=>{const list=positioned.get(key)||[];positioned.delete(key);return list;};
   preChatParts.push(...takeLore("reverse_depth"));
   let passedMainChat = false;
@@ -8203,8 +8322,9 @@ function* compilePromptParts(liveTurn,cooperative) {
       if (!ctx.slots[""]) continue;
       raw = item.innerFormat || item.text || "{{slot}}";
     } else if (t === "memory") {
-      if (!ctx._sysMemText) continue;
-      ctx.slots[""] = ctx._sysMemText;
+      if (!memoryText) continue;
+      ctx.slots[""] = memoryText;
+      memoryText = "";
       raw = item.innerFormat || item.text || "{{slot}}";
     } else if (t === "lorebook") {
       if (combinedLore) (passedMainChat ? postChatParts : preChatParts).push(combinedLore);
@@ -8235,15 +8355,18 @@ function* compilePromptParts(liveTurn,cooperative) {
       if(classic && t==="plain")evaluated=classicRoleText(evaluated);
     }
 
-    if (PRESET===bundledPreset && name.includes("Response Template")) {
+    // A preset's answer format must not ask for what the reminder of every turn forbids.
+    const isFormat = PRESET===bundledPreset ? name.includes("Response Template") :
+      t==="plain" && item.role!=="bot" && ANSWER_FORMAT.test(evaluated);
+    if (isFormat) {
       if (opts.nativeThink) {
-        evaluated = evaluated.replace(/<Thoughts>[\s\S]*?<\/Thoughts>\s*/gi, "");
+        evaluated = evaluated.replace(/<(Thoughts?)>[\s\S]*?<\/\1>\s*/gi, "");
         evaluated = evaluated.replace(/^\s*#\s*(Response|응답|応答|响应)\s*$/gm, "");
         evaluated = evaluated.replace(/^\s*####\s*Chatindex:.*(?:\r?\n\(Starts from 1\. Increment by 1\))?\s*$/gm, "");
-        evaluated = evaluated.replace(/- Follow the template below:/i,
-          "- Use your native internal thinking for all planning/CoT (NEVER output `<Thoughts>`, `# 응답`, or `Chatindex` tags in the visible reply).\n- Follow the template below:");
+        evaluated = evaluated.replace(ANSWER_FORMAT,
+          "- Use your native internal thinking for all planning/CoT (NEVER output `<Thoughts>`, `# 응답`, or `Chatindex` tags in the visible reply).\n$&");
       }
-      if (!opts.keepChapter) {
+      if (PRESET===bundledPreset && !opts.keepChapter) {
         evaluated = evaluated.replace(/^\s*##\s*(Volume|볼륨|巻|卷).*$/gm, "");
         evaluated = evaluated.replace(/^\s*###\s*(Chapter|챕터|章).*$/gm, "");
       }
@@ -8266,6 +8389,9 @@ function* compilePromptParts(liveTurn,cooperative) {
     // The bundled preset has its own reminder lines. A "bot" row is a prefill.
     if(passedMainChat && opts.mergePHI && PRESET!==bundledPreset && t==="plain" && item.role!=="bot")endRows.push(evaluated);
   }
+
+  // RisuAI puts them before the chat if the preset has no place for them.
+  if (memoryText) preChatParts.push(`<Past Events Summary>\n${memoryText}\n</Past Events Summary>`);
 
   // Character card's own system_prompt if present
   if (!classic && sc.charSystemPrompt && sc.charSystemPrompt.trim()) {
@@ -8363,7 +8489,7 @@ ${firstMes ? `\n<Opening Scene / First Message>\n${firstMes}\n</Opening Scene / 
   document.getElementById("outTokens").textContent = "~" + estTokens.toLocaleString();
   document.getElementById("outActiveCnt").textContent = countActiveToggles();
   document.getElementById("outLoreCnt").textContent = includedLore.length;
-  document.getElementById("outMemCnt").textContent = ctx._sysMemCount;
+  document.getElementById("outMemCnt").textContent = memories.length;
 
   const badge = document.getElementById("topTokenBadge");
   badge.textContent = `~${(estTokens/1000).toFixed(1)}k tok`;
@@ -8469,7 +8595,7 @@ function updateTurnMatches() {
   const scanStr = (inp + " " + extra).trim();
 
   const loreHits = STATE.aisOpts.includeAllLore ? [] : keywordLoreRows(scanTriggeredLorebooks(scanStr),aisContext(123));
-  const memHits = scanStr ? scoreMemoriesBM25(scanStr, STATE.hypa.memories || []).slice(0, Number(STATE.hypa.simK || 3)) : [];
+  const memHits = scanStr ? scoreMemoriesBM25(scanStr, usableMemories()).slice(0, Number(STATE.hypa.simK || 3)) : [];
 
   const lWrap = document.getElementById("matchedLorePills");
   const mWrap = document.getElementById("matchedMemPills");
@@ -8498,9 +8624,9 @@ function copyWrappedTurn() {
     }
   }
   if (document.getElementById("chkIncHypa").checked && scanStr) {
-    const hits = scoreMemoriesBM25(scanStr, STATE.hypa.memories || []).slice(0, Number(STATE.hypa.simK || 3));
+    const hits = scoreMemoriesBM25(scanStr, usableMemories()).slice(0, Number(STATE.hypa.simK || 3));
     if (hits.length) {
-      const body = formatHypaMemoryBlock(hits.map(h => ({ mem: h.mem })));
+      const body = formatHypaMemoryBlock(hits.map(h => h.mem));
       blocks.push(`<!-- [Retrieved Past Memories (Hypa)]\n${body}\n-->`);
     }
   }
@@ -8624,6 +8750,8 @@ function forgetPromptUpdate(reply){
 function settleDelivery(reply){
   const notes=preparedAttempts.get(reply)?.notes;
   if(notes && STATE.aisSync.injectedEditReqHashes===notes.open)STATE.aisSync.injectedEditReqHashes=notes.now;
+  // The conversation now holds this room too, as with a branch of the room it began in.
+  if(STATE.aisSync.autoFirstMes!==false && STATE.chatMessages.includes(reply))STATE.aisSync.syncedFirstMes=true;
   const room=getActiveChatRecord();
   let {text,turns,outdated}=room?.toldPrompt || {};
   const last=turns?.at(-1);
@@ -8779,13 +8907,14 @@ function comparePrompts(before,after,parents){
   for(const [a0,a1,b0,b1] of changes){
     const next=after.slice(b0,b1).filter(line=>line.trim()).map(promptLineLabel);
     const gone=before.slice(a0,a1).filter((line,i)=>{
+      // Summaries rotate. The events they describe still happened.
+      if(promptLinePath(before,was,a0+i).concat(line).some(above=>above.startsWith("[message_index: ")))return false;
       if(!line.trim() || (present.has(line) && arrived.has(promptLinePlace(before,was,a0+i))))return false;
       const label=promptLineLabel(line), at=next.findIndex(other=>isPromptLineVersion(label,other));
       if(at>=0)next.splice(at,1);
       return at<0;
     });
-    // Summaries rotate. The events they describe still happened.
-    if(gone.length && !gone[0].startsWith("[message_index: "))ended.push(...namePromptLines(gone,present));
+    if(gone.length)ended.push(...namePromptLines(gone,present));
   }
   return {changes,same,fresh,ended};
 }
@@ -9809,40 +9938,164 @@ async function testAuxLLMConnection() {
   }
 }
 
-async function autoSummarizeHypaWithAux() {
-  const msgs = (STATE.chatMessages || []).filter(m => m && m.raw && m.status !== "error").slice(-12);
-  if (msgs.length < 2) {
-    showToast("⚠️ 요약할 대화가 최소 2개 이상 필요합니다.");
-    return;
-  }
-  // Studio and Gemini take whole messages. Other backends can have small limits.
-  const mode=ensureAuxState().mode;
-  const whole=mode==="ais_tab" || (mode==="gemini" && !plugins.provider());
-  const transcript = msgs.map(m => `${m.role === "user" ? (STATE.scenario.user || "유저") : (STATE.scenario.char || "캐릭터")}: ${whole ? m.raw : String(m.raw).slice(0, 1200)}`).join("\n\n");
-  const nextIdx = (STATE.hypa.memories.length ? Math.max(...STATE.hypa.memories.map(m => m.index || 0)) + 1 : 1);
-  const prompt = [
-    {
-      role: "system",
-      content: `당신은 롤플레잉 장기 기억(HypaMemory) 압축기입니다. 아래 대화 로그에서 핵심 사건·감정 변화·약속·인물 관계·장소·아이템만 추출해 반드시 아래 형식으로 1~2개의 기억 청크를 출력하세요.\n\n[MEMORY]\nindex: ${nextIdx}\nimportance: 3\ntitle: 짧은 사건 제목\nkeywords: 쉼표로 구분된 5~8개 검색 키워드\nsummary: 구체적 사실 위주 3~6문장\n[/MEMORY]`
-    },
-    { role: "user", content: transcript }
-  ];
-  const btn = document.getElementById("btnAutoHypaAux");
-  if (btn) btn.disabled = true;
+// ============================================================
+// HYPA V3 SUMMARIES
+// As in RisuAI, the oldest messages without a summary come first, in parts of
+// maxChatsPerSummary, and the latest queryChatCount messages stay out.
+// ============================================================
+async function importHypaPreset(file) {
+  if(!file)return;
   try {
-    const res = await callAuxLLM(prompt, { maxTokens: 1200, temperature: 0.25, mode:"memory", stage:"하이파 요약",utility:true });
-    if (res.success && res.result) {
-      const box = document.getElementById("hypaImportBox");
-      if (box) box.value = res.result;
-      // A refusal or a cut-off answer is not a memory. Leave it for review.
-      if (/\[MEMORY\][\s\S]*?\[\/MEMORY\]/i.test(res.result)) importHypaMemories();
-      else showToast("요약이 [MEMORY] 형식이 아니라 저장하지 않았습니다. 가져오기 칸에서 내용을 확인하세요.");
+    const doc=JSON.parse(await file.text()), given=doc?.data?.settings;
+    if(doc?.type!=="risu" || !given || typeof given!=="object")throw Error("RisuAI 하이파 V3 프리셋(JSON)을 선택하세요.");
+    const settings={};
+    for(const [key,standard] of Object.entries(HYPA_DEFAULTS)){
+      const value=given[key]??standard;
+      if(typeof value!==typeof standard || Number.isNaN(value))throw Error("프리셋 값이 올바르지 않습니다: "+key);
+      settings[key]=value;
     }
-  } finally {
-    if (btn) btn.disabled = false;
+    const {memoryTokensRatio:ratio,maxChatsPerSummary:size,queryChatCount:latest}=settings;
+    if(ratio<0 || ratio>1 || !Number.isInteger(size) || size<1 || !Number.isInteger(latest) || latest<0)
+      throw Error("프리셋의 비율이나 메시지 수가 올바르지 않습니다.");
+    setHypaPreset({name:String(doc.data.name||file.name.replace(/\.json$/i,"")),settings});
+    showToast(`🧠 하이파 프리셋 적용: ${STATE.hypa.preset.name}`);
+  } catch(e) {
+    showToast("❌ "+(e instanceof SyntaxError ? "JSON 파일을 읽을 수 없습니다." : e.message));
   }
 }
+function resetHypaPreset() {
+  setHypaPreset(undefined);
+  showToast("기본 요약 형식으로 되돌렸습니다.");
+}
+function setHypaPreset(preset) {
+  STATE.hypa.preset=preset;
+  saveState(); renderHypaList(); compileForAIS(); updateTurnMatches();
+}
 
+// What a message tells of the story: no thoughts, no notice about a lost reply.
+function storyText(text) {
+  return text.split("⚠️ [AIS 안내]")[0].replace(/<Thoughts>[\s\S]*?(?:<\/Thoughts>|$)/gi,"").trim();
+}
+// What a pasted memory covers is a guess: everything before it. Without `guess`
+// only memories that name their messages count.
+function summarizedIds(guess) {
+  const all=STATE.chatMessages, covered=new Set();
+  for(const memory of usableMemories()){
+    if(memory.rows)for(const id of memory.rows)covered.add(id);
+    else if(guess)for(const row of all.slice(0,memoryEnd(memory,all)+1))covered.add(row.id);
+  }
+  return covered;
+}
+// Messages that no memory covers yet. What a request leaves out needs none.
+function unsummarizedRows(guess=true) {
+  const all=STATE.chatMessages, {queryChatCount:latest,doNotSummarizeUserMessage:skipUser}=hypaSettings();
+  const {rows}=requestRows(), sent=all.filter(row=>rows.has(row)), covered=summarizedIds(guess);
+  return sent.slice(0,Math.max(0,sent.length-latest)).filter(row=>!covered.has(row.id) && storyText(row.raw||"") &&
+    !(skipUser && row.role==="user"));
+}
+// A part ends where messages with a summary begin.
+function summaryParts(guess=true) {
+  const size=hypaSettings().maxChatsPerSummary, at=new Map(STATE.chatMessages.map((row,i)=>[row.id,i]));
+  const summarized=summarizedIds(false), parts=[];
+  let end=-1;
+  for(const row of unsummarizedRows(guess)){
+    const from=at.get(row.id);
+    if(!parts.length || parts.at(-1).length===size || STATE.chatMessages.slice(end+1,from).some(m=>summarized.has(m.id)))parts.push([]);
+    parts.at(-1).push(row);
+    end=from;
+  }
+  return parts;
+}
+
+function summaryTranscript(part,whole) {
+  const preset=STATE.hypa.preset, process=makeRequestProcessor({}), {user,char}=STATE.scenario;
+  return part.map(row=>{
+    const index=toRisuChatIndex(STATE.chatMessages.indexOf(row)), isUser=row.role==="user";
+    const raw=row.raw.replace(/{{(?:inlay|inlayed|inlayeddata)::.+?}}/g,"[Image]");
+    const text=storyText(row.isFirstMes ? extractCleanFirstMesForAIS(process(raw,-1,"char")) : process(raw,index,isUser ? "user" : "char"));
+    const name=preset ? (isUser ? "user" : "assistant") : (isUser ? user||"유저" : char||"캐릭터");
+    return name+": "+(whole ? text : text.slice(0,1200));
+  }).join(preset ? "\n" : "\n\n");
+}
+function summaryRequest(transcript,index) {
+  const prompt=hypaSettings().summarizationPrompt.trim();
+  if(!prompt)return [
+    {role:"system",content:`당신은 롤플레잉 장기 기억(HypaMemory) 압축기입니다. 아래 대화 로그에서 핵심 사건·감정 변화·약속·인물 관계·장소·아이템만 추출해 반드시 아래 형식으로 1~2개의 기억 청크를 출력하세요.\n\n[MEMORY]\nindex: ${index}\nimportance: 3\ntitle: 짧은 사건 제목\nkeywords: 쉼표로 구분된 5~8개 검색 키워드\nsummary: 구체적 사실 위주 3~6문장\n[/MEMORY]`},
+    {role:"user",content:transcript}
+  ];
+  const rows=parsePromptExamples(prompt);
+  if(!rows)return [{role:"user",content:transcript},{role:"system",content:prompt}];
+  const ctx=aisContext(77);
+  return rows.map(({role,body})=>({role,content:evalCBS(body,{...ctx,tvars:{},slots:{"":transcript}})}));
+}
+// A refusal or a cut-off answer is not a memory: null.
+function summaryMemories(answer,index) {
+  const prompt=hypaSettings().summarizationPrompt.trim();
+  const text=answer.replace(/<Thoughts>[\s\S]*?<\/Thoughts>/gi,"").trim().replace(/^```\w*\n([\s\S]*?)\n?```$/,"$1").trim();
+  if(!prompt){
+    const blocks=parseMemoryBlocks(text);
+    return blocks.length ? blocks.map((memory,i)=>({...memory,index:index+i})) : null;
+  }
+  const title=/^[ \t]*title[ \t]*:/im;
+  return text && (!title.test(prompt) || title.test(text)) ? [memoryFromSummary(text,index)] : null;
+}
+// An answer in the import box that the user has to put right, and its messages.
+let unreadSummary=null;
+function addSummary(part,memories,parts) {
+  const ids=part.map(row=>row.id), list=STATE.hypa.memories;
+  // Some messages of earlier summaries were deleted. This one takes their place,
+  // and they go when no later part needs it.
+  const usable=new Set(usableMemories()), old=list.filter(m=>!usable.has(m) && m.rows.some(id=>ids.includes(id)));
+  const added=memories.map(memory=>({...memory,index:old[0]?.index ?? memory.index,rows:ids}));
+  list.splice(old.length ? list.indexOf(old[0]) : list.length,0,...added);
+  const rest=new Set(parts.slice(parts.findIndex(p=>p.some(row=>ids.includes(row.id)))+1).flat().map(row=>row.id));
+  for(const memory of old)if(!memory.rows.some(id=>rest.has(id)))list.splice(list.indexOf(memory),1);
+}
+
+let summarizing=false;
+async function autoSummarizeHypaWithAux() {
+  if(summarizing)return;
+  const latest=hypaSettings().queryChatCount, known=summaryParts(), parts=known.length ? known : summaryParts(false);
+  if(!parts.length)return showToast(`요약할 새 대화가 없습니다. 최근 ${latest}개 메시지는 제외합니다.`);
+  summarizing=true;
+  const room=getActiveChatRecord(), button=document.getElementById("btnAutoHypaAux"), label=button.textContent;
+  button.disabled=true;
+  let done=0;
+  try {
+    if((!known.length || parts.length>2) && !await showRisuModal({mode:"confirm",title:"🧠 밀린 대화 요약",
+      message:(known.length ? "" : "새로 요약할 메시지는 없습니다. 다만 직접 넣었거나 이전 버전에서 만든 기억은 어느 메시지를 다루는지 알 수 없습니다. 그 전의 메시지를 모두 요약할까요? 내용이 겹칠 수 있습니다.\n\n")+
+        `아직 요약하지 않은 메시지 ${parts.flat().length}개를 오래된 순서로 ${parts.length}번에 나누어 요약합니다.\n보조모델 요청 ${parts.length}회를 사용합니다. 중간에 멈춰도 끝난 부분은 저장됩니다.`}))return;
+    // Studio and Gemini take whole messages. Other backends can have small limits.
+    const mode=ensureAuxState().mode, whole=mode==="ais_tab" || (mode==="gemini" && !plugins.provider());
+    for(const part of parts){
+      const isOpen=()=>room===getActiveChatRecord() && part.every(row=>STATE.chatMessages.some(m=>m.id===row.id));
+      if(!isOpen())return showToast("대화가 바뀌어 요약을 멈췄습니다.");
+      button.textContent=`요약 중 ${done+1}/${parts.length}`;
+      const index=nextMemoryIndex();
+      const res=await callAuxLLM(summaryRequest(summaryTranscript(part,whole),index),
+        {maxTokens:STATE.hypa.preset ? 8192 : 1200,temperature:.25,mode:"memory",stage:"하이파 요약",utility:true});
+      if(!res.success || !res.result)return;
+      if(!isOpen())return showToast("대화가 바뀌어 요약을 멈췄습니다.");
+      const memories=summaryMemories(res.result,index);
+      if(!memories){
+        document.getElementById("hypaImportBox").value=res.result;
+        unreadSummary={room,part,lines:res.result.split("\n").map(line=>line.trim()).filter(line=>line.length>3)};
+        return showToast("요약이 정해진 형식이 아니라 저장하지 않았습니다. 가져오기 칸에서 내용을 확인하세요.");
+      }
+      addSummary(part,memories,parts);
+      done++;
+      saveState(); renderHypaList();
+    }
+  } finally {
+    summarizing=false;
+    button.disabled=false;
+    button.textContent=label;
+    if(done){
+      compileForAIS(); updateTurnMatches();
+      if(done===parts.length)showToast(`🧠 대화 ${parts.flat().length}개를 기억으로 정리했습니다.`);
+    }
+  }
+}
 // ============================================================
 // 6A-3. RISUAI LOW-LEVEL ACCESS GATE, LOCAL SIMILARITY & GENERATEIMAGE ENGINE
 // ============================================================
@@ -13198,7 +13451,7 @@ function regexMeta(rx){
       else actions.add(value);
     }
     return "";
-  });
+  })||"g";
   return {flags,order,actions};
 }
 
@@ -14172,10 +14425,13 @@ function holdMarkdownStyles(input,held){
 // Reuse the parsed allowlist only. The fragment, field names, hooks and
 // extracted CSS belong to the current call, including on error. Keep the
 // public sanitizer independent for tools and plugins with their own options.
+const cardActionAttrs=["risu-btn","risu-form","risu-trigger","risu-id","risu-mark","risu-change-var-name","risu-change-var-value"];
 const cardSanitizePolicy={
   FORCE_BODY:true,RETURN_DOM_FRAGMENT:true,
   ADD_TAGS:["risu-style","x-em","style"],
-  ADD_ATTR:["risu-btn","risu-ctrl","risu-form","risu-trigger","risu-mark","risu-id","x-hl-lang","risu-change-var-name","risu-change-var-value","target","loading","decoding"],
+  ADD_ATTR:[...cardActionAttrs,"risu-ctrl","x-hl-lang","target","loading","decoding"],
+  // An action named "bh1:role:hero" is no address with an unknown scheme.
+  ADD_URI_SAFE_ATTR:cardActionAttrs,
   ALLOWED_URI_REGEXP:/^(?:(?:https?|blob|risu-lazy|mailto|tel):|[^a-z]|[a-z+.\-\d]+(?:[^a-z+.\-:\d]|$))/i
 };
 let historyPurifier;
@@ -15928,6 +16184,7 @@ function updateBridgeStatusUI() {
   const chkDeliv = document.getElementById("cCompleteOnly");
   if (chkDeliv) chkDeliv.checked = STATE.aisOpts.deliveryMode !== "stream";
   if (!dot) return;
+  if (isStudioChatNew() !== studioChatWasNew) syncSystemDirtyUI();
 
   // Replacing even an unchanged text node on each heartbeat invalidates
   // styles throughout long shadow-DOM chats. Preserve the node on updates.
@@ -16035,9 +16292,23 @@ function pingAISBridge() {
   showToast("🔔 탭1(AIS)에 깨우기 신호 전송! 빨간불이 유지되면 탭1을 1초 터치해주세요.");
 }
 
+// The room has a story, but the AI Studio conversation on screen has no turn.
+function isStudioChatEmpty() {
+  return Boolean(bridgeHb) && Number(bridgeHb.turns||0)===0 &&
+    STATE.chatMessages.some(m=>m.role==="model" && !m.isFirstMes && m.status==="done");
+}
+// Nor was System applied there yet.
+function isStudioChatNew() { return STATE.aisSync.syncedFirstMes && isStudioChatEmpty(); }
+let studioChatWasNew=false;
 function syncSystemDirtyUI() {
   const btn = document.getElementById("btnPushSystem");
   if (!btn) return;
+  if (studioChatWasNew=isStudioChatNew()) {
+    btn.className = "risu-icon-sq dirty";
+    btn.textContent = "⚡";
+    btn.title = "AIS 대화가 비어 있습니다. 탭하면 System을 적용하고, 다음 메시지에 이전 대화를 함께 보냅니다.";
+    return;
+  }
   const curHash = quickHashStr(lastCompiledSystem);
   const pushed = STATE.aisSync && STATE.aisSync.lastPushedSysHash;
   if (pushed && pushed !== curHash) {
@@ -16069,7 +16340,8 @@ function updateFirstMesSyncUI() {
     badge.textContent = "✅ 첫대화 AIS 동기화됨";
   } else if (STATE.aisSync.autoFirstMes !== false) {
     badge.className = "sync-pill";
-    badge.textContent = "📎 1턴 첫대화 자동전달";
+    badge.textContent = startsStudioChat() && STATE.chatMessages.some(m => m.role === "user") ?
+      "📎 다음 전송에 이전 대화 포함" : "📎 1턴 첫대화 자동전달";
   } else {
     badge.className = "sync-pill";
     badge.textContent = "⏸️ 첫대화 자동전달 꺼짐";
@@ -16083,6 +16355,15 @@ function onAutoFirstMesToggle() {
 }
 
 function markSystemPushedNow() {
+  if (isStudioChatEmpty()) {
+    // Nothing that the previous conversation was told counts here.
+    STATE.aisSync.syncedFirstMes = false;
+    STATE.aisSync.injectedLoreLog = {};
+    STATE.aisSync.injectedEditReqHashes = {};
+    const room = getActiveChatRecord();
+    if (room) delete room.toldPrompt;
+    updateFirstMesSyncUI();
+  }
   STATE.aisSync.lastPushedSysHash = quickHashStr(lastCompiledSystem);
   const snap = {};
   for (const [k, v] of Object.entries(lastCompiledLoreSnap || {})) snap[k] = v.hash;
@@ -16449,6 +16730,7 @@ function commitStateToActiveChar() {
   chat.messages = STATE.chatMessages || [];
   chat.chatVars = STATE.chatVars || {};
   chat.localLore = STATE.localLore || [];
+  chat.memories = STATE.hypa.memories;
   chat.aisSyncedFirstMes = Boolean(STATE.aisSync.syncedFirstMes);
   chat.selectedGreeting = ch.selectedGreeting;
   if(typeof chat.note==="string")chat.note=STATE.scenario.authorNote||"";
@@ -16468,6 +16750,7 @@ function upsertActiveCharRecord(charId, createFreshChat = true) {
     messages: STATE.chatMessages || [],
     chatVars: { ...(STATE.chatVars || {}) },
     localLore: [...(STATE.localLore || [])],
+    memories: STATE.hypa.memories,
     aisSyncedFirstMes: false
   };
   if (!ch) {
@@ -16518,6 +16801,7 @@ function upsertActiveCharRecord(charId, createFreshChat = true) {
         curChat.messages = STATE.chatMessages || [];
         curChat.chatVars = { ...(STATE.chatVars || {}) };
         curChat.localLore = [...(STATE.localLore || [])];
+        curChat.memories = STATE.hypa.memories;
         curChat.aisSyncedFirstMes = false;
       }
     }
@@ -16546,6 +16830,7 @@ function resetCardState() {
   STATE.charCard = { loaded: false, name: "", backgroundHTML: "", lorebook: [], customScripts: [], triggers: [], defaultVariables: {}, assetNames: [], assetCount: 0 };
   STATE.chatVars = {};
   STATE.localLore = [];
+  STATE.hypa.memories = [];
   STATE.chatMessages = [];
   STATE.aisSync.syncedFirstMes = false;
   STATE.aisSync.injectedLoreLog = {};
@@ -16582,6 +16867,7 @@ function hydrateStateFromActiveChar() {
   };
   STATE.chatMessages = chat && Array.isArray(chat.messages) ? chat.messages : [];
   Object.assign(STATE, opened.room);
+  STATE.hypa.memories = chat?.memories || [];
   STATE.aisSync.syncedFirstMes = Boolean(chat && chat.aisSyncedFirstMes);
   Object.assign(STATE.aisSync, opened.aisSync);
 }
@@ -16660,6 +16946,7 @@ function createNewChatSession(title = "") {
   STATE.chatMessages = [];
   STATE.chatVars = { ...(STATE.charCard.defaultVariables || {}) };
   STATE.localLore = [];
+  STATE.hypa.memories = [];
   STATE.aisSync.syncedFirstMes = false;
   STATE.aisSync.injectedLoreLog = {};
   STATE.aisSync.injectedEditReqHashes = {};
@@ -16674,6 +16961,7 @@ function createNewChatSession(title = "") {
       messages: STATE.chatMessages,
       chatVars: STATE.chatVars,
       localLore: STATE.localLore,
+      memories: STATE.hypa.memories,
       aisSyncedFirstMes: false
     };
     ch.chats = ch.chats || [];
@@ -16736,7 +17024,7 @@ function portableChat(room) {
   const record=v=>v!==null && typeof v==="object" && !Array.isArray(v);
   const check=(ok,field)=>{ if(!ok)throw Error(field+" 형식이 올바르지 않습니다."); };
   check(record(room) && typeof room.title==="string" && Array.isArray(room.messages),"채팅방");
-  const ids=new Set();
+  const ids=new Set(), moved=new Map();
   function textPair(row,field) {
     check(record(row) && typeof row.raw==="string" && (row.thought==null || typeof row.thought==="string"),field);
     return {raw:row.raw,thought:row.thought ?? ""};
@@ -16751,6 +17039,7 @@ function portableChat(room) {
     const safeId=validChatRowId(row.id,row.isFirstMes) && !ids.has(row.id);
     m.id=safeId ? row.id : "msg_"+crypto.randomUUID();
     ids.add(m.id);
+    if(typeof row.id==="string" && !moved.has(row.id))moved.set(row.id,m.id);
     m.role=row.role;
     m.status=row.status==="error" ? "error" : "done";
     m.ts=Number.isFinite(row.ts) ? row.ts : Date.now();
@@ -16798,8 +17087,9 @@ function portableChat(room) {
     }
     return item;
   });
+  check(room.memories==null || Array.isArray(room.memories),"장기기억");
   return {title:room.title,createdAt:Number.isFinite(room.createdAt)?room.createdAt:Date.now(),
-    messages,chatVars,localLore,aisSyncedFirstMes:room.aisSyncedFirstMes===true,
+    messages,chatVars,localLore,memories:portableMemories(room.memories||[],messages,moved),aisSyncedFirstMes:room.aisSyncedFirstMes===true,
     onboardingDone:room.onboardingDone===true,
     note:typeof room.note==="string"?room.note:undefined,
     folderId:typeof room.folderId==="string"?room.folderId:undefined,
@@ -16867,7 +17157,7 @@ async function importChatJson(file, parsed) {
     for(let n=1;titles.has(room.title);n++)room.title=base+(n===1?" (가져옴)":" (가져옴 "+n+")");
     const mismatch=data.character!==ch.name;
     const summary=(mismatch ? "⚠ 원본 캐릭터와 이름이 다릅니다. 변수나 에셋이 맞지 않을 수 있습니다.\n원본 · "+data.character+"\n" : "")+
-      "캐릭터 · "+ch.name+"\n새 채팅방 · "+room.title+"\n메시지 "+room.messages.length+"개 · 로컬 로어북 "+room.localLore.length+"개"+
+      "캐릭터 · "+ch.name+"\n새 채팅방 · "+room.title+"\n메시지 "+room.messages.length+"개 · 로컬 로어북 "+room.localLore.length+"개 · 장기기억 "+room.memories.length+"개"+
       "\n\n기존 방은 그대로 유지됩니다. AIS 웹 대화 기록은 별도로 열어야 합니다.\n이 파일을 새 채팅방으로 열까요?";
     if(!await showRisuModal({mode:"confirm",title:"채팅방 JSON 가져오기",message:summary}))return;
     canOpen();
@@ -16940,6 +17230,7 @@ function branchChatAt(msgIdx) {
   }
   const clonedVars = JSON.parse(JSON.stringify(timedDisplay.snapshot(STATE.chatVars) || {}));
   const clonedLore = JSON.parse(JSON.stringify(STATE.localLore || []));
+  const memories = branchMemories(sliced);
   const newChat = {
     id: "chat_br_" + Date.now(),
     title: `🌿 분기 (${msgIdx + 1}턴)`,
@@ -16955,6 +17246,7 @@ function branchChatAt(msgIdx) {
     toldPrompt:toldPromptWith(getActiveChatRecord(ch)?.toldPrompt,row=>!STATE.chatMessages.slice(msgIdx+1).some(m=>m.id===row)),
     chatVars: clonedVars,
     localLore: clonedLore,
+    memories,
     aisSyncedFirstMes: false
   };
   if (ch) {
@@ -16965,6 +17257,7 @@ function branchChatAt(msgIdx) {
   STATE.chatMessages = sliced;
   STATE.chatVars = clonedVars;
   STATE.localLore = clonedLore;
+  STATE.hypa.memories = memories;
   STATE.aisSync.syncedFirstMes = false;
   STATE.aisSync.injectedLoreLog = {};
   STATE.aisSync.injectedEditReqHashes = {};
@@ -17250,6 +17543,7 @@ function switchStudioTab(tabId) {
   const sc = document.getElementById("risuStudioScroll");
   if (sc) sc.scrollTop = 0;
   mobileViewer.revealTab(document.querySelector("#risuStudioDrawer .risu-dtab.active"));
+  if (tabId === "tab-hypa") renderHypaList();
   if (tabId === "tab-output") { compileForAIS(); updateTurnMatches(); }
 }
 
@@ -17770,6 +18064,7 @@ function resetChatSession() {
   STATE.chatMessages = [];
   STATE.chatVars = { ...(STATE.charCard.defaultVariables || {}) };
   STATE.localLore = [];
+  STATE.hypa.memories = [];
   STATE.aisSync.syncedFirstMes = false;
   STATE.aisSync.injectedLoreLog = {};
   STATE.aisSync.injectedEditReqHashes = {};
@@ -18484,6 +18779,36 @@ function extractCleanFirstMesForAIS(txt = processOpeningForAIS()) {
   return txt;
 }
 
+// The story begins or goes on in an empty AI Studio conversation.
+function startsStudioChat() {
+  return STATE.aisSync.autoFirstMes !== false && !STATE.aisSync.syncedFirstMes &&
+    (!bridgeHb || Number(bridgeHb.turns || 0) === 0);
+}
+// RisuAI sends the summaries and the messages after them with every request.
+// The first turn of a conversation takes those messages along, the latest first
+// if they are too many for the input box. `rows` is what a request says for the
+// earlier messages, `history` the messages themselves.
+const STORY_TOKENS=40000;
+function earlierStory(rows,history) {
+  const first=rows.findIndex(m=>m.role==="user");
+  if(first<0)return null;
+  const covered=summarizedIds(false), last=history.findLastIndex(m=>covered.has(m.id));
+  const wanted=last<0 ? rows.length : Math.min(rows.length,Math.max(history.length-1-last,hypaSettings().queryChatCount));
+  const list=[];
+  let at=rows.length, left=STORY_TOKENS;
+  while(rows.length-at<wanted){
+    const {role,content}=rows[at-1];
+    let text=storyText(at<=first ? extractCleanFirstMesForAIS(content) : content);
+    if(STATE.aisOpts.cleanTextMode)text=stripRisuVisualTags(text);
+    if((left-=estimateTokens(text))<0)break;
+    at--;
+    if(text)list.unshift({at,text:`[${role}]\n${text}`});
+  }
+  // The opening has a block of its own.
+  const whole=at===0, count=rows.length-at;
+  return {opening:whole,text:list.filter(m=>!whole || m.at>=first).map(m=>m.text).join("\n\n"),count,missing:wanted-count};
+}
+
 function buildScenarioDeltaForTurn1() {
   // If user clicked interactive First Message buttons AFTER pushing System Instructions,
   // auto-detect any newly activated/changed constant lorebooks so AIS never misses them!
@@ -18508,13 +18833,10 @@ function buildLiveTurnPayload(userText, opts = {}) {
   if(opts.turnNotes)preBlocks.push(...opts.turnNotes.start);
 
   // Smart Turn-1 First Message Auto-Sync (ZERO extra turns, ZERO manual copy-paste!)
-  const isTurn1Sync =
-    opts.forceFirstMes ||
-    (STATE.aisSync.autoFirstMes !== false &&
-     !STATE.aisSync.syncedFirstMes &&
-     (!bridgeHb || Number(bridgeHb.turns || 0) === 0));
+  const isTurn1Sync = opts.forceFirstMes || startsStudioChat();
+  const story = opts.story;
 
-  if (isTurn1Sync && !opts.suppressFirstMes) {
+  if (isTurn1Sync && !opts.suppressFirstMes && story?.opening !== false) {
     const cleanFm = extractCleanFirstMesForAIS(opts.opening);
     if (cleanFm) {
       carriedFirstMes = true;
@@ -18526,6 +18848,16 @@ ${cleanFm}
 (OOC Note: Treat <opening_scene> above as your opening turn that the user has already read. Do NOT repeat or rewrite it—continue the story seamlessly from right after it in direct response to the user's message below.)`
       );
     }
+  }
+  if (story?.text) {
+    carriedFirstMes = true;
+    preBlocks.push(
+`[Conversation So Far — Already Shown to User]
+<conversation_so_far>
+${story.text}
+</conversation_so_far>
+(OOC Note: These are the latest turns of this story, [assistant] being yours. Do NOT repeat or rewrite them—continue seamlessly right after them in direct response to the user's message below.)`
+    );
   }
   const told = getActiveChatRecord()?.toldPrompt;
   if (told) {
@@ -18555,9 +18887,9 @@ ${opts.editRequestSystemNotes.join("\n\n")}`
   if (document.getElementById("cAutoHypa")?.checked && STATE.hypa.memories?.length) {
     // A zero lore depth must not suppress independent memory retrieval.
     const scanStr = opts.memoryQuery??getChatContextScanText(userText,Math.max(1,loreScanDepth()));
-    const hits = scoreMemoriesBM25(scanStr, STATE.hypa.memories || []).slice(0, Number(STATE.hypa.simK || 3));
+    const hits = turnMemories(scanStr, opts.commitLore!==false, opts.receipt);
     if (hits.length) {
-      postBlocks.push(`<!-- [Retrieved Past Memories (Hypa)]\n${formatHypaMemoryBlock(hits.map(h => ({ mem: h.mem })))}\n-->`);
+      postBlocks.push(`<!-- [Retrieved Past Memories (Hypa)]\n${formatHypaMemoryBlock(hits)}\n-->`);
     }
   }
   if (document.getElementById("cAutoPhi")?.checked) {
@@ -18753,7 +19085,7 @@ async function prepareUserTurn(userText, opts, checkpoint) {
   // Older versions stored true for every directive they had ever sent.
   const notesBefore = STATE.aisSync.injectedEditReqHashes || {}, notesNow = {}, directives = new Map();
   let suppressFirstMes = false;
-  let opening;
+  let opening, earlier;
   const replacer=plugins.has("replace:beforeRequest"), bodyHook=plugins.has("body");
   const requestTrigger = hasStateTrigger("request");
   if (requestTrigger || replacer || bodyHook || processHook || (STATE.aisOpts.enableLuaEngine && [...luaEngineCache.values()].some(entry => entry.editListeners.has("editRequest")))) {
@@ -18825,6 +19157,9 @@ async function prepareUserTurn(userText, opts, checkpoint) {
         const latest=reqOut.filter((m,i)=>m?.role==="user" && selected[i]);
         effectiveUserText=latest.map(m=>typeof m.content==="string" ? m.content.trim() : "")
           .filter(Boolean).join("\n\n");
+        const turn=selected.indexOf(true);
+        earlier=reqOut.slice(0,turn<0 ? undefined : turn)
+          .filter(m=>(m?.role==="user" || m?.role==="assistant") && typeof m.content==="string" && m.content.trim());
         // 3. Respect edits/removals of both the UI greeting and the playable scene.
         if (greeting !== undefined) {
           opening = collectOpening(reqOut);
@@ -18858,6 +19193,18 @@ async function prepareUserTurn(userText, opts, checkpoint) {
   if (opening === undefined && greeting !== undefined) {
     opening = processOpeningForAIS(greeting);
   }
+  const startsChat=canSendToBridge() && startsStudioChat();
+  let story=null;
+  if(startsChat){
+    const {rows}=requestRows(), turn=Math.min(rawMsgs.length,...[...turnIndexes.keys()].filter(i=>i>=0));
+    const history=[...rawMsgs.entries()].filter(([i,m])=>i<turn && rows.has(m));
+    earlier??=history.map(([i,m])=>{
+      const isUser=m.role==="user";
+      return {role:isUser ? "user" : "assistant",
+        content:m.isFirstMes ? greeting : processMessage(m.raw,toRisuChatIndex(i),isUser ? "user" : "char")};
+    }).filter(m=>m.content?.trim());
+    story=earlierStory(earlier,history.map(([,m])=>m));
+  }
   if(opts.signal?.aborted){rollbackUser();return;}
   const choice=opts.luaChoice?.bound ? opts.existingUser : null;
   const prepared=!!(opts.existingUser && (choice || opts.existingUser.pluginPrepared || opts.onDispatch));
@@ -18870,8 +19217,10 @@ async function prepareUserTurn(userText, opts, checkpoint) {
     commitLore:connected,receipt,loreHits,memoryQuery,turnNotes,
     editRequestSystemNotes,
     opening,
-    suppressFirstMes
+    suppressFirstMes,
+    story
   });
+  if(story?.missing)showToast(`이전 대화 ${story.count+story.missing}개 중 최근 ${story.count}개를 함께 보냅니다. 앞부분은 하이파에서 요약하면 모델이 기억합니다.`);
 
   if (!connected) {
     rollbackUser();
@@ -18898,7 +19247,7 @@ async function prepareUserTurn(userText, opts, checkpoint) {
     studioRows.set(currentUser,{token:viewerPerformanceToken,reqId,role:"user",raw:currentUser.raw});
   if(choice){delete choice.luaPrepared;delete choice.luaDraftKey;}
   if(opts.luaChoice && opts.luaChoice===pendingLuaSource)dismissPendingLuaUserMsg();
-  if (carriedFirstMes || suppressFirstMes) STATE.aisSync.syncedFirstMes = true;
+  if (carriedFirstMes || suppressFirstMes || startsChat) STATE.aisSync.syncedFirstMes = true;
   // Add the message before publishing: even an immediate ACK can find it.
   // No history repaint, layout read or scroll belongs on the delivery path.
   saveState();
@@ -20514,14 +20863,16 @@ function openedFields(ch,chat){
 // The state repeats those fields. The base part leaves out every one that is
 // exactly what its card or room part holds, and remembers the order of the rest.
 // Viewers from 1.14.12.19 on fill missing fields from the card in the same way.
+function sameField(a,b){
+  return a===b || (Array.isArray(a) && Array.isArray(b) && a.length===b.length && a.findIndex((v,i)=>v!==b[i])<0) ||
+    JSON.stringify(a)===JSON.stringify(b);
+}
 function withoutOpened(base,opened){
   const kept={...base},omitted={};
   for(const [name,fields] of Object.entries(opened)){
     const from=name==="room" ? base : base[name];
     if(!from || typeof from!=="object")continue;
-    const same=(a,b)=>a===b || (Array.isArray(a) && Array.isArray(b) && a.length===b.length && a.findIndex((v,i)=>v!==b[i])<0) ||
-      JSON.stringify(a)===JSON.stringify(b);
-    const gone=Object.keys(fields).filter(k=>Object.hasOwn(from,k) && from[k]!==undefined && same(from[k],fields[k]));
+    const gone=Object.keys(fields).filter(k=>Object.hasOwn(from,k) && from[k]!==undefined && sameField(from[k],fields[k]));
     if(!gone.length)continue;
     const rest=name==="room" ? kept : kept[name]={...from};
     for(const k of gone)delete rest[k];
@@ -20549,7 +20900,14 @@ function savedBase(state){
   const base={...state,characters:null,extraModules:null,chatMessages:null,__storageRevision:null};
   const owner=state.activeCharId && state.characters.find(c=>c.id===state.activeCharId);
   const room=owner?.chats.find(r=>r.id===owner.activeChatId)||owner?.chats[0];
-  return room ? withoutOpened(base,openedFields(owner,room)) : base;
+  if(!room)return base;
+  // The room part holds its memories. Older viewers show an empty list instead
+  // of failing on a name they do not know in __opened.
+  if(room.memories && sameField(base.hypa?.memories,room.memories)){
+    const {memories,...hypa}=base.hypa;
+    base.hypa=hypa;
+  }
+  return withoutOpened(base,openedFields(owner,room));
 }
 // Serialize everything synchronously before the first await. A mutable message,
 // a swipe or a plugin edit must not race a queued digest. Cache exact strings
@@ -20675,6 +21033,7 @@ async function unpackStateParts(db,raw,digest,live=false,readParts=checkedParts)
     // Parse just those rows again instead of copying the entire library.
     s.chatMessages=live?doc.cards[i].rooms[j].rows.map(read):ch.chats[j].messages;
     if(s.__opened)s=withOpened(s,openedFields(read(doc.cards[i].key),read(doc.cards[i].rooms[j].key)));
+    if(s.hypa && !s.hypa.memories && ch.chats[j].memories)s.hypa.memories=ch.chats[j].memories;
   }else s.chatMessages=doc.loose.map(read);
   return live?s:JSON.stringify(s);
 }
@@ -21385,7 +21744,7 @@ async function scanStorageEvidence(){
       try{
         const s=parseViewerState(typeof raw==="string" && state===obj?raw:JSON.stringify(state));
         Object.assign(item,stateCounts(s),{kind:"state",personas:s.personas?.length||0,
-          memories:s.hypa?.memories?.length||0,variables:Object.keys(s.chatVars||{}).length,
+          memories:new Set([...(s.hypa?.memories||[]),...(s.characters||[]).flatMap(c=>c.chats.flatMap(r=>r.memories||[]))].map(m=>m.id)).size,variables:Object.keys(s.chatVars||{}).length,
           toggles:Object.keys(s.toggles||{}).length});
         candidates.push({item,save:()=>saveLocalJson(stateBackup(s),"soakma-found")});
       }catch{item.kind="invalid";}
@@ -21680,7 +22039,7 @@ function writeStateInBackground(plan) {
   clearTimeout(workerIdleTimer);
   if(!stateWorker) {
     const source=[
-      partDigest.toString(),partKeys.toString(),openedFields.toString(),withoutOpened.toString(),savedBase.toString(),packStateParts.toString(),
+      partDigest.toString(),partKeys.toString(),openedFields.toString(),sameField.toString(),withoutOpened.toString(),savedBase.toString(),packStateParts.toString(),
       `const cache=new Map();
       self.onmessage=async ({data})=>{
         try { self.postMessage(await packStateParts(data.state,data.plan,cache)); }
@@ -21820,9 +22179,15 @@ function applyLoadedStateJson(raw, parsed) {
       getActiveCharRecord() ? STATE.chatVars : { ...STATE.charCard.defaultVariables };
     STATE.localLore = Array.isArray(p.localLore) ? p.localLore : STATE.localLore;
     STATE.aisSync = Object.assign({}, STATE.aisSync, p.aisSync || {});
-    STATE.hypa = Object.assign({}, STATE.hypa, p.hypa || {});
+    STATE.hypa = {...STATE.hypa,...p.hypa,perRoom:true,memories:STATE.hypa.memories};
+    // The old default left everything but the last two memories out of System.
+    if(p.hypa && !p.hypa.perRoom && STATE.hypa.recentK===2)STATE.hypa.recentK=0;
     STATE.aux = Object.assign({},ensureAuxState(), p.aux || {});
     STATE.chatMessages = Array.isArray(p.chatMessages) ? p.chatMessages : STATE.chatMessages;
+    if(Array.isArray(p.hypa?.memories)){
+      if(p.hypa.perRoom && !getActiveCharRecord())STATE.hypa.memories=p.hypa.memories;
+      else placeSharedMemories(p.hypa.memories);
+    }
     // Old exports can keep the declarations only on the roster record, or
     // only on its active copy. Never carry them in from a previous library.
     const active=getActiveCharRecord();
@@ -22000,7 +22365,7 @@ function syncScenarioInputs() {
   document.getElementById("scLore").value = STATE.scenario.lore || "";
   document.getElementById("scAuthorNote").value = STATE.scenario.authorNote || "";
   document.getElementById("scFirstMes").value = STATE.scenario.firstMes || "";
-  document.getElementById("hypaRecentK").value = String(STATE.hypa.recentK || 2);
+  document.getElementById("hypaRecentK").value = String(STATE.hypa.recentK || 0);
   document.getElementById("hypaSimK").value = String(STATE.hypa.simK || 3);
   updateScenarioCounts();
 }
@@ -23869,6 +24234,9 @@ function toRisuChat(room){
   const clean=portableChat(room);
   const rows=clean.messages.filter(m=>!m.isFirstMes);
   const marked=rows.filter(m=>m.bookmarked);
+  // RisuAI resumes after the last message of the last summary. The greeting has no ID there.
+  const memos=m=>(m.rows || [clean.messages[memoryEnd(m,clean.messages)]?.id].filter(Boolean))
+    .map(id=>clean.messages[0]?.isFirstMes && id===clean.messages[0].id ? null : id);
   return {
     id:room.id,name:clean.title,note:clean.note||"",lastDate:room.updatedAt||clean.createdAt,
     fmIndex:clean.selectedGreeting-1,folderId:clean.folderId,
@@ -23879,6 +24247,8 @@ function toRisuChat(room){
     }))],
     bookmarks:marked.map(m=>m.id),
     bookmarkNames:Object.fromEntries(marked.filter(m=>m.bookmarkName).map(m=>[m.id,m.bookmarkName])),
+    hypaV3Data:clean.memories.length ? {summaries:clean.memories.map(m=>({text:memorySummary(m),chatMemos:memos(m),
+      isImportant:m.pinned || (m.importance>=5 && !summaryFields(m.content).importance)}))} : undefined,
     scriptstate:Object.fromEntries(Object.entries(clean.chatVars).map(([key,value])=>["$"+key,value])),
     localLore:clean.localLore.map(lb=>({
       id:lb.id,comment:lb.name||"",content:lb.content,mode:lb.mode||"normal",folder:lb.folder,
@@ -23935,6 +24305,12 @@ function prepareRisuChats(doc,ch){
         name:m.name,disabled:m.disabled,otherUser:m.otherUser,isComment:m.isComment};
     });
     if(greeting.trim())messages.unshift({role:"model",raw:greeting,id:"msg_first_"+crypto.randomUUID(),isFirstMes:true});
+    const summaries=src.hypaV3Data?.summaries??[];
+    expect(Array.isArray(summaries) && summaries.every(s=>record(s) && typeof s.text==="string" &&
+      (s.chatMemos==null || Array.isArray(s.chatMemos))),"장기기억");
+    const first=messages[0]?.isFirstMes ? messages[0].id : undefined;
+    const memories=summaries.map((s,i)=>memoryFromSummary(s.text,i+1,{pinned:s.isImportant===true,
+      rows:(s.chatMemos||[]).map(id=>id ?? first).filter(Boolean)}));
     const chatVars=Object.create(null);
     for(const [key,value] of Object.entries(src.scriptstate||{})){
       const k=key.startsWith("$")?key.slice(1):key;
@@ -23947,7 +24323,7 @@ function prepareRisuChats(doc,ch){
         keys:toKeys(lb.key),secondary_keys:toKeys(lb.secondkey),order:lb.insertorder??100,
         constant:!!lb.alwaysActive,enabled:lb.enabled!==false,selective:!!lb.selective,use_regex:!!lb.useRegex};
     });
-    const room=portableChat({title,createdAt:src.lastDate,messages,selectedGreeting,chatVars,localLore,
+    const room=portableChat({title,createdAt:src.lastDate,messages,selectedGreeting,chatVars,localLore,memories,
       note:typeof src.note==="string"?src.note:"",folderId:refs.get(src.folderId),
       modules:src.modules,bindedPersona:src.bindedPersona,onboardingDone:src.onboardingDone});
     room.id="chat_"+crypto.randomUUID();
@@ -23958,8 +24334,8 @@ function prepareRisuChats(doc,ch){
 }
 async function importRisuChats(doc,ch,canOpen){
   const {rooms,folders}=prepareRisuChats(doc,ch);
-  const mods=new Set(rooms.flatMap(r=>r.modules));
-  const summary="캐릭터 · "+ch.name+"\n채팅방 "+rooms.length+"개 · 폴더 "+folders.length+"개\n첫 번째 방 · "+rooms[0].title+
+  const mods=new Set(rooms.flatMap(r=>r.modules)), memories=rooms.reduce((n,r)=>n+r.memories.length,0);
+  const summary="캐릭터 · "+ch.name+"\n채팅방 "+rooms.length+"개 · 폴더 "+folders.length+"개"+(memories?" · 장기기억 "+memories+"개":"")+"\n첫 번째 방 · "+rooms[0].title+
     (mods.size?"\n모듈 참조 "+mods.size+"개가 있습니다. 설치된 모듈과 일치하면 해당 방에서 실행됩니다.":"")+
     "\n\n기존 채팅방은 유지됩니다. AIS 대화 기록은 별도로 열어야 합니다. 새 방으로 가져올까요?";
   if(!await showRisuModal({mode:"confirm",title:"RisuAI 채팅 가져오기",message:summary}))return;
